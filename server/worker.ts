@@ -5,6 +5,11 @@ import { type AuthConfig, readSessionUser } from "./api/auth.ts";
 import { pollEmitIncidents } from "./ingest/emit/poller.ts";
 import { type D1DatabaseLike, D1Storage } from "./storage/d1.ts";
 import {
+  publishRaceSnapshots,
+  type R2BucketLike,
+  serveR2Snapshot,
+} from "./storage/r2_snapshots.ts";
+import {
   buildTagBearerLookup,
   emitTimerSerials,
   processIncidentIntoSignals,
@@ -14,6 +19,7 @@ import type { Race } from "./types.ts";
 
 export interface WorkerEnv {
   DB: D1DatabaseLike;
+  R2?: R2BucketLike;
   POLL_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
@@ -67,6 +73,8 @@ const findTodaysActiveRaces = async (
 const pollRacesOnce = async (
   storage: D1Storage,
   raceId?: string,
+  r2?: R2BucketLike,
+  forcePublishAll = false,
 ): Promise<PollRaceSummary[]> => {
   let targetRaces: Race[];
   if (raceId) {
@@ -145,6 +153,14 @@ const pollRacesOnce = async (
       }
     }
 
+    if (r2 && (inserted > 0 || forcePublishAll)) {
+      await publishRaceSnapshots(race, storage, r2, {
+        only: forcePublishAll
+          ? ["meta", "startlist", "times", "live"]
+          : ["times", "live"],
+      });
+    }
+
     summaries.push({
       raceId: race.id,
       name: race.name,
@@ -210,7 +226,39 @@ export default {
       const api = createNanotimeApi(storage, bus, authConfig);
       const root = new Hono();
 
-      root.post("/api/admin/poll", async (c) => {
+      // Serve per-race snapshots directly from R2 when available (0 D1 reads)
+      if (env.R2) {
+        root.get("/api/race/:id", async (c, next) => {
+          const id = c.req.param("id");
+          if (id === "list") return await next();
+          const hit = await serveR2Snapshot(c, env.R2, id, "meta");
+          return hit ?? await next();
+        });
+        root.get("/api/athletes/:raceid", async (c, next) => {
+          const hit = await serveR2Snapshot(
+            c,
+            env.R2,
+            c.req.param("raceid"),
+            "startlist",
+          );
+          return hit ?? await next();
+        });
+        root.get("/api/times/:raceid", async (c, next) => {
+          if (c.req.query("athlete")) return await next();
+          const hit = await serveR2Snapshot(
+            c,
+            env.R2,
+            c.req.param("raceid"),
+            "times",
+          );
+          return hit ?? await next();
+        });
+      }
+
+      const handleSync = async (
+        c: Parameters<Parameters<Hono["post"]>[1]>[0],
+        explicitRaceId?: string,
+      ) => {
         const sessionUser = await readSessionUser(c, authConfig);
         if (!sessionUser?.canPoll) {
           const auth = isAuthorizedPollRequest(c.req.raw, env);
@@ -219,7 +267,8 @@ export default {
           }
         }
 
-        let raceId = c.req.query("raceId")?.trim() ||
+        let raceId = explicitRaceId?.trim() ||
+          c.req.query("raceId")?.trim() ||
           c.req.query("race_id")?.trim() ||
           undefined;
         if (!raceId) {
@@ -233,13 +282,23 @@ export default {
           }
         }
 
-        const races = await pollRacesOnce(storage, raceId);
+        const forcePublishAll = c.req.query("full") === "1" ||
+          c.req.query("full") === "true";
+        const races = await pollRacesOnce(
+          storage,
+          raceId,
+          env.R2,
+          forcePublishAll,
+        );
         return c.json({
           ok: true,
           polledAt: Temporal.Now.instant().toString(),
           races,
         });
-      });
+      };
+
+      root.post("/api/race/:id/sync", (c) => handleSync(c, c.req.param("id")));
+      root.post("/api/admin/poll", (c) => handleSync(c));
 
       root.route("/api", api);
       return await root.fetch(request, env, ctx);
@@ -258,7 +317,7 @@ export default {
   ): Promise<void> {
     const storage = new D1Storage(env.DB);
     try {
-      await pollRacesOnce(storage);
+      await pollRacesOnce(storage, undefined, env.R2);
     } finally {
       await storage.close();
     }

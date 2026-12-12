@@ -20,6 +20,7 @@
     "d1:migrate:local": "wrangler d1 migrations apply nanotime --local",
     "d1:migrate:remote": "wrangler d1 migrations apply nanotime --remote",
     "d1:export": "node server/cli/export_sqlite_to_d1.ts",
+    "r2:seed": "node server/cli/seed_r2.ts",
     "poll": "npm --workspace server run poll --",
     "poll:remote": "node --env-file-if-exists=.env server/cli/trigger_remote_poll.ts",
     "verify": "npm --workspace server run verify --",

@@ -207,12 +207,35 @@ export const ingestEqMetadata = async (
   const race = raceFromEqEvent(eqEvent, raceId);
   await storage.saveRace(race);
 
+  const existingAthletes = await storage.listRaceAthletes(race.id);
+  const existingById = new Map(existingAthletes.map((a) => [a.id, a]));
+
   const starters: Starter[] = [];
   for (const contestant of Object.values(contestantsMap ?? {})) {
-    const starter = starterFromEqContestant(contestant);
-    if (!starter) continue;
-    if (onlyWithBib && (!starter.bib || starter.bib <= 0)) continue;
-    starters.push(starter);
+    const incoming = starterFromEqContestant(contestant);
+    if (!incoming) continue;
+    if (onlyWithBib && (!incoming.bib || incoming.bib <= 0)) continue;
+    const existing = existingById.get(incoming.id);
+    if (existing) {
+      const mergedTags = [
+        ...new Set([...(incoming.tags ?? []), ...(existing.tags ?? [])]),
+      ];
+      starters.push({
+        ...incoming,
+        tags: mergedTags,
+        ...(existing.start !== undefined && existing.start !== null
+          ? { start: existing.start }
+          : {}),
+        ...(existing.finish !== undefined && existing.finish !== null
+          ? { finish: existing.finish }
+          : {}),
+        ...(existing.status && !incoming.status
+          ? { status: existing.status }
+          : {}),
+      });
+    } else {
+      starters.push(incoming);
+    }
   }
 
   starters.sort((a, b) =>

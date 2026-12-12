@@ -1,0 +1,231 @@
+import type { Context } from "hono";
+import { stringify } from "../helpers/json.ts";
+import type { TimeSignal } from "../kv/time_signal.ts";
+import {
+  computeAthleteResult,
+  listLivePassEventsFromStorage,
+} from "../timing/engine.ts";
+import type { Race } from "../types.ts";
+import type { RaceResultRecord, StorageBackend } from "./types.ts";
+
+export interface R2HttpMetadata {
+  contentType?: string;
+  cacheControl?: string;
+}
+
+export interface R2PutOptions {
+  httpMetadata?: R2HttpMetadata;
+}
+
+export interface R2ObjectBodyLike {
+  body: ReadableStream | null;
+  httpEtag?: string;
+  etag?: string;
+  httpMetadata?: R2HttpMetadata;
+  text(): Promise<string>;
+}
+
+export interface R2BucketLike {
+  put(
+    key: string,
+    value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
+    options?: R2PutOptions,
+  ): Promise<unknown>;
+  get(key: string): Promise<R2ObjectBodyLike | null>;
+}
+
+export type RaceSnapshotKind = "meta" | "startlist" | "times" | "live";
+
+const SNAPSHOT_META: Record<
+  RaceSnapshotKind,
+  { file: string; contentType: string; cacheControl: string }
+> = {
+  meta: {
+    file: "meta.json",
+    contentType: "application/json; charset=utf-8",
+    cacheControl: "public, max-age=60, stale-while-revalidate=300",
+  },
+  startlist: {
+    file: "startlist.ndjson",
+    contentType: "application/x-ndjson; charset=utf-8",
+    cacheControl: "public, max-age=5, stale-while-revalidate=30",
+  },
+  times: {
+    file: "times.ndjson",
+    contentType: "application/x-ndjson; charset=utf-8",
+    cacheControl: "public, max-age=1, stale-while-revalidate=5",
+  },
+  live: {
+    file: "live.ndjson",
+    contentType: "application/x-ndjson; charset=utf-8",
+    cacheControl: "public, max-age=1, stale-while-revalidate=5",
+  },
+};
+
+export const raceSnapshotKey = (
+  raceId: string,
+  kind: RaceSnapshotKind,
+): string => `v0/race/${raceId}/${SNAPSHOT_META[kind].file}`;
+
+export const buildRaceTimesNdjson = async (
+  race: Race,
+  storage: StorageBackend,
+): Promise<string> => {
+  const timeZone = race.active.timeZone || "Europe/Oslo";
+  const athletes = await storage.listRaceAthletes(race.id);
+  if (athletes.length === 0) return "";
+
+  const [allSignals, storedResults] = await Promise.all([
+    storage.listRaceTagSignals(race.id),
+    storage.listRaceResults(race.id),
+  ]);
+
+  const signalsByTag = new Map<string, TimeSignal[]>();
+  for (const sig of allSignals) {
+    const list = signalsByTag.get(sig.tag) ?? [];
+    list.push(sig);
+    signalsByTag.set(sig.tag, list);
+  }
+  const storedResultsByAthlete = new Map<string, RaceResultRecord>(
+    storedResults.map((r) => [r.athleteId, r]),
+  );
+
+  const lines: string[] = [];
+  for (const athlete of athletes) {
+    const athleteSignals: TimeSignal[] = [];
+    for (const tag of new Set(athlete.tags ?? [])) {
+      athleteSignals.push(...(signalsByTag.get(String(tag)) ?? []));
+    }
+
+    const stored = storedResultsByAthlete.get(athlete.id);
+    const result = athleteSignals.length > 0 || !stored
+      ? computeAthleteResult({ race, athlete, signals: athleteSignals })
+      : stored;
+
+    const finish = result.finishNs !== null
+      ? new Temporal.ZonedDateTime(result.finishNs, timeZone).toString()
+      : null;
+
+    const passes = result.passes.map((p) => ({
+      ...(p.id !== undefined ? { id: p.id } : {}),
+      name: p.name,
+      role: p.role,
+      ...(p.rule !== undefined ? { rule: p.rule } : {}),
+      ...(p.km !== undefined ? { km: p.km } : {}),
+      ...(p.ns !== undefined
+        ? {
+          pass: {
+            timer: p.timer ?? "",
+            tag: p.tag ?? "",
+            ns: p.ns,
+            z: new Temporal.ZonedDateTime(p.ns, timeZone),
+          },
+        }
+        : {}),
+      elapsed: p.elapsedIso,
+    }));
+
+    lines.push(
+      stringify({
+        id: athlete.id,
+        athlete: athlete.id,
+        status: result.status,
+        start: null,
+        finish,
+        used: result.usedDurationIso,
+        passes,
+      }),
+    );
+  }
+
+  return lines.join("\n") + "\n";
+};
+
+export interface PublishRaceSnapshotsResult {
+  raceId: string;
+  written: string[];
+}
+
+export const publishRaceSnapshots = async (
+  race: Race,
+  storage: StorageBackend,
+  bucket: R2BucketLike,
+  opts: { only?: RaceSnapshotKind[] } = {},
+): Promise<PublishRaceSnapshotsResult> => {
+  const kinds: RaceSnapshotKind[] = opts.only ?? [
+    "meta",
+    "startlist",
+    "times",
+    "live",
+  ];
+  const written: string[] = [];
+
+  await Promise.all(
+    kinds.map(async (kind) => {
+      const meta = SNAPSHOT_META[kind];
+      const key = raceSnapshotKey(race.id, kind);
+      let body = "";
+
+      if (kind === "meta") {
+        body = stringify({ race });
+      } else if (kind === "startlist") {
+        const starters = await storage.listRaceAthletes(race.id);
+        body = starters.length > 0
+          ? starters.map((s) => stringify(s)).join("\n") + "\n"
+          : "";
+      } else if (kind === "times") {
+        body = await buildRaceTimesNdjson(race, storage);
+      } else if (kind === "live") {
+        const events = await listLivePassEventsFromStorage(race, storage);
+        body = events.length > 0
+          ? events.map((ev) => stringify(ev.payload)).join("\n") + "\n"
+          : "";
+      }
+
+      await bucket.put(key, body, {
+        httpMetadata: {
+          contentType: meta.contentType,
+          cacheControl: meta.cacheControl,
+        },
+      });
+      written.push(key);
+    }),
+  );
+
+  return { raceId: race.id, written };
+};
+
+export const serveR2Snapshot = async (
+  c: Context,
+  bucket: R2BucketLike | undefined,
+  raceId: string,
+  kind: RaceSnapshotKind,
+): Promise<Response | null> => {
+  if (!bucket) return null;
+  const key = raceSnapshotKey(raceId, kind);
+  const obj = await bucket.get(key);
+  if (!obj) return null;
+
+  const meta = SNAPSHOT_META[kind];
+  const etag = obj.httpEtag ?? (obj.etag ? `"${obj.etag}"` : undefined);
+  const ifNoneMatch = c.req.header("if-none-match");
+  if (etag && ifNoneMatch && ifNoneMatch === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        etag,
+        "cache-control": obj.httpMetadata?.cacheControl ?? meta.cacheControl,
+        "x-nanotime-source": "r2",
+      },
+    });
+  }
+
+  const text = await obj.text();
+  const headers: Record<string, string> = {
+    "content-type": obj.httpMetadata?.contentType ?? meta.contentType,
+    "cache-control": obj.httpMetadata?.cacheControl ?? meta.cacheControl,
+    "x-nanotime-source": "r2",
+  };
+  if (etag) headers.etag = etag;
+  return new Response(text, { status: 200, headers });
+};

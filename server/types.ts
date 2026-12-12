@@ -21,6 +21,15 @@ export interface RaceTimingConfig {
 export interface Race {
   id: string;
   eqEventId?: number;
+  /**
+   * Optional per-race storage pointer:
+   * - omitted or `"self"`: stored in the global system DB (default)
+   * - `"file:./races/<id>.db"`: dedicated local SQLite file
+   * - `"libsql://..."`: external Turso/libSQL database
+   * - `"d1://<binding>"`: Cloudflare D1 binding
+   * - `"r2://<bucket>/v0/race/<id>"`: frozen read-only R2 snapshot
+   */
+  dbUrl?: string;
   name: string;
   where: Where;
   orgs: (Org | OrgMinimal)[];

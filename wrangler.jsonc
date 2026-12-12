@@ -29,6 +29,13 @@
 			"remote": true
 		}
 	]
+	// Uncomment after running `npx wrangler r2 bucket create nanotime`:
+	// "r2_buckets": [
+	//   {
+	//     "binding": "R2",
+	//     "bucket_name": "nanotime"
+	//   }
+	// ]
 	// Uncomment to enable automatic 1-minute Emit polling on Cloudflare Workers:
 	// "triggers": {
 	//   "crons": ["* * * * *"]

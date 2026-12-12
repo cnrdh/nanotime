@@ -739,3 +739,65 @@ test("end-to-end: matched starter.start overrides startplanned in computeAthlete
 
   await storage.close();
 });
+
+test("regression: alreadyMatched gate signal heals missing athlete.start and recomputes result", async () => {
+  const storage = new InMemoryStorage();
+  const race = makeRace();
+  await storage.saveRace(race);
+
+  const starter: Starter = {
+    id: "ath-209",
+    bib: 209,
+    gn: "William",
+    fn: "Lundberg",
+    gender: "m",
+    cat: "M 17 år",
+    group: "10 km",
+    startplanned: "12:01:30",
+    tags: ["6010209"],
+  };
+  await storage.saveRaceAthlete(race.id, starter);
+
+  // Finish signal at 12:25:38.026
+  const bmMsg =
+    `!9001\tY${FINISH_SERIAL}\tBM\tC248\tN6010209\tM1\tE00:24:08.026\tz2025-12-13 12:25:38.026\t`;
+  await processIncidentIntoSignals({
+    race,
+    incident: { OriginalMessage: bmMsg },
+    storage,
+  });
+
+  // Start gate at 12:01:29.830 (-170ms early)
+  const bpMsg =
+    `!9002\tY${FINISH_SERIAL}\tBP\tF0-1 12:01:29.830\tC248\tM2\tz2025-12-13 12:01:29\t`;
+  await processIncidentIntoSignals({
+    race,
+    incident: { OriginalMessage: bpMsg },
+    storage,
+  });
+
+  const first = await matchStartGateSignalsBatch({ race, storage });
+  assertEquals(first.matched, 1);
+
+  // Simulate an external startlist overwrite wiping athlete.start and setting truncated planned start
+  await storage.saveRaceAthlete(race.id, {
+    ...starter,
+    startplanned: "12:01:29",
+    start: undefined,
+  });
+
+  // Re-running batch matching heals athlete.start from the already-matched gate signal
+  const second = await matchStartGateSignalsBatch({ race, storage });
+  assertEquals(second.alreadyMatched, 1);
+
+  const healed = await storage.getRaceAthlete(race.id, "ath-209");
+  assertExists(healed);
+  assertEquals(healed.start, nsFromTime("12:01:29.830"));
+
+  const results = await storage.listRaceResults(race.id);
+  assertEquals(results.length, 1);
+  assertEquals(results[0].startSource, "gate");
+  assertEquals(results[0].startNs, nsFromTime("12:01:29.830"));
+
+  await storage.close();
+});

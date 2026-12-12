@@ -178,9 +178,33 @@ export const matchStartGateSignal = async ({
     signal.matchedAthleteId !== null &&
     signal.matchedAthleteId !== ""
   ) {
+    const matchedId = signal.matchedAthleteId;
+    const raceStarters = starters ??
+      (await storage.listRaceAthletes(race.id, matchedId));
+    const existing = raceStarters.find((s) => s.id === matchedId);
+    if (existing && (existing.start === undefined || existing.start === null)) {
+      const healedAthlete: Starter = { ...existing, start: signal.ns };
+      await storage.saveRaceAthlete(race.id, healedAthlete);
+      if (starters) {
+        const idx = starters.findIndex((s) => s.id === matchedId);
+        if (idx >= 0) starters[idx] = healedAthlete;
+      }
+      alreadyStartedIds?.add(matchedId);
+      const athleteSignals = await loadAthleteSignals(
+        storage,
+        race.id,
+        healedAthlete,
+      );
+      const recomputed = computeAthleteResult({
+        race,
+        athlete: healedAthlete,
+        signals: athleteSignals,
+      });
+      await storage.saveRaceResult(recomputed);
+    }
     return {
       status: "matched",
-      athleteId: signal.matchedAthleteId,
+      athleteId: matchedId,
       deviationNs: signal.deviationNs ?? 0n,
       alreadyMatched: true,
     };
