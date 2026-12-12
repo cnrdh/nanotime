@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "target": "ES2024",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "strict": false,
+    "skipLibCheck": true,
+    "types": ["@cloudflare/workers-types", "node"]
+  },
+  "include": [
+    "worker.ts",
+    "main.ts",
+    "types.ts",
+    "api/**/*.ts",
+    "cli/**/*.ts",
+    "helpers/**/*.ts",
+    "ingest/**/*.ts",
+    "kv/time_signal.ts",
+    "storage/**/*.ts",
+    "timing/**/*.ts"
+  ]
+}

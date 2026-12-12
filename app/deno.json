@@ -1,0 +1,26 @@
+{
+  "tasks": {
+    "dev": "export DENO_COMPAT=1 && deno run -A vite dev",
+    "build": "export DENO_COMPAT=1 && deno run -A vite build && cd dist/assets && ln -s ../../qui/assets/icons",
+    "preview": "deno task build && deno run --allow-net --allow-read --allow-sys jsr:@std/http/file-server dist --port 7777"
+  },
+  "imports": {
+    "@qbtf/quietui-fork": "npm:@qbtf/quietui-fork@^1.6.2",
+    "t0/server/": "../server/",
+    "lit": "npm:lit@3.3.2",
+    "@lit/context": "npm:@lit/context@1.1.6",
+    "@tailwindcss/vite": "npm:@tailwindcss/vite@4.1.18",
+    "basecoat-css": "npm:basecoat-css@0.3.10",
+    "tailwindcss": "npm:tailwindcss@4.1.18",
+    "vite": "npm:vite@7.3.1"
+  },
+  "nodeModulesDir": "auto",
+  "compilerOptions": {
+    "lib": ["deno.window", "dom", "esnext"]
+  },
+  "lint": {
+    "rules": {
+      "exclude": ["no-unused-vars"]
+    }
+  }
+}

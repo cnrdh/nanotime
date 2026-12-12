@@ -1,0 +1,848 @@
+import { html, LitElement, type PropertyValueMap } from "lit";
+import { repeat } from "lit/directives/repeat.js";
+import { customElement, state } from "lit/decorators.js";
+import { apiUrl, byCat, byGroup } from "../helpers/t0api.ts";
+import { countryName, iocFlag } from "../helpers/country.ts";
+import { formatDurationHhMmSs } from "../helpers/duration.ts";
+import { isSectionActiveNow } from "../helpers/active.ts";
+import { t } from "../helpers/language.ts";
+import {
+  chipCheck,
+  compareClassByAge,
+  compareDistance,
+  raceSearchBox,
+} from "./filter_bar.ts";
+import { consume } from "@lit/context";
+import {
+  context,
+  raceContext,
+  T0AppContext,
+  T0RaceContext,
+} from "./context.ts";
+import type { Starter } from "t0/server/types.ts";
+
+interface LiveMessage {
+  id: string;
+  order: number;
+  isNew: boolean;
+  seq: number;
+  time: string;
+  used: string | null;
+  usedMs: number | null;
+  usedFormatted: string;
+  searchHay: string;
+  station: { id: string; name: string; role: string };
+  athlete: Starter;
+}
+
+const durationToMs = (iso: string | null): number | null => {
+  if (!iso) return null;
+  try {
+    const ms = Temporal.Duration.from(iso).total({ unit: "milliseconds" });
+    return Number.isFinite(ms) && ms >= 0 ? ms : null;
+  } catch {
+    return null;
+  }
+};
+
+interface StationStanding {
+  rank: number;
+  behind: string | null;
+}
+
+const computeSectionStationRanks = (
+  rows: LiveMessage[],
+): Map<string, StationStanding> => {
+  const byStation = new Map<string, { id: string; ms: number }[]>();
+  for (const m of rows) {
+    const ms = m.usedMs;
+    if (ms === null) continue;
+    const key = m.station.name || m.station.id || "";
+    const list = byStation.get(key) ?? [];
+    list.push({ id: m.id, ms });
+    byStation.set(key, list);
+  }
+  const standings = new Map<string, StationStanding>();
+  for (const list of byStation.values()) {
+    list.sort((a, b) => a.ms - b.ms);
+    const leaderTenths = list.length > 0
+      ? Math.floor(list[0].ms / 100) * 100
+      : 0;
+    for (let i = 0; i < list.length; i++) {
+      const rank = i > 0 && list[i].ms === list[i - 1].ms
+        ? (standings.get(list[i - 1].id)?.rank ?? i + 1)
+        : i + 1;
+      const diffMs = Math.floor(list[i].ms / 100) * 100 - leaderTenths;
+      const behind = i > 0 && diffMs > 0
+        ? `+${formatDurationHhMmSs(Temporal.Duration.from({ milliseconds: diffMs }), 1)}`
+        : null;
+      standings.set(list[i].id, { rank, behind });
+    }
+  }
+  return standings;
+};
+
+@customElement("t0-live")
+export class T0Live extends LitElement {
+  @consume({ context: context, subscribe: true })
+  @state()
+  accessor context!: T0AppContext;
+
+  @consume({ context: raceContext, subscribe: true })
+  @state()
+  accessor race!: T0RaceContext;
+
+  #src: EventSource | null = null;
+  #received = new Set<string>();
+  #startedRaceId = "";
+  #initialBurstDone = false;
+  #burstTimer: ReturnType<typeof setTimeout> | null = null;
+  #flushRaf: number | null = null;
+  #sseStartMs = 0;
+  #firstMsgLogged = false;
+  #renderCount = 0;
+  #messages = new Map<string, LiveMessage[]>();
+  #messagesByGroup = new Map<string, LiveMessage[]>();
+  #catRanksCache = new Map<string, Map<string, StationStanding>>();
+  #groupRanksCache = new Map<string, Map<string, StationStanding>>();
+  #total = 0;
+
+  @state()
+  accessor #groupBy: "cat" | "group" = "cat";
+
+  @state()
+  accessor #stationFilter = "";
+
+  get #catFilter(): string {
+    return this.race?.filters?.cat ?? "";
+  }
+  set #catFilter(cat: string) {
+    this.race?.updateFilters?.({ cat });
+  }
+
+  get #groupFilter(): string {
+    return this.race?.filters?.group ?? "";
+  }
+  set #groupFilter(group: string) {
+    this.race?.updateFilters?.({ group });
+  }
+
+  get #genderFilter(): "" | "f" | "m" {
+    return this.race?.filters?.gender ?? "";
+  }
+  set #genderFilter(gender: "" | "f" | "m") {
+    this.race?.updateFilters?.({ gender });
+  }
+
+  get #query(): string {
+    return this.race?.filters?.query ?? "";
+  }
+  set #query(query: string) {
+    this.race?.updateFilters?.({ query });
+  }
+
+  get #filtersOpen(): boolean {
+    return this.race?.filters?.filtersOpen ?? true;
+  }
+  set #filtersOpen(filtersOpen: boolean) {
+    this.race?.updateFilters?.({ filtersOpen });
+  }
+
+  @state()
+  accessor #mode: "live" | "sim" = "live";
+
+  @state()
+  accessor #connected = false;
+
+  @state()
+  accessor #replayDone = false;
+
+  override createRenderRoot() {
+    return this;
+  }
+
+  #isPastRace(): boolean {
+    const raw = this.race?.active?.until ?? this.race?.active?.from;
+    if (!raw) return false;
+    try {
+      const zdt = Temporal.ZonedDateTime.from(String(raw));
+      return Temporal.Instant.compare(zdt.toInstant(), Temporal.Now.instant()) < 0;
+    } catch {
+      return false;
+    }
+  }
+
+  override willUpdate(_p: PropertyValueMap<this>) {
+    if (this.race?.id && this.#startedRaceId !== this.race.id) {
+      this.#startedRaceId = this.race.id;
+      this.#mode = this.#isPastRace() ? "sim" : "live";
+      this.#startLiveMessageSourcing();
+    }
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.#src?.close();
+    this.#src = null;
+    this.#startedRaceId = "";
+    if (this.#burstTimer !== null) {
+      clearTimeout(this.#burstTimer);
+      this.#burstTimer = null;
+    }
+    if (this.#flushRaf !== null) {
+      cancelAnimationFrame(this.#flushRaf);
+      this.#flushRaf = null;
+    }
+  }
+
+  #scheduleFlush() {
+    if (this.#flushRaf !== null) return;
+    this.#flushRaf = requestAnimationFrame(() => {
+      this.#flushRaf = null;
+      this.requestUpdate();
+    });
+  }
+
+  #startLiveMessageSourcing() {
+    this.#src?.close();
+    if (this.#burstTimer !== null) {
+      clearTimeout(this.#burstTimer);
+      this.#burstTimer = null;
+    }
+    if (this.#flushRaf !== null) {
+      cancelAnimationFrame(this.#flushRaf);
+      this.#flushRaf = null;
+    }
+    this.#received.clear();
+    this.#messages = new Map();
+    this.#messagesByGroup = new Map();
+    this.#catRanksCache.clear();
+    this.#groupRanksCache.clear();
+    this.#total = 0;
+    this.#connected = false;
+    this.#replayDone = false;
+    this.#initialBurstDone = this.#mode === "sim";
+    this.#sseStartMs = performance.now();
+    this.#firstMsgLogged = false;
+    this.#renderCount = 0;
+
+    const endpoint = this.#mode === "live"
+      ? `/live/${this.race.id}`
+      : `/live/${this.race.id}/sim?sleep=250`;
+
+    console.debug(`[t0-live] connect ${endpoint} (mode=${this.#mode})`);
+    const src = new EventSource(apiUrl(endpoint));
+    this.#src = src;
+
+    src.onopen = () => {
+      this.#connected = true;
+      console.debug(
+        `[t0-live] SSE open in ${(performance.now() - this.#sseStartMs).toFixed(1)}ms`,
+      );
+      if (this.#mode === "live" && this.#burstTimer === null) {
+        this.#burstTimer = setTimeout(() => {
+          this.#initialBurstDone = true;
+          this.#burstTimer = null;
+          console.debug(
+            `[t0-live] initial burst settled: ${this.#total} msgs in ${(performance.now() - this.#sseStartMs).toFixed(1)}ms (${this.#renderCount} renders)`,
+          );
+        }, 600);
+      }
+    };
+    src.addEventListener("done", () => {
+      this.#replayDone = true;
+      this.#connected = false;
+      console.debug(
+        `[t0-live] replay done: ${this.#total} msgs in ${(performance.now() - this.#sseStartMs).toFixed(1)}ms (${this.#renderCount} renders)`,
+      );
+      src.close();
+      if (this.#src === src) this.#src = null;
+    });
+    src.onerror = () => {
+      this.#connected = false;
+      if (this.#mode === "sim") {
+        this.#replayDone = true;
+        src.close();
+        if (this.#src === src) this.#src = null;
+      }
+    };
+
+    src.onmessage = ({ data, lastEventId }) => {
+      if (lastEventId && this.#received.has(lastEventId)) return;
+      if (lastEventId) this.#received.add(lastEventId);
+
+      if (!this.#firstMsgLogged) {
+        this.#firstMsgLogged = true;
+        console.debug(
+          `[t0-live] first message in ${(performance.now() - this.#sseStartMs).toFixed(1)}ms`,
+        );
+      }
+
+      const payload = JSON.parse(data);
+      const athlete = payload.athlete as Starter | undefined;
+      if (athlete && "bib" in athlete && athlete.cat) {
+        const used: string | null = payload.used ?? null;
+        const station = payload.station ?? { id: "", name: "", role: "pass" };
+        const time: string = payload.IncidentTimeStamp ?? "";
+        const msg: LiveMessage = {
+          id: lastEventId || String(payload.Id),
+          order: this.#total + 1,
+          isNew: this.#initialBurstDone,
+          seq: payload.IncidentNumber,
+          time,
+          used,
+          usedMs: durationToMs(used),
+          usedFormatted: used ? formatDurationHhMmSs(used, 1) : time,
+          searchHay: `${athlete.bib ?? ""} ${athlete.gn ?? ""} ${athlete.fn ?? ""} ${athlete.club ?? ""} ${athlete.team ?? ""} ${athlete.cat ?? ""} ${athlete.group ?? ""} ${station.name ?? ""}`.toLowerCase(),
+          station,
+          athlete,
+        };
+        let catList = this.#messages.get(athlete.cat);
+        if (!catList) {
+          catList = [];
+          this.#messages.set(athlete.cat, catList);
+        }
+        catList.unshift(msg);
+        this.#catRanksCache.delete(athlete.cat);
+
+        const groupKey = athlete.group?.trim() || "—";
+        let groupList = this.#messagesByGroup.get(groupKey);
+        if (!groupList) {
+          groupList = [];
+          this.#messagesByGroup.set(groupKey, groupList);
+        }
+        groupList.unshift(msg);
+        this.#groupRanksCache.delete(groupKey);
+
+        this.#total++;
+        this.#scheduleFlush();
+      }
+    };
+  }
+
+  #toggleGender(g: "f" | "m") {
+    this.#genderFilter = this.#genderFilter === g ? "" : g;
+    if (this.#genderFilter) {
+      const matching = (this.race?.athletes ?? []).filter(
+        (a) => a.gender === this.#genderFilter,
+      );
+      if (this.#catFilter && !matching.some((a) => a.cat === this.#catFilter)) {
+        this.#catFilter = "";
+      }
+      if (
+        this.#groupFilter &&
+        !matching.some((a) => (a.group ?? "") === this.#groupFilter)
+      ) {
+        this.#groupFilter = "";
+      }
+    } else {
+      this.#catFilter = "";
+    }
+  }
+
+  override render() {
+    const t0 = performance.now();
+    this.#renderCount++;
+    const { race } = this;
+    const lang = this.context?.lang ?? "nb";
+
+    const stationMap = new Map<string, string>();
+    for (const timer of race.timers ?? []) {
+      const id = String(timer.id);
+      stationMap.set(id, timer.name || id);
+    }
+    for (const list of this.#messages.values()) {
+      for (const m of list) {
+        const key = m.station.id || m.station.name;
+        if (key && !stationMap.has(key)) {
+          stationMap.set(key, m.station.name || key);
+        }
+      }
+    }
+    const stations = [...stationMap.entries()];
+
+    const athletes = race.athletes ?? [];
+    const genderAthletes = this.#genderFilter
+      ? athletes.filter((a) => a.gender === this.#genderFilter)
+      : athletes;
+    const distanceAthletes = this.#groupFilter
+      ? genderAthletes.filter((a) => (a.group ?? "") === this.#groupFilter)
+      : genderAthletes;
+    const groups = new Map(
+      [...byGroup(genderAthletes)].map(([g, list]) => [
+        g,
+        new Set(list.map(({ cat }) => cat)),
+      ]),
+    );
+    const catGroups = new Map(
+      [...byGroup(distanceAthletes)].map(([g, list]) => [
+        g,
+        new Set(list.map(({ cat }) => cat)),
+      ]),
+    );
+
+    const matchesStation = (m: LiveMessage) => {
+      if (!this.#stationFilter || this.#stationFilter === "__all__") return true;
+      return m.station.id === this.#stationFilter ||
+        m.station.name === this.#stationFilter;
+    };
+
+    const latestPerAthlete = (rows: LiveMessage[]): LiveMessage[] => {
+      if (this.#stationFilter !== "") return rows;
+      const seen = new Set<string>();
+      const out: LiveMessage[] = [];
+      for (const m of rows) {
+        if (seen.has(m.athlete.id)) continue;
+        seen.add(m.athlete.id);
+        out.push(m);
+      }
+      return out;
+    };
+
+    const q = this.#query.trim().toLowerCase();
+    const matchesRow = (m: LiveMessage) => {
+      if (!matchesStation(m)) return false;
+      if (this.#genderFilter && m.athlete.gender !== this.#genderFilter) {
+        return false;
+      }
+      if (this.#groupFilter && (m.athlete.group ?? "") !== this.#groupFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return m.searchHay.includes(q);
+    };
+
+    const shownRacers = this.#groupBy === "group"
+      ? distanceAthletes.length
+      : (this.#catFilter
+        ? distanceAthletes.filter((a) => a.cat === this.#catFilter).length
+        : distanceAthletes.length);
+
+    const allCats = [...catGroups]
+      .flatMap(([, cs]) => [...cs])
+      .sort(compareClassByAge);
+    const allGroupKeys = [...groups.keys()].sort(compareDistance);
+
+    // Build athlete live status snapshot for active-on-course indicator
+    const finishedIds = new Set<string>();
+    const passedIds = new Set<string>();
+    for (const list of this.#messages.values()) {
+      for (const m of list) {
+        passedIds.add(m.athlete.id);
+        if (m.station.role === "finish") finishedIds.add(m.athlete.id);
+      }
+    }
+    const liveRows = genderAthletes.map((a) => ({
+      ...a,
+      used: finishedIds.has(a.id) ? "PT1S" : null,
+      resultStatus: a.status ?? (finishedIds.has(a.id) ? "FIN" : null),
+      passes: passedIds.has(a.id) ? [{ elapsed: "PT1S" }] : [],
+    }));
+
+    const tActiveStart = performance.now();
+    const nowMs = Date.now();
+    const activeByCat = new Map<string, boolean>();
+    for (const c of allCats) {
+      activeByCat.set(
+        c,
+        isSectionActiveNow(liveRows.filter((a) => a.cat === c), race, nowMs),
+      );
+    }
+    const activeByGroup = new Map<string, boolean>();
+    for (const g of allGroupKeys) {
+      activeByGroup.set(
+        g,
+        isSectionActiveNow(
+          liveRows.filter((a) => (a.group ?? "") === g),
+          race,
+          nowMs,
+        ),
+      );
+    }
+    const activeMs = performance.now() - tActiveStart;
+
+    const activeFilters: string[] = [];
+    if (this.#genderFilter === "f") {
+      activeFilters.push(t("common.women", lang));
+    } else if (this.#genderFilter === "m") {
+      activeFilters.push(t("common.men", lang));
+    }
+    if (this.#groupFilter) activeFilters.push(this.#groupFilter);
+    if (this.#catFilter) activeFilters.push(this.#catFilter);
+    if (this.#stationFilter) {
+      const stationLabel = this.#stationFilter === "__all__"
+        ? t("common.allStations", lang)
+        : (stations.find(([id]) => id === this.#stationFilter)?.[1] ??
+          this.#stationFilter);
+      activeFilters.push(stationLabel);
+    }
+
+    const tSectionsStart = performance.now();
+    const visibleSections = (this.#groupBy === "group"
+      ? [...groups.keys()]
+        .filter((groupKey) => !this.#groupFilter || groupKey === this.#groupFilter)
+        .map((groupKey) => ({
+          heading: groupKey,
+          rows: latestPerAthlete(
+            (this.#messagesByGroup.get(groupKey) ?? []).filter(matchesRow),
+          ),
+          showCat: true,
+        }))
+      : Array.from(byCat(athletes) ?? [])
+        .filter(([cat]) => !this.#catFilter || cat === this.#catFilter)
+        .map(([cat]) => ({
+          heading: cat,
+          rows: latestPerAthlete(
+            (this.#messages.get(cat) ?? []).filter(matchesRow),
+          ),
+          showCat: false,
+        })))
+      .filter((sec) => sec.rows.length > 0)
+      .sort((a, b) => b.rows[0].order - a.rows[0].order);
+
+    const visibleRowCount = visibleSections.reduce((s, sec) => s + sec.rows.length, 0);
+    const sectionsMs = performance.now() - tSectionsStart;
+    const totalRenderMs = performance.now() - t0;
+    console.debug(
+      `[t0-live] render #${this.#renderCount}: total=${totalRenderMs.toFixed(1)}ms (active=${activeMs.toFixed(1)}ms, sections=${sectionsMs.toFixed(1)}ms, msgs=${this.#total}, visibleRows=${visibleRowCount})`,
+    );
+
+    const getSectionRanks = (heading: string, isGroup: boolean) => {
+      const cache = isGroup ? this.#groupRanksCache : this.#catRanksCache;
+      let ranks = cache.get(heading);
+      if (!ranks) {
+        const allSectionRows = isGroup
+          ? (this.#messagesByGroup.get(heading) ?? [])
+          : (this.#messages.get(heading) ?? []);
+        ranks = computeSectionStationRanks(allSectionRows);
+        cache.set(heading, ranks);
+      }
+      return ranks;
+    };
+
+    return html`
+      ${raceSearchBox({
+        query: this.#query,
+        placeholder: t("search.racersPlaceholder", lang),
+        activeFilters,
+        filtersOpen: this.#filtersOpen,
+        lang,
+        onInput: (v) => {
+          this.#query = v;
+        },
+        onClear: () => {
+          this.#query = "";
+        },
+        onToggleFilters: () => {
+          this.#filtersOpen = !this.#filtersOpen;
+        },
+      })}
+
+      ${this.#filtersOpen
+        ? html`
+          <div class="t0-facet-bar">
+            <div class="t0-facet-groups">
+              <!-- Gender facet -->
+              <span class="t0-facet-group" role="group" aria-label="${t("common.gender", lang)}">
+                <span class="t0-facet-icon" title="${t("common.gender", lang)}">
+                  <quiet-icon name="users"></quiet-icon>
+                  <span class="t0-facet-count mono">${shownRacers}</span>
+                </span>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#genderFilter === "f"}"
+                  @click="${() => this.#toggleGender("f")}"
+                >
+                  <span>${t("common.women", lang)}</span>
+                  ${chipCheck(this.#genderFilter === "f")}
+                </button>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#genderFilter === "m"}"
+                  @click="${() => this.#toggleGender("m")}"
+                >
+                  <span>${t("common.men", lang)}</span>
+                  ${chipCheck(this.#genderFilter === "m")}
+                </button>
+              </span>
+
+              <!-- Distance facet (default pill list) -->
+              ${allGroupKeys.length > 0
+                ? html`
+                  <span class="t0-facet-group" role="group" aria-label="${t("common.distance", lang)}">
+                    <span class="t0-facet-icon" title="${t("common.distance", lang)}">
+                      <quiet-icon name="route"></quiet-icon>
+                    </span>
+                    ${allGroupKeys.map((g) => {
+                      const active = activeByGroup.get(g) ?? false;
+                      const pressed = this.#groupFilter === g;
+                      return html`
+                        <button
+                          type="button"
+                          class="t0-chip ${active ? "t0-chip-with-dot" : ""}"
+                          aria-pressed="${pressed}"
+                          title="${active ? t("common.activeOnCourse", lang) : g}"
+                          @click="${() => {
+                            this.#groupFilter = pressed ? "" : g;
+                            if (
+                              this.#groupFilter &&
+                              this.#catFilter &&
+                              !genderAthletes.some(
+                                (a) =>
+                                  (a.group ?? "") === this.#groupFilter &&
+                                  a.cat === this.#catFilter,
+                              )
+                            ) {
+                              this.#catFilter = "";
+                            }
+                          }}"
+                        >
+                          ${active ? html`<span class="t0-pulse-dot" aria-hidden="true"></span>` : null}
+                          <span>${g}</span>
+                          ${chipCheck(pressed)}
+                        </button>
+                      `;
+                    })}
+                  </span>
+                `
+                : null}
+
+              <!-- Station selector -->
+              ${stations.length > 1
+                ? html`
+                  <span class="t0-facet-group">
+                    <span class="t0-facet-icon" title="${t("common.station", lang)}">
+                      <quiet-icon name="history"></quiet-icon>
+                    </span>
+                    <select
+                      class="t0-facet-select"
+                      aria-label="${t("common.station", lang)}"
+                      .value="${this.#stationFilter}"
+                      @change="${(e: Event) => {
+                        this.#stationFilter = (e.target as HTMLSelectElement).value;
+                      }}"
+                    >
+                      <option value="">Auto</option>
+                      <option value="__all__">${t("common.allStations", lang)}</option>
+                      ${stations.map(([id, name]) =>
+                        html`<option value="${id}">${name}</option>`
+                      )}
+                    </select>
+                  </span>
+                `
+                : null}
+
+              <!-- Mobile class select -->
+              ${this.#groupBy === "cat"
+                ? html`
+                  <select
+                    class="t0-filter-select t0-mobile-only"
+                    style="width: auto; margin-top: 0.35rem;"
+                    aria-label="${t("common.filterClass", lang)}"
+                    .value="${this.#catFilter}"
+                    @change="${(e: Event) => {
+                      this.#catFilter = (e.target as HTMLSelectElement).value;
+                    }}"
+                  >
+                    <option value="">
+                      ${t("common.allClasses", lang)}
+                    </option>
+                    ${[...catGroups].map(([g, cs]) =>
+                      html`
+                        <optgroup label="${g}">
+                          ${[...cs].map((c) =>
+                            html`<option value="${c}">${c}</option>`
+                          )}
+                        </optgroup>
+                      `
+                    )}
+                  </select>
+                `
+                : null}
+            </div>
+
+            <div class="t0-chip-group" role="group" aria-label="${t("live.streamMode", lang)}" style="justify-self: end;">
+              <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#mode === "live"}"
+                  @click="${() => {
+                    this.#mode = "live";
+                    this.#startLiveMessageSourcing();
+                  }}"
+                >
+                  ${this.#mode === "live"
+                    ? `${this.#connected ? "●" : "○"} ${t("live.live", lang)}`
+                    : t("live.live", lang)}
+                </button>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#mode === "sim"}"
+                  @click="${() => {
+                    this.#mode = "sim";
+                    this.#startLiveMessageSourcing();
+                  }}"
+                >
+                ${this.#mode === "sim" && this.#replayDone
+                  ? t("live.replayDone", lang)
+                  : t("live.replay", lang)}
+              </button>
+            </div>
+          </div>
+
+          <!-- Desktop class quick-filter pills (shown only after gender is selected) -->
+          ${this.#genderFilter
+            ? html`
+              <div class="t0-pill-bar" role="group" aria-label="${t("common.classes", lang)}">
+                <span class="t0-facet-icon" title="${t("common.classes", lang)}">
+                  <quiet-icon name="category"></quiet-icon>
+                </span>
+                ${allCats.map((c) => {
+                  const active = activeByCat.get(c) ?? false;
+                  const pressed = this.#catFilter === c;
+                  return html`
+                    <button
+                      type="button"
+                      class="t0-chip ${active ? "t0-chip-with-dot" : ""}"
+                      aria-pressed="${pressed}"
+                      title="${active ? t("common.activeOnCourse", lang) : c}"
+                      @click="${() => {
+                        this.#catFilter = pressed ? "" : c;
+                      }}"
+                    >
+                      ${active ? html`<span class="t0-pulse-dot" aria-hidden="true"></span>` : null}
+                      <span>${c}</span>
+                      ${chipCheck(pressed)}
+                    </button>
+                  `;
+                })}
+              </div>
+            `
+            : null}
+        `
+        : html`<div style="margin-bottom: 0.75rem;"></div>`}
+      ${visibleSections.map(({ heading, rows, showCat }) => {
+          const rankByMsgId = getSectionRanks(heading, this.#groupBy === "group");
+          const uniquePassed = new Set(rows.map((m) => m.athlete.id)).size;
+          const totalInSection = this.#groupBy === "group"
+            ? athletes.filter((a) => (a.group?.trim() || "—") === heading).length
+            : athletes.filter((a) => a.cat === heading).length;
+          const isActive = this.#groupBy === "group"
+            ? (activeByGroup.get(heading) ?? false)
+            : (activeByCat.get(heading) ?? false);
+          return html`
+            <div class="relative" style="margin-bottom: 1rem;">
+              <div
+                class="sticky top-0 t0-section-header"
+                style="display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.5rem;"
+              >
+                ${isActive
+                  ? html`<span class="t0-pulse-dot" title="${t("common.activeOnCourse", lang)}"></span>`
+                  : html`<span></span>`}
+                <t0-header heading="${heading}" subheading=""></t0-header>
+                <span class="t0-section-count text-xs text-muted-foreground mono" title="${t("live.racersPassedTotal", lang)}">
+                  <quiet-icon name="user" style="font-size: 0.85rem;"></quiet-icon>
+                  <span>${uniquePassed} / ${totalInSection}</span>
+                </span>
+              </div>
+              <div class="t0-athlete-list text-sm sm:text-base">
+                ${repeat(
+                  rows,
+                  (m) => m.id,
+                  (m, i) =>
+                    liveEmitRow(lang, showCat, rankByMsgId.get(m.id) ?? null)(
+                      m,
+                      i,
+                    ),
+                )}
+              </div>
+            </div>
+          `;
+        })}
+    `;
+  }
+}
+
+const openAthlete = (
+  e: Event,
+  athlete: Starter,
+  rank: number | null = null,
+) => {
+  e.preventDefault();
+  e.currentTarget?.dispatchEvent(
+    new CustomEvent("t0-open-athlete", {
+      bubbles: true,
+      composed: true,
+      detail: { athlete, rank },
+    }),
+  );
+};
+
+const liveEmitRow = (
+  lang: string,
+  showCat = false,
+  standing: StationStanding | null = null,
+) =>
+(
+  { isNew, usedFormatted, station, athlete }: LiveMessage,
+  i: number,
+) => {
+  const rank = standing?.rank ?? null;
+  const behind = standing?.behind ?? null;
+  const { bib, cat, gn, fn, club, country } = athlete;
+  const isFinish = station.role === "finish";
+  const rankDisplay = isFinish && rank === 1
+    ? "🥇"
+    : isFinish && rank === 2
+    ? "🥈"
+    : isFinish && rank === 3
+    ? "🥉"
+    : rank !== null
+    ? String(rank)
+    : "—";
+  return html`
+    <div
+      class="t0-athlete-card ${isNew ? "t0-debug-row-new" : ""}"
+      ?data-last="${i === 0}"
+      style="grid-template-columns: 3ch 1fr auto auto;"
+      @click="${(e: Event) => openAthlete(e, athlete, rank)}"
+    >
+      <div
+        class="${isFinish && rank !== null && rank <= 3 ? "text-base" : "mono text-xs sm:text-sm text-muted-foreground"}"
+        title="${rank !== null ? `${rank}.` : ""}"
+      >${rankDisplay}</div>
+      <div style="display: grid; grid-template-columns: 1fr; gap: 0.1rem; min-width: 0;">
+        <span
+          class="text-sm sm:text-base font-medium"
+          style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
+        >
+          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => openAthlete(e, athlete, rank)}">${gn ?? ""} ${fn ?? ""}</a>
+          ${bib !== undefined
+            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+            : null}
+        </span>
+        <span
+          class="text-xs sm:text-sm text-muted-foreground"
+          style="display: inline-grid; grid-auto-flow: column; justify-content: start; gap: 0.5rem;"
+        >
+          ${showCat && cat ? html`<span>${cat}</span>` : null}
+          <span>${country ? iocFlag(country) : null} ${club ||
+            (country ? countryName(country, lang) : "")}</span>
+        </span>
+      </div>
+      <div class="text-xs sm:text-sm text-muted-foreground">${station.name}</div>
+      <div
+        class="mono text-sm sm:text-base"
+        style="display: grid; justify-items: end; gap: 0.05rem; font-variant-numeric: tabular-nums;"
+      >
+        <span>${usedFormatted}</span>
+        ${behind
+          ? html`<span class="text-xs text-muted-foreground">${behind}</span>`
+          : null}
+      </div>
+    </div>
+  `;
+};

@@ -1,0 +1,44 @@
+import type { Context } from "hono";
+import { HTTPException } from "hono/http-exception";
+import type { StorageBackend } from "../storage/types.ts";
+
+export const createRaceGetHandler = (storage: StorageBackend) => {
+  return async (c: Context) => {
+    const id = c.req.param("id");
+    const race = await storage.getRace(id);
+    if (!race) {
+      throw new HTTPException(404, { message: "Not found" });
+    }
+    return c.json({ race });
+  };
+};
+
+export const createOrgGetHandler = (storage: StorageBackend) => {
+  return async (c: Context) => {
+    const id = c.req.param("id");
+    const org = await storage.getOrg(id);
+    if (!org) {
+      throw new HTTPException(404, { message: "Not found" });
+    }
+    return c.json({ org });
+  };
+};
+
+export const createGetXIdHandler = (storage: StorageBackend) => {
+  return async (c: Context) => {
+    const parts = c.req.path.substring(1).split("/");
+    const entity = String(parts.at(0));
+    const id = String(parts.at(1) ?? "");
+    if (entity === "race") {
+      const race = await storage.getRace(id);
+      if (!race) throw new HTTPException(404, { message: "Not found" });
+      return c.json({ race });
+    }
+    if (entity === "org") {
+      const org = await storage.getOrg(id);
+      if (!org) throw new HTTPException(404, { message: "Not found" });
+      return c.json({ org });
+    }
+    throw new HTTPException(404, { message: "Not found" });
+  };
+};

@@ -1,0 +1,398 @@
+import type { PollCheckpoint, StorageBackend } from "../../storage/types.ts";
+import { incidentsUrl } from "./incidents_api.ts";
+import type {
+  EmitIncident,
+  EmitIncidentApiV1,
+  EmitUnitStatus,
+} from "./types.ts";
+
+export interface EmitTransport {
+  fetchPage(url: string, signal?: AbortSignal): Promise<EmitIncidentApiV1>;
+}
+
+export class EmitHttpError extends Error {
+  readonly status: number;
+  readonly statusText: string;
+  readonly url: string;
+
+  constructor(status: number, statusText: string, url: string) {
+    super(`Emit HTTP ${status} ${statusText} for ${url}`);
+    this.name = "EmitHttpError";
+    this.status = status;
+    this.statusText = statusText;
+    this.url = url;
+  }
+}
+
+export class FetchEmitTransport implements EmitTransport {
+  #fetchFn: typeof fetch;
+
+  constructor(
+    fetchFn: typeof fetch = (input, init) => globalThis.fetch(input, init),
+  ) {
+    this.#fetchFn = fetchFn;
+  }
+
+  async fetchPage(
+    url: string,
+    signal?: AbortSignal,
+  ): Promise<EmitIncidentApiV1> {
+    const res = await this.#fetchFn(url, { signal });
+    if (!res.ok) {
+      throw new EmitHttpError(res.status, res.statusText, url);
+    }
+    return (await res.json()) as EmitIncidentApiV1;
+  }
+}
+
+export interface PollEmitIncidentEvent {
+  incident: EmitIncident;
+  inserted: boolean;
+  unitStatus?: EmitUnitStatus;
+}
+
+export interface PollEmitPageEvent {
+  url: string;
+  nextUrl: string;
+  urlChanged: boolean;
+  incidentCount: number;
+  insertedCount: number;
+  unitStatus?: EmitUnitStatus;
+}
+
+export interface PollEmitErrorContext {
+  url: string;
+  consecutiveErrors: number;
+  waitMs: number;
+}
+
+export interface PollEmitOptions {
+  serial: number;
+  storage: StorageBackend;
+  transport?: EmitTransport;
+  initialUrl?: string;
+  from?: string;
+  minDate?: string;
+  resumeFromCheckpoint?: boolean;
+  initialWaitMs?: number;
+  maxWaitMs?: number;
+  backoffFactor?: number;
+  maxDurationMs?: number;
+  maxConsecutiveErrors?: number;
+  once?: boolean;
+  maxPages?: number;
+  signal?: AbortSignal;
+  sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  onIncident?: (event: PollEmitIncidentEvent) => void | Promise<void>;
+  onPage?: (event: PollEmitPageEvent) => void | Promise<void>;
+  onError?: (
+    error: unknown,
+    context: PollEmitErrorContext,
+  ) => void | Promise<void>;
+}
+
+export interface PollEmitStats {
+  serial: number;
+  startUrl: string;
+  currentUrl: string;
+  polls: number;
+  successfulPages: number;
+  incidentsSeen: number;
+  incidentsInserted: number;
+  errors: number;
+  consecutiveErrors: number;
+  stoppedReason:
+    | "aborted"
+    | "once_complete"
+    | "max_pages"
+    | "max_duration";
+}
+
+export const sleep = (ms: number, signal?: AbortSignal): Promise<void> => {
+  if (signal?.aborted || ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+};
+
+export const normalizeNextRequest = (
+  rawNext: string | undefined | null,
+  currentUrl: string,
+): string => {
+  const trimmed = typeof rawNext === "string" ? rawNext.trim() : "";
+  if (!trimmed) return "";
+  return new URL(trimmed, currentUrl).href;
+};
+
+const computeBackoffMs = (
+  currentInterval: number,
+  backoffFactor: number,
+  maxWaitMs: number,
+): number => Math.min(Math.round(currentInterval * backoffFactor), maxWaitMs);
+
+const resolveFallbackUrl = (options: PollEmitOptions): string => {
+  if (options.initialUrl !== undefined) {
+    return new URL(options.initialUrl).href;
+  }
+  if (options.from !== undefined) {
+    const trimmed = options.from.trim();
+    if (/^https?:\/\//i.test(trimmed)) {
+      return new URL(trimmed).href;
+    }
+    return incidentsUrl(
+      options.serial,
+      trimmed ? new URLSearchParams({ MinDate: trimmed }) : undefined,
+    ).href;
+  }
+  return incidentsUrl(
+    options.serial,
+    options.minDate
+      ? new URLSearchParams({ MinDate: options.minDate })
+      : undefined,
+  ).href;
+};
+
+export const pollEmitIncidents = async (
+  options: PollEmitOptions,
+): Promise<PollEmitStats> => {
+  const {
+    serial,
+    storage,
+    transport = new FetchEmitTransport(),
+    resumeFromCheckpoint,
+    maxDurationMs,
+    maxConsecutiveErrors,
+    once = false,
+    maxPages,
+    signal,
+    sleepFn = sleep,
+    onIncident,
+    onPage,
+    onError,
+  } = options;
+
+  const initialWaitMs = Math.max(0, options.initialWaitMs ?? 500);
+  const maxWaitMs = Math.max(initialWaitMs, options.maxWaitMs ?? 500);
+  const backoffFactor =
+    options.backoffFactor !== undefined && options.backoffFactor > 1
+      ? options.backoffFactor
+      : 1.5;
+
+  const shouldResume = resumeFromCheckpoint ??
+    (options.initialUrl === undefined && options.from === undefined);
+
+  let currentUrl = resolveFallbackUrl(options);
+  let lastIncidentId: number | undefined;
+  let lastIncidentNumber: number | undefined;
+
+  if (shouldResume) {
+    const checkpoint = await storage.getPollCheckpoint(serial);
+    if (checkpoint?.nextRequest) {
+      currentUrl = checkpoint.nextRequest;
+      lastIncidentId = checkpoint.lastIncidentId;
+      lastIncidentNumber = checkpoint.lastIncidentNumber;
+    }
+  }
+
+  const startUrl = currentUrl;
+  const startMs = Temporal.Now.instant().epochMilliseconds;
+
+  let currentInterval = initialWaitMs;
+  let polls = 0;
+  let successfulPages = 0;
+  let incidentsSeen = 0;
+  let incidentsInserted = 0;
+  let errors = 0;
+  let consecutiveErrors = 0;
+  let stoppedReason: PollEmitStats["stoppedReason"] = "aborted";
+
+  while (true) {
+    if (signal?.aborted) {
+      stoppedReason = "aborted";
+      break;
+    }
+
+    if (maxDurationMs !== undefined && maxDurationMs > 0) {
+      const elapsedMs = Temporal.Now.instant().epochMilliseconds - startMs;
+      if (elapsedMs >= maxDurationMs) {
+        stoppedReason = "max_duration";
+        break;
+      }
+    }
+
+    if (maxPages !== undefined && maxPages > 0 && polls >= maxPages) {
+      stoppedReason = "max_pages";
+      break;
+    }
+
+    polls += 1;
+    const pageUrl = currentUrl;
+    let urlChanged = false;
+    let hadError = false;
+
+    try {
+      const data = await transport.fetchPage(pageUrl, signal);
+      if (signal?.aborted) {
+        stoppedReason = "aborted";
+        break;
+      }
+
+      consecutiveErrors = 0;
+      successfulPages += 1;
+
+      const incidents = Array.isArray(data?.Incidents) ? data.Incidents : [];
+      let insertedOnPage = 0;
+      for (const incident of incidents) {
+        const { inserted } = await storage.saveIncident(incident);
+        incidentsSeen += 1;
+        if (inserted) {
+          incidentsInserted += 1;
+          insertedOnPage += 1;
+        }
+        lastIncidentId = incident.Id;
+        lastIncidentNumber = incident.IncidentNumber;
+        await onIncident?.({
+          incident,
+          inserted,
+          unitStatus: data?.UnitStatus,
+        });
+      }
+
+      const normalizedNext = normalizeNextRequest(data?.NextRequest, pageUrl);
+      urlChanged = Boolean(normalizedNext && normalizedNext !== pageUrl);
+
+      if (urlChanged) {
+        currentUrl = normalizedNext;
+        const checkpoint: PollCheckpoint = {
+          serial,
+          nextRequest: currentUrl,
+          updatedAt: Temporal.Now.instant().toString(),
+        };
+        if (data?.NextSet !== undefined) {
+          checkpoint.nextSet = data.NextSet;
+        }
+        if (lastIncidentId !== undefined) {
+          checkpoint.lastIncidentId = lastIncidentId;
+        }
+        if (lastIncidentNumber !== undefined) {
+          checkpoint.lastIncidentNumber = lastIncidentNumber;
+        }
+        await storage.savePollCheckpoint(checkpoint);
+        currentInterval = initialWaitMs;
+      } else {
+        currentInterval = computeBackoffMs(
+          currentInterval,
+          backoffFactor,
+          maxWaitMs,
+        );
+      }
+
+      await onPage?.({
+        url: pageUrl,
+        nextUrl: normalizedNext,
+        urlChanged,
+        incidentCount: incidents.length,
+        insertedCount: insertedOnPage,
+        unitStatus: data?.UnitStatus,
+      });
+    } catch (error) {
+      if (signal?.aborted) {
+        stoppedReason = "aborted";
+        break;
+      }
+
+      hadError = true;
+      errors += 1;
+      consecutiveErrors += 1;
+      currentInterval = computeBackoffMs(
+        currentInterval,
+        backoffFactor,
+        maxWaitMs,
+      );
+
+      console.warn(
+        JSON.stringify({
+          event: "emit_poll_error",
+          serial,
+          url: pageUrl,
+          consecutiveErrors,
+          waitMs: currentInterval,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+
+      await onError?.(error, {
+        url: pageUrl,
+        consecutiveErrors,
+        waitMs: currentInterval,
+      });
+
+      if (
+        maxConsecutiveErrors !== undefined &&
+        maxConsecutiveErrors > 0 &&
+        consecutiveErrors >= maxConsecutiveErrors
+      ) {
+        throw error;
+      }
+    }
+
+    if (signal?.aborted) {
+      stoppedReason = "aborted";
+      break;
+    }
+
+    if (maxPages !== undefined && maxPages > 0 && polls >= maxPages) {
+      stoppedReason = "max_pages";
+      break;
+    }
+
+    if (once) {
+      if (hadError || !urlChanged) {
+        stoppedReason = "once_complete";
+        break;
+      }
+      continue;
+    }
+
+    if (maxDurationMs !== undefined && maxDurationMs > 0) {
+      const remainingMs = maxDurationMs -
+        (Temporal.Now.instant().epochMilliseconds - startMs);
+      if (remainingMs <= 0) {
+        stoppedReason = "max_duration";
+        break;
+      }
+      await sleepFn(Math.min(currentInterval, remainingMs), signal);
+    } else {
+      await sleepFn(currentInterval, signal);
+    }
+
+    if (signal?.aborted) {
+      stoppedReason = "aborted";
+      break;
+    }
+  }
+
+  return {
+    serial,
+    startUrl,
+    currentUrl,
+    polls,
+    successfulPages,
+    incidentsSeen,
+    incidentsInserted,
+    errors,
+    consecutiveErrors,
+    stoppedReason,
+  };
+};

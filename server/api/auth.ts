@@ -1,0 +1,377 @@
+import { Hono } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+
+export type AuthRole = "admin" | "operator" | "viewer";
+
+export interface AuthUser {
+  sub: string;
+  email: string;
+  name: string;
+  picture?: string;
+  role: AuthRole;
+  canPoll: boolean;
+}
+
+export interface AuthConfig {
+  googleClientId?: string;
+  googleClientSecret?: string;
+  authSecret?: string;
+  /** Optional explicit callback URL override (defaults to `<origin>/api/auth/google/callback`). */
+  redirectUri?: string;
+  /** Comma-separated list of admin emails (full access + polling). */
+  adminEmails?: string;
+  /** Comma-separated list of operator emails (allowed to poll & manage race ops). */
+  operatorEmails?: string;
+}
+
+const SESSION_COOKIE = "nanotime_session";
+const OAUTH_COOKIE = "nanotime_oauth";
+const SESSION_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
+const OAUTH_TTL_SEC = 60 * 10; // 10 minutes
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+const toBase64Url = (bytes: Uint8Array): string => {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+};
+
+const fromBase64Url = (b64: string): Uint8Array => {
+  const padded = b64.replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (b64.length % 4)) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+};
+
+const randomToken = (byteLen = 32): string => {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return toBase64Url(bytes);
+};
+
+const sha256Base64Url = async (input: string): Promise<string> => {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(input));
+  return toBase64Url(new Uint8Array(digest));
+};
+
+const importHmacKey = (secret: string) =>
+  crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+
+export const signPayload = async (
+  payload: unknown,
+  secret: string,
+): Promise<string> => {
+  const body = toBase64Url(encoder.encode(JSON.stringify(payload)));
+  const key = await importHmacKey(secret);
+  const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(body));
+  return `${body}.${toBase64Url(new Uint8Array(sig))}`;
+};
+
+export const verifyPayload = async <T>(
+  token: string | undefined,
+  secret: string,
+): Promise<T | null> => {
+  if (!token) return null;
+  const dot = token.indexOf(".");
+  if (dot <= 0) return null;
+  const body = token.slice(0, dot);
+  const sigB64 = token.slice(dot + 1);
+  try {
+    const key = await importHmacKey(secret);
+    const sigBytes = fromBase64Url(sigB64);
+    const ok = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      sigBytes.buffer as ArrayBuffer,
+      encoder.encode(body),
+    );
+    if (!ok) return null;
+    const parsed = JSON.parse(decoder.decode(fromBase64Url(body))) as T & {
+      exp?: number;
+    };
+    if (typeof parsed.exp === "number" && Date.now() > parsed.exp) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const parseEmailSet = (raw?: string): Set<string> =>
+  new Set(
+    (raw ?? "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+
+export const resolveRole = (email: string, config: AuthConfig): AuthRole => {
+  const normalized = email.trim().toLowerCase();
+  if (parseEmailSet(config.adminEmails).has(normalized)) return "admin";
+  if (parseEmailSet(config.operatorEmails).has(normalized)) return "operator";
+  return "viewer";
+};
+
+const ROLE_RANK: Record<AuthRole, number> = {
+  viewer: 0,
+  operator: 1,
+  admin: 2,
+};
+
+let fallbackDevSecret: string | null = null;
+const getSigningSecret = (config: AuthConfig): string => {
+  if (config.authSecret?.trim()) return config.authSecret.trim();
+  if (!fallbackDevSecret) {
+    fallbackDevSecret = randomToken(32);
+  }
+  return fallbackDevSecret;
+};
+
+const getRequestOrigin = (c: Context): string => {
+  const fwdHost = c.req.header("x-forwarded-host");
+  const fwdProto = c.req.header("x-forwarded-proto");
+  if (fwdHost) {
+    return `${fwdProto || "https"}://${fwdHost}`;
+  }
+  return new URL(c.req.url).origin;
+};
+
+const isSecureRequest = (c: Context): boolean =>
+  getRequestOrigin(c).startsWith("https://");
+
+const safeReturnTo = (raw: string | undefined): string => {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return "/";
+  return raw;
+};
+
+interface SessionTokenPayload {
+  sub: string;
+  email: string;
+  name: string;
+  picture?: string;
+  exp: number;
+}
+
+interface OAuthStatePayload {
+  state: string;
+  codeVerifier: string;
+  returnTo: string;
+  exp: number;
+}
+
+export const readSessionUser = async (
+  c: Context,
+  config: AuthConfig,
+): Promise<AuthUser | null> => {
+  const raw = getCookie(c, SESSION_COOKIE);
+  const payload = await verifyPayload<SessionTokenPayload>(
+    raw,
+    getSigningSecret(config),
+  );
+  if (!payload?.email) return null;
+  const role = resolveRole(payload.email, config);
+  return {
+    sub: payload.sub,
+    email: payload.email,
+    name: payload.name,
+    picture: payload.picture,
+    role,
+    canPoll: role === "admin" || role === "operator",
+  };
+};
+
+export const requireRole = (
+  config: AuthConfig,
+  minRole: AuthRole,
+): MiddlewareHandler =>
+async (c, next) => {
+  const user = await readSessionUser(c, config);
+  if (!user) {
+    return c.json({ error: "Authentication required" }, 401);
+  }
+  if (ROLE_RANK[user.role] < ROLE_RANK[minRole]) {
+    return c.json({ error: "Insufficient permissions" }, 403);
+  }
+  c.set("authUser" as never, user as never);
+  await next();
+};
+
+export const createAuthRoutes = (config: AuthConfig = {}) => {
+  const app = new Hono();
+  const isConfigured = Boolean(
+    config.googleClientId?.trim() && config.googleClientSecret?.trim(),
+  );
+
+  app.get("/me", async (c) => {
+    const user = await readSessionUser(c, config);
+    return c.json({
+      authenticated: Boolean(user),
+      configured: isConfigured,
+      user,
+    });
+  });
+
+  app.get("/google", async (c) => {
+    if (!isConfigured) {
+      return c.json(
+        {
+          error:
+            "Google OAuth is not configured (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET)",
+        },
+        503,
+      );
+    }
+
+    const state = randomToken(24);
+    const codeVerifier = randomToken(48);
+    const codeChallenge = await sha256Base64Url(codeVerifier);
+    const returnTo = safeReturnTo(c.req.query("returnTo"));
+    const redirectUri = config.redirectUri?.trim() ||
+      `${getRequestOrigin(c)}/api/auth/google/callback`;
+
+    const oauthToken = await signPayload(
+      {
+        state,
+        codeVerifier,
+        returnTo,
+        exp: Date.now() + OAUTH_TTL_SEC * 1000,
+      } satisfies OAuthStatePayload,
+      getSigningSecret(config),
+    );
+
+    setCookie(c, OAUTH_COOKIE, oauthToken, {
+      httpOnly: true,
+      sameSite: "Lax",
+      secure: isSecureRequest(c),
+      path: "/",
+      maxAge: OAUTH_TTL_SEC,
+    });
+
+    const params = new URLSearchParams({
+      client_id: config.googleClientId!.trim(),
+      redirect_uri: redirectUri,
+      response_type: "code",
+      scope: "openid email profile",
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: "S256",
+      prompt: "select_account",
+    });
+
+    return c.redirect(
+      `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+    );
+  });
+
+  app.get("/google/callback", async (c) => {
+    if (!isConfigured) {
+      return c.json({ error: "Google OAuth is not configured" }, 503);
+    }
+
+    const errParam = c.req.query("error");
+    if (errParam) {
+      deleteCookie(c, OAUTH_COOKIE, { path: "/" });
+      return c.redirect(`/?auth_error=${encodeURIComponent(errParam)}`);
+    }
+
+    const code = c.req.query("code");
+    const state = c.req.query("state");
+    const oauthCookie = getCookie(c, OAUTH_COOKIE);
+    deleteCookie(c, OAUTH_COOKIE, { path: "/" });
+
+    const saved = await verifyPayload<OAuthStatePayload>(
+      oauthCookie,
+      getSigningSecret(config),
+    );
+    if (!code || !state || !saved || saved.state !== state) {
+      return c.redirect("/?auth_error=invalid_state");
+    }
+
+    const redirectUri = config.redirectUri?.trim() ||
+      `${getRequestOrigin(c)}/api/auth/google/callback`;
+
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: config.googleClientId!.trim(),
+        client_secret: config.googleClientSecret!.trim(),
+        redirect_uri: redirectUri,
+        grant_type: "authorization_code",
+        code_verifier: saved.codeVerifier,
+      }),
+    });
+
+    if (!tokenRes.ok) {
+      return c.redirect("/?auth_error=token_exchange_failed");
+    }
+
+    const tokenJson = (await tokenRes.json()) as { access_token?: string };
+    if (!tokenJson.access_token) {
+      return c.redirect("/?auth_error=missing_access_token");
+    }
+
+    const userRes = await fetch(
+      "https://openidconnect.googleapis.com/v1/userinfo",
+      {
+        headers: { authorization: `Bearer ${tokenJson.access_token}` },
+      },
+    );
+    if (!userRes.ok) {
+      return c.redirect("/?auth_error=userinfo_failed");
+    }
+
+    const profile = (await userRes.json()) as {
+      sub?: string;
+      email?: string;
+      email_verified?: boolean;
+      name?: string;
+      picture?: string;
+    };
+
+    if (!profile.sub || !profile.email || profile.email_verified === false) {
+      return c.redirect("/?auth_error=unverified_email");
+    }
+
+    const sessionToken = await signPayload(
+      {
+        sub: profile.sub,
+        email: profile.email,
+        name: profile.name || profile.email,
+        picture: profile.picture,
+        exp: Date.now() + SESSION_TTL_SEC * 1000,
+      } satisfies SessionTokenPayload,
+      getSigningSecret(config),
+    );
+
+    setCookie(c, SESSION_COOKIE, sessionToken, {
+      httpOnly: true,
+      sameSite: "Lax",
+      secure: isSecureRequest(c),
+      path: "/",
+      maxAge: SESSION_TTL_SEC,
+    });
+
+    return c.redirect(saved.returnTo);
+  });
+
+  app.post("/logout", (c) => {
+    deleteCookie(c, SESSION_COOKIE, { path: "/" });
+    return c.json({ ok: true });
+  });
+
+  return app;
+};

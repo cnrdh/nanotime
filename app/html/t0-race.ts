@@ -1,0 +1,303 @@
+import { catGroup, getStartlist, getX } from "../helpers/t0api.ts";
+import {
+  context,
+  raceContext,
+  type RaceFilterState,
+  type T0AppContext,
+  type T0RaceContext,
+} from "../html/context.ts";
+import { t } from "../helpers/language.ts";
+
+import { html, LitElement } from "lit";
+import { consume, provide } from "@lit/context";
+import { customElement, query, state } from "lit/decorators.js";
+import type { Starter } from "t0/server/types.ts";
+import type { T0AthleteDialog } from "./t0-athlete-dialog.ts";
+
+export const racePhaseTab = (
+  race: T0RaceContext | null | undefined,
+): "startlist" | "live" | "results" => {
+  const rawFrom = race?.active?.from;
+  if (!rawFrom) return "results";
+  try {
+    const now = Temporal.Now.instant();
+    const from = Temporal.ZonedDateTime.from(String(rawFrom)).toInstant();
+    if (Temporal.Instant.compare(now, from) < 0) return "startlist";
+    const rawUntil = race?.active?.until;
+    if (rawUntil) {
+      const until = Temporal.ZonedDateTime.from(String(rawUntil)).toInstant();
+      if (Temporal.Instant.compare(now, until) <= 0) return "live";
+    }
+    return "results";
+  } catch {
+    return "results";
+  }
+};
+
+const isFutureRace = (race: T0RaceContext): boolean =>
+  racePhaseTab(race) === "startlist";
+
+const nav = (lang: string, showDebug = false, isFuture = false) => {
+  const items: {
+    key: "results" | "live" | "startlist" | "debug";
+    text: string;
+    icon: string;
+  }[] = isFuture
+    ? [
+      { key: "startlist", text: t("nav.startlist", lang), icon: "clock" },
+    ]
+    : [
+      { key: "results", text: t("nav.results", lang), icon: "trophy" },
+      { key: "live", text: t("nav.live", lang), icon: "building-broadcast-tower" },
+      { key: "startlist", text: t("nav.startlist", lang), icon: "clock" },
+    ];
+  if (showDebug) {
+    items.push({ key: "debug", text: t("nav.debug", lang), icon: "bug" });
+  }
+  return items;
+};
+declare global {
+  interface HTMLElementTagNameMap {
+    "t0-race": T0Race;
+  }
+}
+
+@customElement("t0-race")
+export class T0Race extends LitElement {
+  @consume({ context, subscribe: true })
+  @state()
+  accessor context!: T0AppContext;
+
+  @provide({ context: raceContext }) @state()
+  accessor race: T0RaceContext = {};
+
+  @state()
+  accessor activeTab: "results" | "live" | "startlist" | "debug" =
+    "results";
+
+  @state()
+  accessor #debugEnabled = true;
+
+  @query("t0-athlete-dialog")
+  accessor #athleteDialog!: T0AthleteDialog;
+
+  #filters: RaceFilterState = {
+    query: "",
+    gender: "",
+    group: "",
+    cat: "",
+    filtersOpen: true,
+  };
+
+  #syncUrl(tab = this.activeTab) {
+    const id = this.getAttribute("id");
+    if (!id) return;
+    const params = new URLSearchParams(globalThis.location?.search ?? "");
+    const setOrDel = (k: string, v: string) => {
+      if (v) params.set(k, v);
+      else params.delete(k);
+    };
+    setOrDel("q", this.#filters.query.trim());
+    setOrDel("gender", this.#filters.gender);
+    setOrDel("group", this.#filters.group);
+    setOrDel("cat", this.#filters.cat);
+    const qs = params.toString();
+    history.replaceState(null, "", `/race/${id}/${tab}${qs ? `?${qs}` : ""}`);
+  }
+
+  #readFiltersFromUrl() {
+    const params = new URLSearchParams(globalThis.location?.search ?? "");
+    const rawGender = params.get("gender");
+    const gender: "" | "f" | "m" = rawGender === "f" || rawGender === "m"
+      ? rawGender
+      : "";
+    this.#filters = {
+      ...this.#filters,
+      query: params.get("q") ?? "",
+      gender,
+      group: params.get("group") ?? "",
+      cat: params.get("cat") ?? "",
+    };
+  }
+
+  #updateFilters = (patch: Partial<RaceFilterState>) => {
+    this.#filters = { ...this.#filters, ...patch };
+    this.race = {
+      ...this.race,
+      filters: this.#filters,
+      updateFilters: this.#updateFilters,
+    };
+    this.#syncUrl();
+  };
+
+  #handleOpenAthlete = (e: Event) => {
+    const detail = (e as CustomEvent<{ athlete?: Starter; rank?: number | null }>).detail;
+    if (detail?.athlete && this.#athleteDialog) {
+      const lang = this.context?.lang ?? this.lang ?? "nb";
+      this.#athleteDialog.open(this.race, detail.athlete, lang, detail.rank ?? null);
+    }
+  };
+
+  #handleNavigateFilter = (e: Event) => {
+    const detail = (e as CustomEvent<{
+      gender?: "" | "f" | "m";
+      group?: string;
+      cat?: string;
+      tab?: "startlist" | "live" | "results";
+    }>).detail;
+    if (!detail) return;
+    this.#updateFilters({
+      query: "",
+      gender: detail.gender ?? "",
+      group: detail.group ?? "",
+      cat: detail.cat ?? "",
+      filtersOpen: true,
+    });
+    this.#selectTab(detail.tab ?? racePhaseTab(this.race));
+  };
+
+  override async connectedCallback() {
+    super.connectedCallback();
+    this.addEventListener("t0-open-athlete", this.#handleOpenAthlete);
+    this.addEventListener("t0-navigate-filter", this.#handleNavigateFilter);
+
+    this.#readFiltersFromUrl();
+
+    const tabAttr = this.getAttribute("tab");
+    this.#debugEnabled = true;
+
+    if (
+      tabAttr === "live" ||
+      tabAttr === "startlist" ||
+      tabAttr === "results" ||
+      tabAttr === "debug"
+    ) {
+      this.activeTab = tabAttr;
+    }
+
+    const id = this.getAttribute("id");
+    if (id) {
+      const meta = await getX("race", id);
+      if (meta) {
+        const athletes = await getStartlist(id);
+        const athleteById = new Map<string, Starter>(
+          athletes.map((a) => [a.id, a]),
+        );
+        const raceObj: T0RaceContext = {
+          ...meta,
+          athletes,
+          athleteById,
+          filters: this.#filters,
+          updateFilters: this.#updateFilters,
+        };
+        this.race = raceObj;
+        if (
+          isFutureRace(raceObj) &&
+          (this.activeTab === "results" || this.activeTab === "live")
+        ) {
+          this.activeTab = "startlist";
+        }
+      }
+    }
+  }
+
+  #selectTab(tab: "results" | "live" | "startlist" | "debug") {
+    this.activeTab = tab;
+    this.#syncUrl(tab);
+  }
+
+  #handleTabKeydown(e: KeyboardEvent, currentIdx: number) {
+    const tabs = nav(
+      this.context?.lang ?? this.lang ?? "nb",
+      this.#debugEnabled,
+      isFutureRace(this.race),
+    ).map((item) => item.key);
+    let nextIdx = currentIdx;
+    if (e.key === "ArrowRight") nextIdx = (currentIdx + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") {
+      nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+    } else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = tabs.length - 1;
+    else return;
+
+    e.preventDefault();
+    this.#selectTab(tabs[nextIdx]);
+    const buttons = this.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    buttons[nextIdx]?.focus();
+  }
+
+  override render() {
+    const { race } = this;
+    const lang = this.context?.lang ?? this.lang ?? "nb";
+    const isFuture = isFutureRace(race);
+    const activeTab = isFuture && (this.activeTab === "results" || this.activeTab === "live")
+      ? "startlist"
+      : this.activeTab;
+
+    return html`
+      <div class="t0-race-shell">
+        <main style="display: grid; align-content: start; gap: 0.75rem; padding-top: 1.25rem;">
+          ${raceHeader({ race })}
+          <nav class="t0-tabs" role="tablist">
+            ${nav(lang, this.#debugEnabled, isFuture).map(({ key, text, icon }, idx) => {
+              const isActive = activeTab === key;
+              return html`
+                <button
+                  type="button"
+                  role="tab"
+                  class="t0-tab"
+                  aria-selected="${isActive}"
+                  aria-label="${text}"
+                  title="${text}"
+                  tabindex="${isActive ? 0 : -1}"
+                  @click="${() => this.#selectTab(key)}"
+                  @keydown="${(e: KeyboardEvent) =>
+                    this.#handleTabKeydown(e, idx)}"
+                >
+                  <quiet-icon name="${icon}"></quiet-icon>
+                  <span>${text}</span>
+                </button>
+              `;
+            })}
+          </nav>
+          ${activeTab === "startlist"
+            ? html`<t0-startlist></t0-startlist>`
+            : activeTab === "live"
+            ? html`<t0-live></t0-live>`
+            : activeTab === "debug"
+            ? html`<t0-debug></t0-debug>`
+            : html`<t0-result></t0-result>`}
+        </main>
+
+        <t0-athlete-dialog></t0-athlete-dialog>
+      </div>
+    `;
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.removeEventListener("t0-open-athlete", this.#handleOpenAthlete);
+    this.removeEventListener("t0-navigate-filter", this.#handleNavigateFilter);
+  }
+  protected override createRenderRoot() {
+    return this;
+  }
+}
+
+const raceHeader = ({ race }: { race: T0RaceContext }) =>
+  html`
+    <div style="display: grid; gap: 0.35rem;">
+      <div
+        style="display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0.75rem;"
+      >
+        <t0-logo></t0-logo>
+        <t0-topbar-actions></t0-topbar-actions>
+      </div>
+      <h1
+        class="text-base sm:text-lg font-semibold"
+        style="letter-spacing: -0.015em; line-height: 1.3; margin: 0;"
+      >
+        ${race?.name}
+      </h1>
+    </div>
+  `;

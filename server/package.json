@@ -1,0 +1,19 @@
+{
+  "name": "@nanotime/server",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "node --watch main.ts",
+    "test": "node --test storage/conformance_test.ts cli/cli_test.ts ingest/emit/parse_test.ts ingest/emit/poller_test.ts timing/start_gate_test.ts",
+    "poll": "node cli/poll_race.ts",
+    "verify": "node cli/verify_eq.ts",
+    "flag": "node cli/set_flag.ts",
+    "d1:export": "node cli/export_sqlite_to_d1.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.14.1",
+    "hono": "^4.11.7",
+    "temporal-polyfill": "^0.3.0",
+    "ulid": "^3.0.1"
+  }
+}

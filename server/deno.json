@@ -1,0 +1,29 @@
+{
+  "tasks": {
+    "dev": "deno run --allow-env --vendor --watch -N main.ts",
+    "dev-sqlite": "T0_STORAGE=sqlite T0_SQLITE_PATH=./t0.db deno run --allow-all --vendor --watch main.ts",
+    "poll": "deno run --vendor --allow-all cli/poll_race.ts",
+    "poll-sqlite": "deno run --vendor --allow-all cli/poll_race.ts --storage sqlite --sqlite-path ./t0.db",
+    "verify": "deno run --vendor --allow-all cli/verify_eq.ts",
+    "verify-sqlite": "deno run --vendor --allow-all cli/verify_eq.ts --storage sqlite --sqlite-path ./t0.db",
+    "flag": "deno run --vendor --allow-all cli/set_flag.ts",
+    "flag-sqlite": "deno run --vendor --allow-all cli/set_flag.ts --storage sqlite --sqlite-path ./t0.db",
+    "migrate-sqlite": "deno run --vendor --allow-all cli/migrate_kv_to_sqlite.ts"
+  },
+  "imports": {
+    "nanotime/": "./",
+    "@dbushell/xml-streamify": "jsr:@dbushell/xml-streamify@^0.8.0",
+    "@hono/hono": "jsr:@hono/hono@4.11.7",
+    "@std/assert": "jsr:@std/assert@1.0.17",
+    "@std/csv": "jsr:@std/csv@1.0.6",
+    "@std/json": "jsr:@std/json@1.0.2",
+    "@std/streams": "jsr:@std/streams@1.0.17",
+    "@std/ulid": "jsr:@std/ulid@1.0.0"
+  },
+  "unstable": ["cron", "kv", "temporal"],
+  "lint": {
+    "rules": {
+      "exclude": ["no-unused-vars"]
+    }
+  }
+}

@@ -1,0 +1,148 @@
+import { html, svg } from "lit";
+import { t } from "../helpers/language.ts";
+
+export const filterBarsIcon = () =>
+  svg`
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      aria-hidden="true"
+    >
+      <line x1="4" y1="7" x2="20" y2="7" />
+      <line x1="7" y1="12" x2="17" y2="12" />
+      <line x1="10" y1="17" x2="14" y2="17" />
+    </svg>
+  `;
+
+export const chipCheck = (active: boolean) =>
+  active ? html`<span class="t0-chip-check" aria-hidden="true">✓</span>` : null;
+
+const classAgeRank = (cat: string): number => {
+  const s = cat.trim().toLowerCase();
+  const match = s.match(/\b(\d{1,2})\b/);
+  if (match) return Number(match[1]);
+  if (/\brekrutt\b|\byngre\b|\bbarn\b/.test(s)) return 0;
+  if (/\bsenior\b|\bsen\b/.test(s)) return 21;
+  return 999;
+};
+
+export const compareClassByAge = (a: string, b: string): number =>
+  classAgeRank(a) - classAgeRank(b) ||
+  a.localeCompare(b, "nb", { numeric: true });
+
+const distanceMeters = (label: string): number => {
+  const m = label.trim().toLowerCase().match(/(\d+(?:[.,]\d+)?)\s*(km|m)?\b/);
+  if (!m) return Number.POSITIVE_INFINITY;
+  const val = Number(m[1].replace(",", "."));
+  return m[2] === "m" ? val : val * 1000;
+};
+
+export const compareDistance = (a: string, b: string): number =>
+  distanceMeters(a) - distanceMeters(b) ||
+  a.localeCompare(b, "nb", { numeric: true });
+
+export const filterIconButton = ({
+  activeFilters,
+  filtersOpen,
+  lang = "nb",
+  onToggle,
+}: {
+  activeFilters: string[];
+  filtersOpen: boolean;
+  lang?: string;
+  onToggle: () => void;
+}) => {
+  const count = activeFilters.length;
+  const label = t("common.filters", lang);
+  const activeHeading = t("common.activeFilters", lang);
+  const titleText = count > 0
+    ? `${activeHeading}: ${activeFilters.join(", ")}`
+    : label;
+
+  return html`
+    <span class="t0-filter-btn-wrap">
+      <button
+        type="button"
+        class="t0-filter-icon-btn"
+        aria-expanded="${filtersOpen}"
+        aria-label="${titleText}"
+        title="${titleText}"
+        @click="${onToggle}"
+      >
+        ${filterBarsIcon()}
+        ${count > 0
+          ? html`<span class="t0-filter-badge">${count}</span>`
+          : null}
+      </button>
+      ${count > 0
+        ? html`
+          <span class="t0-filter-tooltip" role="tooltip">
+            <span class="t0-filter-tooltip-title">${activeHeading}</span>
+            ${activeFilters.map((f) => html`<span>${f}</span>`)}
+          </span>
+        `
+        : null}
+    </span>
+  `;
+};
+
+export const raceSearchBox = ({
+  query,
+  placeholder,
+  activeFilters,
+  filtersOpen,
+  lang = "nb",
+  onInput,
+  onClear,
+  onToggleFilters,
+}: {
+  query: string;
+  placeholder: string;
+  activeFilters: string[];
+  filtersOpen: boolean;
+  lang?: string;
+  onInput: (val: string) => void;
+  onClear: () => void;
+  onToggleFilters: () => void;
+}) =>
+  html`
+    <div class="t0-search-box" style="min-height: 44px; padding: 0 0.5rem 0 0.85rem;">
+      <quiet-icon
+        name="search"
+        style="color: var(--muted-foreground); font-size: 1rem;"
+      ></quiet-icon>
+      <input
+        type="search"
+        class="t0-search-input"
+        style="height: 42px; font-size: 0.9rem;"
+        placeholder="${placeholder}"
+        aria-label="${placeholder}"
+        .value="${query}"
+        @input="${(e: Event) =>
+          onInput((e.target as HTMLInputElement).value)}"
+      />
+      ${query
+        ? html`
+          <button
+            type="button"
+            class="t0-clear-btn"
+            aria-label="${t("common.clear", lang)}"
+            @click="${onClear}"
+          >
+            ×
+          </button>
+        `
+        : html`<span></span>`}
+      ${filterIconButton({
+        activeFilters,
+        filtersOpen,
+        lang,
+        onToggle: onToggleFilters,
+      })}
+    </div>
+  `;

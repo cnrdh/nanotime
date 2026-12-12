@@ -1,0 +1,173 @@
+import type { Context } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { streamSSE } from "hono/streaming";
+import { stringify } from "../helpers/json.ts";
+import type { StorageBackend } from "../storage/types.ts";
+import {
+  listDebugEventsFromStorage,
+  listLivePassEventsFromStorage,
+} from "../timing/engine.ts";
+import type { LiveEventBus, LivePassEvent } from "../timing/live_bus.ts";
+
+export const createLiveWatchHandler = (
+  storage: StorageBackend,
+  bus?: LiveEventBus,
+) => {
+  return async (c: Context) => {
+    const id = c.req.param("id");
+    const lastEventId = c.req.header("last-event-id");
+    const debugParam = c.req.query("debug");
+    const isDebug = debugParam === "1" || debugParam === "true";
+
+    const race = await storage.getRace(id);
+    if (!race) {
+      throw new HTTPException(404, { message: "Race not found" });
+    }
+
+    const loadEvents = () =>
+      isDebug
+        ? listDebugEventsFromStorage(race, storage)
+        : listLivePassEventsFromStorage(race, storage);
+
+    return streamSSE(c, async (stream) => {
+      const abortController = new AbortController();
+      let closed = false;
+      let replayDone = false;
+      let watchDirty = false;
+      const sentEventIds = new Set<string>();
+      const bufferedBusEvents: LivePassEvent[] = [];
+      let pumpChain = Promise.resolve();
+
+      let resolveDone!: () => void;
+      const donePromise = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+
+      const writeEventIfUnseen = async (ev: LivePassEvent) => {
+        if (closed || stream.aborted || abortController.signal.aborted) return;
+        if (sentEventIds.has(ev.eventId)) return;
+        sentEventIds.add(ev.eventId);
+        await stream.writeSSE({
+          data: stringify(ev.payload),
+          id: ev.eventId,
+        });
+      };
+
+      const scanStorageForUnseen = async () => {
+        if (closed || stream.aborted || abortController.signal.aborted) return;
+        const events = await loadEvents();
+        for (const ev of events) {
+          if (closed || stream.aborted || abortController.signal.aborted) {
+            break;
+          }
+          await writeEventIfUnseen(ev);
+        }
+      };
+
+      const enqueueTask = (fn: () => Promise<void>) => {
+        pumpChain = pumpChain.then(fn).catch((err) => {
+          if (!closed && !stream.aborted && !abortController.signal.aborted) {
+            console.warn("Live SSE pump error:", err);
+          }
+        });
+      };
+
+      const unsubscribe = bus?.subscribe(race.id, (ev) => {
+        if (closed || stream.aborted || abortController.signal.aborted) return;
+        if (!replayDone) {
+          bufferedBusEvents.push(ev);
+          return;
+        }
+        enqueueTask(() => writeEventIfUnseen(ev));
+      });
+
+      const watchPromise = storage.watchRace(
+        race.id,
+        () => {
+          if (closed || stream.aborted || abortController.signal.aborted) {
+            return;
+          }
+          if (!replayDone) {
+            watchDirty = true;
+            return;
+          }
+          enqueueTask(scanStorageForUnseen);
+        },
+        abortController.signal,
+      );
+
+      const shutdown = () => {
+        if (closed) return;
+        closed = true;
+        unsubscribe?.();
+        abortController.abort();
+        resolveDone();
+      };
+
+      stream.onAbort(shutdown);
+      c.req.raw.signal?.addEventListener("abort", shutdown, { once: true });
+
+      try {
+        const tLoad = performance.now();
+        const initialEvents = await loadEvents();
+        console.debug(
+          `[api/live] ${race.id}${isDebug ? " (debug)" : ""}: loaded ${initialEvents.length} events in ${(performance.now() - tLoad).toFixed(1)}ms`,
+        );
+
+        if (!closed && !stream.aborted && !abortController.signal.aborted) {
+          let startIndex = 0;
+          if (lastEventId) {
+            const idx = initialEvents.findIndex((e) =>
+              e.eventId === lastEventId
+            );
+            if (idx >= 0) {
+              for (let i = 0; i <= idx; i++) {
+                sentEventIds.add(initialEvents[i].eventId);
+              }
+              startIndex = idx + 1;
+            }
+          }
+
+          for (let i = startIndex; i < initialEvents.length; i++) {
+            if (closed || stream.aborted || abortController.signal.aborted) {
+              break;
+            }
+            await writeEventIfUnseen(initialEvents[i]);
+          }
+        }
+
+        replayDone = true;
+
+        if (bufferedBusEvents.length > 0) {
+          bufferedBusEvents.sort((a, b) =>
+            a.ns < b.ns
+              ? -1
+              : a.ns > b.ns
+              ? 1
+              : a.eventId.localeCompare(b.eventId)
+          );
+          enqueueTask(async () => {
+            for (const ev of bufferedBusEvents) {
+              await writeEventIfUnseen(ev);
+            }
+            bufferedBusEvents.length = 0;
+          });
+        }
+
+        if (watchDirty) {
+          watchDirty = false;
+          enqueueTask(scanStorageForUnseen);
+        }
+
+        if (!closed && !stream.aborted && !c.req.raw.signal?.aborted) {
+          await donePromise;
+        }
+      } finally {
+        shutdown();
+        c.req.raw.signal?.removeEventListener("abort", shutdown);
+        await pumpChain.catch(() => {});
+        await watchPromise.catch(() => {});
+      }
+    });
+  };
+};

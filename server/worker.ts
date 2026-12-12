@@ -1,0 +1,266 @@
+import "./helpers/temporal_polyfill.ts";
+import { Hono } from "hono";
+import { createNanotimeApi } from "./api/api.ts";
+import { type AuthConfig, readSessionUser } from "./api/auth.ts";
+import { pollEmitIncidents } from "./ingest/emit/poller.ts";
+import { type D1DatabaseLike, D1Storage } from "./storage/d1.ts";
+import {
+  buildTagBearerLookup,
+  emitTimerSerials,
+  processIncidentIntoSignals,
+} from "./timing/engine.ts";
+import { LiveEventBus } from "./timing/live_bus.ts";
+import type { Race } from "./types.ts";
+
+export interface WorkerEnv {
+  DB: D1DatabaseLike;
+  POLL_SECRET?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  AUTH_SECRET?: string;
+  AUTH_REDIRECT_URI?: string;
+  ADMIN_EMAILS?: string;
+  OPERATOR_EMAILS?: string;
+  ASSETS?: {
+    fetch(request: Request): Promise<Response>;
+  };
+}
+
+interface PollRaceSummary {
+  raceId: string;
+  name: string;
+  serials: number[];
+  pages: number;
+  fetched: number;
+  inserted: number;
+  errors: string[];
+}
+
+const findTodaysActiveRaces = async (
+  storage: D1Storage,
+  nowInstant: Temporal.Instant = Temporal.Now.instant(),
+): Promise<Race[]> => {
+  const races = await storage.listRaces({ limit: 100 });
+  const active: Race[] = [];
+  for (const race of races) {
+    const tz = race.active?.timeZone || "Europe/Oslo";
+    try {
+      const today = nowInstant.toZonedDateTimeISO(tz).toPlainDate();
+      const fromDate = Temporal.ZonedDateTime.from(race.active.from)
+        .toPlainDate();
+      const untilDate = Temporal.ZonedDateTime.from(
+        race.active.until as string | Temporal.ZonedDateTime,
+      ).toPlainDate();
+      if (
+        Temporal.PlainDate.compare(today, fromDate) >= 0 &&
+        Temporal.PlainDate.compare(today, untilDate) <= 0
+      ) {
+        active.push(race);
+      }
+    } catch {
+      // Skip races with unparseable active dates
+    }
+  }
+  return active;
+};
+
+const pollRacesOnce = async (
+  storage: D1Storage,
+  raceId?: string,
+): Promise<PollRaceSummary[]> => {
+  let targetRaces: Race[];
+  if (raceId) {
+    const race = await storage.getRace(raceId);
+    targetRaces = race ? [race] : [];
+  } else {
+    targetRaces = await findTodaysActiveRaces(storage);
+  }
+
+  const summaries: PollRaceSummary[] = [];
+
+  for (const race of targetRaces) {
+    const serials = emitTimerSerials(race);
+    if (serials.length === 0) {
+      summaries.push({
+        raceId: race.id,
+        name: race.name,
+        serials: [],
+        pages: 0,
+        fetched: 0,
+        inserted: 0,
+        errors: [],
+      });
+      continue;
+    }
+
+    const tagBearers = await buildTagBearerLookup(storage, race.id);
+    let signalChain: Promise<void> = Promise.resolve();
+    const enqueueSignalWork = (fn: () => Promise<void>): Promise<void> => {
+      const next = signalChain.then(fn, fn);
+      signalChain = next.catch(() => {});
+      return next;
+    };
+
+    let pages = 0;
+    let fetched = 0;
+    let inserted = 0;
+    const errors: string[] = [];
+
+    const settled = await Promise.allSettled(
+      serials.map((serial) =>
+        pollEmitIncidents({
+          serial,
+          storage,
+          once: true,
+          maxPages: 10,
+          onError: (err) => {
+            errors.push(err instanceof Error ? err.message : String(err));
+          },
+          onIncident: ({ incident }) =>
+            enqueueSignalWork(async () => {
+              await processIncidentIntoSignals({
+                race,
+                incident,
+                storage,
+                tagBearers,
+              });
+            }),
+        })
+      ),
+    );
+
+    await signalChain;
+
+    for (const outcome of settled) {
+      if (outcome.status === "fulfilled") {
+        pages += outcome.value.successfulPages;
+        fetched += outcome.value.incidentsSeen;
+        inserted += outcome.value.incidentsInserted;
+      } else {
+        errors.push(
+          outcome.reason instanceof Error
+            ? outcome.reason.message
+            : String(outcome.reason),
+        );
+      }
+    }
+
+    summaries.push({
+      raceId: race.id,
+      name: race.name,
+      serials,
+      pages,
+      fetched,
+      inserted,
+      errors,
+    });
+  }
+
+  return summaries;
+};
+
+const isAuthorizedPollRequest = (
+  request: Request,
+  env: WorkerEnv,
+): { ok: true } | { ok: false; status: number; message: string } => {
+  const configuredSecret = env.POLL_SECRET?.trim();
+  const hostname = new URL(request.url).hostname;
+  const isLocal = hostname === "localhost" || hostname === "127.0.0.1";
+
+  if (!configuredSecret) {
+    if (isLocal) return { ok: true };
+    return {
+      ok: false,
+      status: 503,
+      message: "POLL_SECRET is not configured on Worker",
+    };
+  }
+
+  const authHeader = request.headers.get("authorization") ?? "";
+  const bearer = authHeader.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  const headerSecret = request.headers.get("x-poll-secret")?.trim() ?? "";
+  const provided = bearer || headerSecret;
+
+  if (!provided || provided !== configuredSecret) {
+    return { ok: false, status: 401, message: "Unauthorized" };
+  }
+  return { ok: true };
+};
+
+export default {
+  async fetch(
+    request: Request,
+    env: WorkerEnv,
+    ctx: ExecutionContext,
+  ): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
+      const storage = new D1Storage(env.DB);
+      const bus = new LiveEventBus();
+      const authConfig: AuthConfig = {
+        googleClientId: env.GOOGLE_CLIENT_ID,
+        googleClientSecret: env.GOOGLE_CLIENT_SECRET,
+        authSecret: env.AUTH_SECRET,
+        redirectUri: env.AUTH_REDIRECT_URI,
+        adminEmails: env.ADMIN_EMAILS,
+        operatorEmails: env.OPERATOR_EMAILS,
+      };
+      const api = createNanotimeApi(storage, bus, authConfig);
+      const root = new Hono();
+
+      root.post("/api/admin/poll", async (c) => {
+        const sessionUser = await readSessionUser(c, authConfig);
+        if (!sessionUser?.canPoll) {
+          const auth = isAuthorizedPollRequest(c.req.raw, env);
+          if (!auth.ok) {
+            return c.json({ ok: false, error: auth.message }, auth.status as 401 | 503);
+          }
+        }
+
+        let raceId = c.req.query("raceId")?.trim() ||
+          c.req.query("race_id")?.trim() ||
+          undefined;
+        if (!raceId) {
+          try {
+            const body = await c.req.json<{ raceId?: string }>();
+            if (typeof body?.raceId === "string" && body.raceId.trim()) {
+              raceId = body.raceId.trim();
+            }
+          } catch {
+            // Empty or non-JSON body is fine
+          }
+        }
+
+        const races = await pollRacesOnce(storage, raceId);
+        return c.json({
+          ok: true,
+          polledAt: Temporal.Now.instant().toString(),
+          races,
+        });
+      });
+
+      root.route("/api", api);
+      return await root.fetch(request, env, ctx);
+    }
+
+    if (env.ASSETS) {
+      return await env.ASSETS.fetch(request);
+    }
+    return new Response("Not Found", { status: 404 });
+  },
+
+  async scheduled(
+    _controller: ScheduledController,
+    env: WorkerEnv,
+    _ctx: ExecutionContext,
+  ): Promise<void> {
+    const storage = new D1Storage(env.DB);
+    try {
+      await pollRacesOnce(storage);
+    } finally {
+      await storage.close();
+    }
+  },
+};

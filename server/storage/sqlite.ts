@@ -1,0 +1,945 @@
+import { DatabaseSync } from "node:sqlite";
+import { parseEmitText } from "../ingest/emit/parse.ts";
+import type { EmitIncident } from "../ingest/emit/types.ts";
+import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
+import type { Org, Race, Starter } from "../types.ts";
+import type {
+  EmitIncidentRecord,
+  PollCheckpoint,
+  RaceResultRecord,
+  StorageBackend,
+} from "./types.ts";
+
+const bigintReplacer = (_key: string, value: unknown): unknown => {
+  if (typeof value === "bigint") {
+    return { __bigint: value.toString() };
+  }
+  return value;
+};
+
+const bigintReviver = (_key: string, value: unknown): unknown => {
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === 1 &&
+    "__bigint" in value &&
+    typeof (value as { __bigint: unknown }).__bigint === "string"
+  ) {
+    return BigInt((value as { __bigint: string }).__bigint);
+  }
+  return value;
+};
+
+const stringifyWithBigInt = (value: unknown): string =>
+  JSON.stringify(value, bigintReplacer);
+
+const parseWithBigInt = <T>(raw: string): T =>
+  JSON.parse(raw, bigintReviver) as T;
+
+const toZonedString = (
+  val:
+    | Temporal.ZonedDateTime
+    | Temporal.ZonedDateTimeLike
+    | string
+    | undefined,
+  timeZone: string,
+): string => {
+  if (!val) return "";
+  if (val instanceof Temporal.ZonedDateTime || typeof val === "string") {
+    return Temporal.ZonedDateTime.from(val).toString();
+  }
+  return Temporal.ZonedDateTime.from({
+    ...val,
+    timeZone: val.timeZone ?? timeZone,
+  }).toString();
+};
+
+const serializeRaceJson = (race: Race): string => {
+  const fromStr = toZonedString(race.active.from, race.active.timeZone);
+  const untilStr = toZonedString(race.active.until, race.active.timeZone);
+  return stringifyWithBigInt({
+    ...race,
+    active: {
+      from: fromStr,
+      until: untilStr,
+      timeZone: race.active.timeZone,
+    },
+  });
+};
+
+const normalizeRaceFromJson = (json: string): Race => {
+  const parsed = parseWithBigInt<Record<string, unknown>>(json);
+  const active = parsed.active as {
+    from: string;
+    until: string;
+    timeZone: string;
+  };
+  return {
+    ...parsed,
+    active: {
+      timeZone: active.timeZone,
+      from: active.from
+        ? Temporal.ZonedDateTime.from(active.from)
+        : ("" as unknown as Temporal.ZonedDateTime),
+      until: active.until
+        ? Temporal.ZonedDateTime.from(active.until)
+        : ("" as unknown as Temporal.ZonedDateTime),
+    },
+  } as Race;
+};
+
+const parseServerDateParts = (serverTimeStamp: string) => {
+  const trimmed = serverTimeStamp.trim();
+  const normalized = trimmed.replace(" ", "T");
+  try {
+    const pdt = Temporal.PlainDateTime.from(normalized);
+    return {
+      year: pdt.year,
+      month: pdt.month,
+      day: pdt.day,
+      iso: pdt.toString(),
+    };
+  } catch {
+    const pdt = Temporal.Instant.from(normalized)
+      .toZonedDateTimeISO("UTC")
+      .toPlainDateTime();
+    return {
+      year: pdt.year,
+      month: pdt.month,
+      day: pdt.day,
+      iso: pdt.toString(),
+    };
+  }
+};
+
+const normalizeIncidentRecord = (
+  originalMessage: string,
+  fallback: {
+    unitId: number;
+    year: number;
+    month: number;
+    day: number;
+    id: number;
+    incidentNumber?: number;
+    postCode?: number;
+    messageType?: string;
+    serverTimeStamp?: string;
+    incidentTimeStamp?: string | null;
+    transponderNumber?: number;
+  },
+): EmitIncidentRecord => {
+  const parsed = parseEmitText(originalMessage) as unknown as Record<
+    string,
+    unknown
+  >;
+  const b = parsed.B;
+  let messageType = fallback.messageType ?? "Unknown";
+  let incidentTimeStamp: string | null = fallback.incidentTimeStamp ?? null;
+  let transponderNumber: number | undefined = fallback.transponderNumber;
+
+  if (b === "M") {
+    messageType = "TagPassMessage";
+    incidentTimeStamp = typeof parsed.E === "string"
+      ? parsed.E
+      : (fallback.incidentTimeStamp ?? null);
+    transponderNumber =
+      typeof parsed.N === "number" && Number.isFinite(parsed.N)
+        ? parsed.N
+        : fallback.transponderNumber;
+  } else if (b === "P") {
+    messageType = "PortMessage";
+    incidentTimeStamp = typeof parsed.F === "string"
+      ? (parsed.F.split(" ")[1] ?? null)
+      : (fallback.incidentTimeStamp ?? null);
+    transponderNumber = undefined;
+  } else {
+    messageType = "Unknown";
+    transponderNumber = undefined;
+  }
+
+  const rawZ = typeof parsed.z === "string"
+    ? parsed.z
+    : (fallback.serverTimeStamp ?? "");
+  const serverTimeStamp = rawZ.replace(" ", "T");
+
+  const unitId = typeof parsed.Y === "number" && Number.isFinite(parsed.Y)
+    ? parsed.Y
+    : fallback.unitId;
+  const id = typeof parsed["!"] === "number" && Number.isFinite(parsed["!"])
+    ? parsed["!"]
+    : fallback.id;
+  const postCode = typeof parsed.C === "number" && Number.isFinite(parsed.C)
+    ? parsed.C
+    : (fallback.postCode ?? 0);
+  const incidentNumber =
+    typeof parsed.M === "number" && Number.isFinite(parsed.M)
+      ? parsed.M
+      : (fallback.incidentNumber ?? 0);
+
+  const rec: EmitIncidentRecord = {
+    unitId: Number(unitId),
+    year: Number(fallback.year),
+    month: Number(fallback.month),
+    day: Number(fallback.day),
+    id: Number(id),
+    incidentNumber: Number(incidentNumber),
+    postCode: Number(postCode),
+    messageType,
+    originalMessage,
+    serverTimeStamp,
+    incidentTimeStamp,
+  };
+  if (transponderNumber !== undefined) {
+    rec.transponderNumber = Number(transponderNumber);
+  }
+  return rec;
+};
+
+const normalizeRaceResult = (raw: RaceResultRecord): RaceResultRecord => {
+  const out: RaceResultRecord = {
+    raceId: String(raw.raceId),
+    athleteId: String(raw.athleteId),
+    startNs: raw.startNs !== null ? BigInt(raw.startNs) : null,
+    startSource: raw.startSource,
+    finishNs: raw.finishNs !== null ? BigInt(raw.finishNs) : null,
+    usedNs: raw.usedNs !== null ? BigInt(raw.usedNs) : null,
+    usedDurationIso: raw.usedDurationIso ?? null,
+    status: raw.status,
+    passes: (raw.passes ?? []).map((p) => {
+      const pass: RaceResultRecord["passes"][number] = {
+        name: p.name,
+        role: p.role,
+        elapsedIso: p.elapsedIso ?? null,
+      };
+      if (p.id !== undefined) pass.id = p.id;
+      if (p.rule !== undefined) pass.rule = p.rule;
+      if (p.timer !== undefined) pass.timer = p.timer;
+      if (p.tag !== undefined) pass.tag = p.tag;
+      if (p.ns !== undefined) pass.ns = BigInt(p.ns);
+      return pass;
+    }),
+    updatedAt: String(raw.updatedAt),
+  };
+  if (raw.bib !== undefined && raw.bib !== null) {
+    out.bib = Number(raw.bib);
+  }
+  return out;
+};
+
+const normalizeStarter = (raw: Starter): Starter => {
+  const out: Starter = {
+    ...raw,
+    id: String(raw.id),
+    tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
+  };
+  if (raw.bib !== undefined && raw.bib !== null) {
+    out.bib = Number(raw.bib);
+  }
+  if (raw.year !== undefined && raw.year !== null) {
+    out.year = Number(raw.year);
+  }
+  if (raw.start !== undefined && raw.start !== null) {
+    out.start = BigInt(raw.start);
+  }
+  if (raw.finish !== undefined && raw.finish !== null) {
+    out.finish = BigInt(raw.finish);
+  }
+  return out;
+};
+
+export interface SqliteStorageOptions {
+  watchIntervalMs?: number;
+}
+
+export class SqliteStorage implements StorageBackend {
+  #db: DatabaseSync;
+  #ownsDb: boolean;
+  #closed = false;
+  #watchIntervalMs: number;
+  #activeWatchClosers = new Set<() => void>();
+
+  constructor(
+    pathOrDb: string | DatabaseSync = ":memory:",
+    opts: SqliteStorageOptions = {},
+  ) {
+    this.#watchIntervalMs = opts.watchIntervalMs ?? 250;
+    if (typeof pathOrDb === "string") {
+      this.#db = new DatabaseSync(
+        pathOrDb,
+        { readBigInts: true } as unknown as ConstructorParameters<
+          typeof DatabaseSync
+        >[1],
+      );
+      this.#ownsDb = true;
+      if (pathOrDb !== ":memory:") {
+        this.#db.exec("PRAGMA journal_mode = WAL;");
+        this.#db.exec("PRAGMA synchronous = NORMAL;");
+      }
+      this.#db.exec("PRAGMA busy_timeout = 5000;");
+    } else {
+      this.#db = pathOrDb;
+      this.#ownsDb = false;
+    }
+    this.#initSchema();
+  }
+
+  #initSchema(): void {
+    this.#db.exec(`
+      CREATE TABLE IF NOT EXISTS orgs (
+        id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS races (
+        id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS race_athletes (
+        race_id TEXT NOT NULL,
+        athlete_id TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (race_id, athlete_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS incidents (
+        unit_id INTEGER NOT NULL,
+        year INTEGER NOT NULL,
+        month INTEGER NOT NULL,
+        day INTEGER NOT NULL,
+        id INTEGER NOT NULL,
+        incident_number INTEGER NOT NULL,
+        post_code INTEGER NOT NULL,
+        message_type TEXT NOT NULL,
+        original_message TEXT NOT NULL,
+        server_timestamp TEXT NOT NULL,
+        incident_timestamp TEXT,
+        transponder_number INTEGER,
+        PRIMARY KEY (unit_id, year, month, day, id)
+      );
+
+      CREATE TABLE IF NOT EXISTS poll_checkpoints (
+        serial INTEGER PRIMARY KEY,
+        next_request TEXT NOT NULL,
+        next_set TEXT,
+        last_incident_id INTEGER,
+        last_incident_number INTEGER,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS race_tag_signals (
+        race_id TEXT NOT NULL,
+        tag TEXT NOT NULL,
+        timer TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        ns INTEGER NOT NULL,
+        id TEXT,
+        code INTEGER,
+        PRIMARY KEY (race_id, tag, timer, seq)
+      );
+
+      CREATE TABLE IF NOT EXISTS race_gate_signals (
+        race_id TEXT NOT NULL,
+        timer TEXT NOT NULL,
+        id TEXT NOT NULL,
+        prefix_0 INTEGER NOT NULL,
+        prefix_1 INTEGER NOT NULL,
+        ns INTEGER NOT NULL,
+        code INTEGER NOT NULL,
+        seq INTEGER NOT NULL,
+        matched_athlete_id TEXT,
+        deviation_ns INTEGER,
+        PRIMARY KEY (race_id, timer, id)
+      );
+
+      CREATE TABLE IF NOT EXISTS race_results (
+        race_id TEXT NOT NULL,
+        athlete_id TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (race_id, athlete_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS race_signal_cursors (
+        race_id TEXT PRIMARY KEY,
+        cursor INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+  }
+
+  #bumpCursor(raceId: string): void {
+    this.#db
+      .prepare(
+        `INSERT INTO race_signal_cursors (race_id, cursor) VALUES (?, 1)
+         ON CONFLICT(race_id) DO UPDATE SET cursor = cursor + 1`,
+      )
+      .run(raceId);
+  }
+
+  #inTransaction<T>(fn: () => T): T {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      this.#db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      try {
+        this.#db.exec("ROLLBACK");
+      } catch {
+        // ignore rollback failure
+      }
+      throw err;
+    }
+  }
+
+  getOrg(id: string): Promise<Org | null> {
+    const row = this.#db
+      .prepare("SELECT data FROM orgs WHERE id = ?")
+      .get(id) as { data: string } | undefined;
+    return Promise.resolve(row ? parseWithBigInt<Org>(row.data) : null);
+  }
+
+  saveOrg(org: Org): Promise<void> {
+    this.#db
+      .prepare(
+        `INSERT INTO orgs (id, data) VALUES (?, ?)
+         ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+      )
+      .run(org.id, stringifyWithBigInt(org));
+    return Promise.resolve();
+  }
+
+  saveRace(race: Race): Promise<void> {
+    const data = serializeRaceJson(race);
+    this.#db
+      .prepare(
+        `INSERT INTO races (id, data) VALUES (?, ?)
+         ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+      )
+      .run(race.id, data);
+    return Promise.resolve();
+  }
+
+  getRace(raceId: string): Promise<Race | null> {
+    const row = this.#db
+      .prepare("SELECT data FROM races WHERE id = ?")
+      .get(raceId) as { data: string } | undefined;
+    return Promise.resolve(row ? normalizeRaceFromJson(row.data) : null);
+  }
+
+  listRaces(opts?: { limit?: number; reverse?: boolean }): Promise<Race[]> {
+    const dir = opts?.reverse ? "DESC" : "ASC";
+    const rows = opts?.limit !== undefined
+      ? (this.#db
+        .prepare(`SELECT data FROM races ORDER BY id ${dir} LIMIT ?`)
+        .all(Math.max(0, opts.limit)) as { data: string }[])
+      : (this.#db
+        .prepare(`SELECT data FROM races ORDER BY id ${dir}`)
+        .all() as { data: string }[]);
+    return Promise.resolve(rows.map((r) => normalizeRaceFromJson(r.data)));
+  }
+
+  deleteRace(raceId: string): Promise<Race | null> {
+    const existing = this.#db
+      .prepare("SELECT data FROM races WHERE id = ?")
+      .get(raceId) as { data: string } | undefined;
+    if (!existing) return Promise.resolve(null);
+    this.#db.prepare("DELETE FROM races WHERE id = ?").run(raceId);
+    return Promise.resolve(normalizeRaceFromJson(existing.data));
+  }
+
+  saveRaceAthlete(raceId: string, starter: Starter): Promise<void> {
+    const data = stringifyWithBigInt(starter);
+    this.#db
+      .prepare(
+        `INSERT INTO race_athletes (race_id, athlete_id, data) VALUES (?, ?, ?)
+         ON CONFLICT(race_id, athlete_id) DO UPDATE SET data = excluded.data`,
+      )
+      .run(raceId, starter.id, data);
+    return Promise.resolve();
+  }
+
+  saveRaceAthletes(raceId: string, starters: Starter[]): Promise<number> {
+    if (starters.length === 0) return Promise.resolve(0);
+    this.#inTransaction(() => {
+      const stmt = this.#db.prepare(
+        `INSERT INTO race_athletes (race_id, athlete_id, data) VALUES (?, ?, ?)
+         ON CONFLICT(race_id, athlete_id) DO UPDATE SET data = excluded.data`,
+      );
+      for (const starter of starters) {
+        stmt.run(raceId, starter.id, stringifyWithBigInt(starter));
+      }
+    });
+    return Promise.resolve(starters.length);
+  }
+
+  getRaceAthlete(raceId: string, athleteId: string): Promise<Starter | null> {
+    const row = this.#db
+      .prepare(
+        "SELECT data FROM race_athletes WHERE race_id = ? AND athlete_id = ?",
+      )
+      .get(raceId, athleteId) as { data: string } | undefined;
+    return Promise.resolve(
+      row ? normalizeStarter(parseWithBigInt<Starter>(row.data)) : null,
+    );
+  }
+
+  listRaceAthletes(raceId: string, athleteId?: string): Promise<Starter[]> {
+    if (athleteId !== undefined) {
+      const row = this.#db
+        .prepare(
+          "SELECT data FROM race_athletes WHERE race_id = ? AND athlete_id = ?",
+        )
+        .get(raceId, athleteId) as { data: string } | undefined;
+      return Promise.resolve(
+        row ? [normalizeStarter(parseWithBigInt<Starter>(row.data))] : [],
+      );
+    }
+    const rows = this.#db
+      .prepare(
+        "SELECT data FROM race_athletes WHERE race_id = ? ORDER BY athlete_id ASC",
+      )
+      .all(raceId) as { data: string }[];
+    return Promise.resolve(
+      rows.map((r) => normalizeStarter(parseWithBigInt<Starter>(r.data))),
+    );
+  }
+
+  saveIncident(incident: EmitIncident): Promise<{ inserted: boolean }> {
+    const { year, month, day } = parseServerDateParts(incident.ServerTimeStamp);
+    const norm = normalizeIncidentRecord(incident.OriginalMessage, {
+      unitId: incident.UnitId,
+      year,
+      month,
+      day,
+      id: incident.Id,
+      incidentNumber: incident.IncidentNumber,
+      postCode: incident.PostCode,
+      messageType: incident.MessageType,
+      serverTimeStamp: incident.ServerTimeStamp,
+      incidentTimeStamp: incident.IncidentTimeStamp,
+      transponderNumber: incident.TransponderNumber,
+    });
+    const res = this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO incidents (
+          unit_id, year, month, day, id, incident_number, post_code,
+          message_type, original_message, server_timestamp,
+          incident_timestamp, transponder_number
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        norm.unitId,
+        norm.year,
+        norm.month,
+        norm.day,
+        norm.id,
+        norm.incidentNumber,
+        norm.postCode,
+        norm.messageType,
+        norm.originalMessage,
+        norm.serverTimeStamp,
+        norm.incidentTimeStamp ?? null,
+        norm.transponderNumber ?? null,
+      );
+    return Promise.resolve({ inserted: Number(res.changes) > 0 });
+  }
+
+  hasIncident(
+    unitId: number,
+    serverTimeStamp: string,
+    incidentId: number,
+  ): Promise<boolean> {
+    const { year, month, day } = parseServerDateParts(serverTimeStamp);
+    const row = this.#db
+      .prepare(
+        `SELECT 1 AS found FROM incidents
+         WHERE unit_id = ? AND year = ? AND month = ? AND day = ? AND id = ?
+         LIMIT 1`,
+      )
+      .get(unitId, year, month, day, incidentId);
+    return Promise.resolve(row !== undefined);
+  }
+
+  listIncidentsOfDay(params: {
+    serial: number;
+    year: number;
+    month: number;
+    day: number;
+  }): Promise<EmitIncidentRecord[]> {
+    const rows = this.#db
+      .prepare(
+        `SELECT unit_id, year, month, day, id, incident_number, post_code,
+                message_type, original_message, server_timestamp,
+                incident_timestamp, transponder_number
+         FROM incidents
+         WHERE unit_id = ? AND year = ? AND month = ? AND day = ?
+         ORDER BY id ASC`,
+      )
+      .all(params.serial, params.year, params.month, params.day) as Array<{
+        unit_id: bigint;
+        year: bigint;
+        month: bigint;
+        day: bigint;
+        id: bigint;
+        incident_number: bigint;
+        post_code: bigint;
+        message_type: string;
+        original_message: string;
+        server_timestamp: string;
+        incident_timestamp: string | null;
+        transponder_number: bigint | null;
+      }>;
+
+    return Promise.resolve(
+      rows.map((r) =>
+        normalizeIncidentRecord(r.original_message, {
+          unitId: Number(r.unit_id),
+          year: Number(r.year),
+          month: Number(r.month),
+          day: Number(r.day),
+          id: Number(r.id),
+          incidentNumber: Number(r.incident_number),
+          postCode: Number(r.post_code),
+          messageType: r.message_type,
+          serverTimeStamp: r.server_timestamp,
+          incidentTimeStamp: r.incident_timestamp,
+          transponderNumber: r.transponder_number !== null
+            ? Number(r.transponder_number)
+            : undefined,
+        })
+      ),
+    );
+  }
+
+  getPollCheckpoint(serial: number): Promise<PollCheckpoint | null> {
+    const row = this.#db
+      .prepare(
+        `SELECT serial, next_request, next_set, last_incident_id,
+                last_incident_number, updated_at
+         FROM poll_checkpoints WHERE serial = ?`,
+      )
+      .get(serial) as
+      | {
+        serial: bigint;
+        next_request: string;
+        next_set: string | null;
+        last_incident_id: bigint | null;
+        last_incident_number: bigint | null;
+        updated_at: string;
+      }
+      | undefined;
+    if (!row) return Promise.resolve(null);
+    const cp: PollCheckpoint = {
+      serial: Number(row.serial),
+      nextRequest: row.next_request,
+      updatedAt: row.updated_at,
+    };
+    if (row.next_set !== null) cp.nextSet = row.next_set;
+    if (row.last_incident_id !== null) {
+      cp.lastIncidentId = Number(row.last_incident_id);
+    }
+    if (row.last_incident_number !== null) {
+      cp.lastIncidentNumber = Number(row.last_incident_number);
+    }
+    return Promise.resolve(cp);
+  }
+
+  savePollCheckpoint(checkpoint: PollCheckpoint): Promise<void> {
+    this.#db
+      .prepare(
+        `INSERT INTO poll_checkpoints (
+          serial, next_request, next_set, last_incident_id,
+          last_incident_number, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(serial) DO UPDATE SET
+          next_request = excluded.next_request,
+          next_set = excluded.next_set,
+          last_incident_id = excluded.last_incident_id,
+          last_incident_number = excluded.last_incident_number,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        checkpoint.serial,
+        checkpoint.nextRequest,
+        checkpoint.nextSet ?? null,
+        checkpoint.lastIncidentId ?? null,
+        checkpoint.lastIncidentNumber ?? null,
+        checkpoint.updatedAt,
+      );
+    return Promise.resolve();
+  }
+
+  saveRaceTagSignal(
+    signal: TimeSignal & { raceId: string },
+  ): Promise<{ inserted: boolean }> {
+    const inserted = this.#inTransaction(() => {
+      const res = this.#db
+        .prepare(
+          `INSERT OR IGNORE INTO race_tag_signals (
+            race_id, tag, timer, seq, ns, id, code
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          signal.raceId,
+          signal.tag,
+          signal.timer,
+          BigInt(signal.seq),
+          BigInt(signal.ns),
+          signal.id ?? null,
+          signal.code ?? null,
+        );
+      const didInsert = Number(res.changes) > 0;
+      if (didInsert) {
+        this.#bumpCursor(signal.raceId);
+      }
+      return didInsert;
+    });
+    return Promise.resolve({ inserted });
+  }
+
+  listRaceTagSignals(raceId: string, tag?: string): Promise<TimeSignal[]> {
+    const rows = (
+      tag !== undefined
+        ? this.#db
+          .prepare(
+            `SELECT race_id, tag, timer, seq, ns, id, code
+             FROM race_tag_signals
+             WHERE race_id = ? AND tag = ?
+             ORDER BY tag ASC, timer ASC, seq ASC`,
+          )
+          .all(raceId, tag)
+        : this.#db
+          .prepare(
+            `SELECT race_id, tag, timer, seq, ns, id, code
+             FROM race_tag_signals
+             WHERE race_id = ?
+             ORDER BY tag ASC, timer ASC, seq ASC`,
+          )
+          .all(raceId)
+    ) as Array<{
+      race_id: string;
+      tag: string;
+      timer: string;
+      seq: bigint;
+      ns: bigint;
+      id: string | null;
+      code: bigint | null;
+    }>;
+
+    return Promise.resolve(
+      rows.map((r) => {
+        const sig: TimeSignal = {
+          raceId: r.race_id,
+          timer: r.timer,
+          tag: r.tag,
+          ns: BigInt(r.ns),
+          seq: BigInt(r.seq),
+        };
+        if (r.id !== null) sig.id = r.id;
+        if (r.code !== null) sig.code = Number(r.code);
+        return sig;
+      }),
+    );
+  }
+
+  saveRaceGateSignal(
+    signal: GateSignal & { raceId: string },
+  ): Promise<{ inserted: boolean }> {
+    const inserted = this.#inTransaction(() => {
+      const res = this.#db
+        .prepare(
+          `INSERT OR IGNORE INTO race_gate_signals (
+            race_id, timer, id, prefix_0, prefix_1, ns, code, seq,
+            matched_athlete_id, deviation_ns
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          signal.raceId,
+          signal.timer,
+          signal.id,
+          Number(signal.prefix[0]),
+          Number(signal.prefix[1]),
+          BigInt(signal.ns),
+          Number(signal.code),
+          BigInt(signal.seq),
+          signal.matchedAthleteId ?? null,
+          signal.deviationNs !== undefined ? BigInt(signal.deviationNs) : null,
+        );
+      const didInsert = Number(res.changes) > 0;
+      if (didInsert) {
+        this.#bumpCursor(signal.raceId);
+      }
+      return didInsert;
+    });
+    return Promise.resolve({ inserted });
+  }
+
+  listRaceGateSignals(raceId: string): Promise<GateSignal[]> {
+    const rows = this.#db
+      .prepare(
+        `SELECT race_id, timer, id, prefix_0, prefix_1, ns, code, seq,
+                matched_athlete_id, deviation_ns
+         FROM race_gate_signals
+         WHERE race_id = ?
+         ORDER BY timer ASC, id ASC`,
+      )
+      .all(raceId) as Array<{
+        race_id: string;
+        timer: string;
+        id: string;
+        prefix_0: bigint;
+        prefix_1: bigint;
+        ns: bigint;
+        code: bigint;
+        seq: bigint;
+        matched_athlete_id: string | null;
+        deviation_ns: bigint | null;
+      }>;
+
+    return Promise.resolve(
+      rows.map((r) => {
+        const gs: GateSignal = {
+          id: r.id,
+          raceId: r.race_id,
+          timer: r.timer,
+          prefix: [Number(r.prefix_0), Number(r.prefix_1)],
+          ns: BigInt(r.ns),
+          code: Number(r.code),
+          seq: BigInt(r.seq),
+        };
+        if (r.matched_athlete_id !== null) {
+          gs.matchedAthleteId = r.matched_athlete_id;
+        }
+        if (r.deviation_ns !== null) {
+          gs.deviationNs = BigInt(r.deviation_ns);
+        }
+        return gs;
+      }),
+    );
+  }
+
+  updateRaceGateSignalMatch(
+    raceId: string,
+    timer: string,
+    signalId: string,
+    match: { athleteId: string; deviationNs: bigint } | null,
+  ): Promise<void> {
+    this.#inTransaction(() => {
+      const res = this.#db
+        .prepare(
+          `UPDATE race_gate_signals
+           SET matched_athlete_id = ?, deviation_ns = ?
+           WHERE race_id = ? AND timer = ? AND id = ?`,
+        )
+        .run(
+          match ? match.athleteId : null,
+          match ? BigInt(match.deviationNs) : null,
+          raceId,
+          timer,
+          signalId,
+        );
+      if (Number(res.changes) > 0) {
+        this.#bumpCursor(raceId);
+      }
+    });
+    return Promise.resolve();
+  }
+
+  saveRaceResult(result: RaceResultRecord): Promise<void> {
+    const data = stringifyWithBigInt(normalizeRaceResult(result));
+    this.#db
+      .prepare(
+        `INSERT INTO race_results (race_id, athlete_id, data) VALUES (?, ?, ?)
+         ON CONFLICT(race_id, athlete_id) DO UPDATE SET data = excluded.data`,
+      )
+      .run(result.raceId, result.athleteId, data);
+    return Promise.resolve();
+  }
+
+  listRaceResults(raceId: string): Promise<RaceResultRecord[]> {
+    const rows = this.#db
+      .prepare(
+        "SELECT data FROM race_results WHERE race_id = ? ORDER BY athlete_id ASC",
+      )
+      .all(raceId) as { data: string }[];
+    return Promise.resolve(
+      rows.map((r) =>
+        normalizeRaceResult(parseWithBigInt<RaceResultRecord>(r.data))
+      ),
+    );
+  }
+
+  getRaceSignalCursor(raceId: string): Promise<number> {
+    const row = this.#db
+      .prepare("SELECT cursor FROM race_signal_cursors WHERE race_id = ?")
+      .get(raceId) as { cursor: bigint } | undefined;
+    return Promise.resolve(row ? Number(row.cursor) : 0);
+  }
+
+  async watchRace(
+    raceId: string,
+    onChange: () => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (signal?.aborted || this.#closed) return;
+    let lastCursor = await this.getRaceSignalCursor(raceId);
+
+    await new Promise<void>((resolve) => {
+      let timerId: ReturnType<typeof setTimeout> | undefined;
+      let done = false;
+
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (timerId !== undefined) clearTimeout(timerId);
+        signal?.removeEventListener("abort", finish);
+        this.#activeWatchClosers.delete(finish);
+        resolve();
+      };
+
+      signal?.addEventListener("abort", finish, { once: true });
+      this.#activeWatchClosers.add(finish);
+
+      const tick = async () => {
+        if (done || signal?.aborted || this.#closed) {
+          finish();
+          return;
+        }
+        try {
+          const nextCursor = await this.getRaceSignalCursor(raceId);
+          if (done || signal?.aborted || this.#closed) {
+            finish();
+            return;
+          }
+          if (nextCursor > lastCursor) {
+            lastCursor = nextCursor;
+            onChange();
+          }
+        } catch {
+          if (this.#closed) {
+            finish();
+            return;
+          }
+        }
+        if (!done && !signal?.aborted && !this.#closed) {
+          timerId = setTimeout(tick, this.#watchIntervalMs);
+        }
+      };
+
+      timerId = setTimeout(tick, this.#watchIntervalMs);
+    });
+  }
+
+  close(): Promise<void> {
+    this.#closed = true;
+    for (const finish of [...this.#activeWatchClosers]) {
+      finish();
+    }
+    this.#activeWatchClosers.clear();
+    if (this.#ownsDb) {
+      this.#db.close();
+    }
+    return Promise.resolve();
+  }
+}

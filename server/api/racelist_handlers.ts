@@ -1,0 +1,88 @@
+import type { Context } from "hono";
+import { streamText } from "hono/streaming";
+import { stringify } from "../helpers/json.ts";
+import type { StorageBackend } from "../storage/types.ts";
+import { computePlannedStartNs } from "../timing/engine.ts";
+import type { Race } from "../types.ts";
+
+const TERMINAL_FLAGS = new Set(["DNS", "DNF", "DSQ", "LPD", "COM"]);
+
+const isTodayRace = (race: Race): boolean => {
+  try {
+    const tz = race.active?.timeZone || "Europe/Oslo";
+    const today = Temporal.Now.plainDateISO(tz);
+    const fromDate = Temporal.ZonedDateTime.from(String(race.active.from))
+      .withTimeZone(tz)
+      .toPlainDate();
+    const untilDate = race.active.until
+      ? Temporal.ZonedDateTime.from(String(race.active.until))
+        .withTimeZone(tz)
+        .toPlainDate()
+      : fromDate;
+    return Temporal.PlainDate.compare(today, fromDate) >= 0 &&
+      Temporal.PlainDate.compare(today, untilDate) <= 0;
+  } catch {
+    return false;
+  }
+};
+
+export const createRacelistHandler = (storage: StorageBackend) => {
+  return (c: Context) => {
+    return streamText(c, async (stream) => {
+      const races = await storage.listRaces({ limit: 100, reverse: true });
+      for (const race of races) {
+        if (!isTodayRace(race)) {
+          await stream.writeln(stringify(race));
+          continue;
+        }
+
+        const [athletes, results] = await Promise.all([
+          storage.listRaceAthletes(race.id),
+          storage.listRaceResults(race.id),
+        ]);
+        const resultById = new Map(results.map((r) => [r.athleteId, r]));
+
+        let activeStarters = 0;
+        let finishedStarters = 0;
+        let lastEventNs: bigint | null = null;
+        let lastPlannedStartNs: bigint | null = null;
+
+        for (const a of athletes) {
+          const res = resultById.get(a.id);
+          const flag = a.status ?? res?.status ?? "";
+          if (!TERMINAL_FLAGS.has(flag)) {
+            activeStarters++;
+            if (res?.status === "FIN") finishedStarters++;
+            const pNs = computePlannedStartNs(race, a);
+            if (pNs !== null && (lastPlannedStartNs === null || pNs > lastPlannedStartNs)) {
+              lastPlannedStartNs = pNs;
+            }
+          }
+          if (res?.finishNs !== null && res?.finishNs !== undefined) {
+            if (lastEventNs === null || res.finishNs > lastEventNs) {
+              lastEventNs = res.finishNs;
+            }
+          }
+          for (const p of res?.passes ?? []) {
+            if (p.ns !== undefined && (lastEventNs === null || p.ns > lastEventNs)) {
+              lastEventNs = p.ns;
+            }
+          }
+        }
+
+        const liveMeta = {
+          activeStarters,
+          finishedStarters,
+          lastEventAt: lastEventNs !== null
+            ? Temporal.Instant.fromEpochNanoseconds(lastEventNs).toString()
+            : null,
+          lastPlannedStartAt: lastPlannedStartNs !== null
+            ? Temporal.Instant.fromEpochNanoseconds(lastPlannedStartNs).toString()
+            : null,
+        };
+
+        await stream.writeln(stringify({ ...race, liveMeta }));
+      }
+    });
+  };
+};

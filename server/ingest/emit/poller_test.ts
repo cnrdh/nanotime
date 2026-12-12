@@ -1,0 +1,853 @@
+import "../../helpers/temporal_polyfill.ts";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+
+const assertEquals = assert.deepStrictEqual;
+const assertStrictEquals = assert.strictEqual;
+import { InMemoryStorage } from "../../storage/memory.ts";
+import { parseEmitText } from "./parse.ts";
+import { pollIncidentsFromEmitApi } from "./poll.ts";
+import {
+  EmitHttpError,
+  type EmitTransport,
+  FetchEmitTransport,
+  normalizeNextRequest,
+  pollEmitIncidents,
+  sleep,
+} from "./poller.ts";
+import {
+  extractNsFromEmit,
+  extractPlainDateTime,
+  gateSignalFromEmit,
+  tagSignalFromEmit,
+  timeSignalFromEmit,
+} from "./to_time_signal.ts";
+import type {
+  EmitIncident,
+  EmitIncidentApiV1,
+  EmitPortMessage,
+  EmitTagMessage,
+  EmitUnitStatus,
+} from "./types.ts";
+
+const makeUnitStatus = (serial = 876200564): EmitUnitStatus => ({
+  SerialNumber: serial,
+  FirstIncidentNumberToday: 1,
+  NextIncidentNumber: 2,
+  TimeOnUnit: "12:00:00",
+  PostCode: 248,
+  OperationMode: 0,
+  BatteryVoltage: 12.5,
+  ChargerVoltage: 0,
+  IsCharging: false,
+  BattMilliAmps: 100,
+  BattPercent: null,
+  HardwareFamily: "ECU",
+  HardwareType: 1,
+  SoftwareType: 1,
+  SoftwareVersion: "1.0",
+  IsTurningOff: false,
+  LoopType: "A",
+  Loop1Status: "OK",
+  Loop2Status: "OK",
+  RadioStatus: 1,
+  MobileSignalQuality: 80,
+  LastMessageReceived: new Date("2026-02-08T12:00:00Z"),
+});
+
+const makeTagIncident = (
+  id: number,
+  incidentNumber: number,
+  serial = 876200564,
+  tag = 112,
+  time = "12:05:19.751",
+): EmitIncident => ({
+  MessageType: "TagPassMessage",
+  OriginalMessage:
+    `!${id}\tY${serial}\tBM\tE${time}\tT01:55:48.373\tD 02-14\tN${tag}\tC248\tO0\tM${incidentNumber}\tz2026-02-08 12:05:19\t`,
+  Id: id,
+  UnitId: serial,
+  IncidentTimeStamp: time,
+  TransponderNumber: tag,
+  PostCode: 248,
+  IncidentNumber: incidentNumber,
+  ServerTimeStamp: "2026-02-08T12:05:19",
+});
+
+const makePage = (
+  incidents: EmitIncident[],
+  nextRequest: string,
+  nextSet = "set-1",
+  serial = 876200564,
+): EmitIncidentApiV1 => ({
+  Incidents: incidents,
+  UnitStatus: makeUnitStatus(serial),
+  NextRequest: nextRequest,
+  NextSet: nextSet,
+});
+
+test("poller advances relative NextRequest, backs off on unchanged/empty NextRequest, and handles empty Incidents", async () => {
+  const storage = new InMemoryStorage();
+  const serial = 876200564;
+  const requestedUrls: string[] = [];
+  const sleepDurations: number[] = [];
+  const seenEvents: Array<{ id: number; inserted: boolean }> = [];
+
+  const inc1 = makeTagIncident(101, 1, serial, 501);
+  const inc2 = makeTagIncident(102, 2, serial, 502);
+
+  const pages: Array<EmitIncidentApiV1> = [
+    // Page 1: advances with relative path
+    makePage([inc1], `/v1/incidents/${serial}?Next=2`, "set-2", serial),
+    // Page 2: advances with relative query-only NextRequest
+    makePage([inc2], `?Next=3`, "set-3", serial),
+    // Page 3: unchanged NextRequest & empty Incidents -> backoff
+    makePage([], `https://api.emit.se/v1/incidents/${serial}?Next=3`, "set-3", serial),
+    // Page 4: unchanged again -> backoff grows
+    makePage([], `https://api.emit.se/v1/incidents/${serial}?Next=3`, "set-3", serial),
+    // Page 5: empty NextRequest -> backoff grows up to maxWaitMs
+    makePage([], "", "set-3", serial),
+  ];
+
+  const transport: EmitTransport = {
+    fetchPage(url: string) {
+      requestedUrls.push(url);
+      const page = pages.shift();
+      if (!page) throw new Error(`Unexpected fetch for ${url}`);
+      return Promise.resolve(page);
+    },
+  };
+
+  const stats = await pollEmitIncidents({
+    serial,
+    storage,
+    transport,
+    minDate: "2026-02-08T11:00:00",
+    initialWaitMs: 100,
+    maxWaitMs: 350,
+    backoffFactor: 2,
+    maxPages: 5,
+    sleepFn: (ms) => {
+      sleepDurations.push(ms);
+      return Promise.resolve();
+    },
+    onIncident: ({ incident, inserted }) => {
+      seenEvents.push({ id: incident.Id, inserted });
+    },
+  });
+
+  assertEquals(requestedUrls, [
+    `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08T11%3A00%3A00`,
+    `https://api.emit.se/v1/incidents/${serial}?Next=2`,
+    `https://api.emit.se/v1/incidents/${serial}?Next=3`,
+    `https://api.emit.se/v1/incidents/${serial}?Next=3`,
+    `https://api.emit.se/v1/incidents/${serial}?Next=3`,
+  ]);
+
+  // Page 1 changed -> 100ms, Page 2 changed -> 100ms,
+  // Page 3 unchanged -> 200ms, Page 4 unchanged -> min(400, 350)=350ms,
+  // Page 5 stops at maxPages before sleeping.
+  assertEquals(sleepDurations, [100, 100, 200, 350]);
+  assertEquals(seenEvents, [
+    { id: 101, inserted: true },
+    { id: 102, inserted: true },
+  ]);
+  assertEquals(stats.polls, 5);
+  assertEquals(stats.successfulPages, 5);
+  assertEquals(stats.incidentsSeen, 2);
+  assertEquals(stats.incidentsInserted, 2);
+  assertEquals(stats.stoppedReason, "max_pages");
+  assertEquals(
+    stats.currentUrl,
+    `https://api.emit.se/v1/incidents/${serial}?Next=3`,
+  );
+
+  const cp = await storage.getPollCheckpoint(serial);
+  assert(cp !== null);
+  assertEquals(cp.nextRequest, `https://api.emit.se/v1/incidents/${serial}?Next=3`);
+  assertEquals(cp.nextSet, "set-3");
+  assertEquals(cp.lastIncidentId, 102);
+  assertEquals(cp.lastIncidentNumber, 2);
+});
+
+test("poller persists checkpoint and resumes across restarts", async () => {
+  const storage = new InMemoryStorage();
+  const serial = 876200564;
+  const inc1 = makeTagIncident(201, 10, serial, 601);
+  const inc2 = makeTagIncident(202, 11, serial, 602);
+
+  // Run 1 (--once drains page 1 then stops when page 2 NextRequest is unchanged)
+  const run1Urls: string[] = [];
+  const transport1: EmitTransport = {
+    fetchPage(url) {
+      run1Urls.push(url);
+      if (run1Urls.length === 1) {
+        return Promise.resolve(
+          makePage([inc1], `https://api.emit.se/v1/incidents/${serial}?Next=11`, "s1", serial),
+        );
+      }
+      return Promise.resolve(
+        makePage([], `https://api.emit.se/v1/incidents/${serial}?Next=11`, "s1", serial),
+      );
+    },
+  };
+
+  const stats1 = await pollEmitIncidents({
+    serial,
+    storage,
+    transport: transport1,
+    minDate: "2026-02-08T10:00:00",
+    once: true,
+    initialWaitMs: 10,
+    sleepFn: () => Promise.resolve(),
+  });
+  assertEquals(stats1.stoppedReason, "once_complete");
+  assertEquals(run1Urls, [
+    `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08T10%3A00%3A00`,
+    `https://api.emit.se/v1/incidents/${serial}?Next=11`,
+  ]);
+
+  // Run 2 resumes from saved checkpoint even when minDate is passed
+  const run2Urls: string[] = [];
+  const transport2: EmitTransport = {
+    fetchPage(url) {
+      run2Urls.push(url);
+      if (run2Urls.length === 1) {
+        return Promise.resolve(
+          makePage([inc2], `https://api.emit.se/v1/incidents/${serial}?Next=12`, "s2", serial),
+        );
+      }
+      return Promise.resolve(
+        makePage([], `https://api.emit.se/v1/incidents/${serial}?Next=12`, "s2", serial),
+      );
+    },
+  };
+
+  const stats2 = await pollEmitIncidents({
+    serial,
+    storage,
+    transport: transport2,
+    minDate: "2026-02-08T10:00:00",
+    once: true,
+    initialWaitMs: 10,
+    sleepFn: () => Promise.resolve(),
+  });
+
+  assertEquals(run2Urls[0], `https://api.emit.se/v1/incidents/${serial}?Next=11`);
+  assertEquals(stats2.incidentsInserted, 1);
+  const cp2 = await storage.getPollCheckpoint(serial);
+  assertEquals(cp2?.nextRequest, `https://api.emit.se/v1/incidents/${serial}?Next=12`);
+  assertEquals(cp2?.lastIncidentId, 202);
+  assertEquals(cp2?.lastIncidentNumber, 11);
+
+  // Run 3 with resumeFromCheckpoint: false ignores checkpoint
+  const run3Urls: string[] = [];
+  await pollEmitIncidents({
+    serial,
+    storage,
+    transport: {
+      fetchPage(url) {
+        run3Urls.push(url);
+        return Promise.resolve(makePage([], url, "s3", serial));
+      },
+    },
+    minDate: "2026-02-08T10:00:00",
+    resumeFromCheckpoint: false,
+    once: true,
+  });
+  assertEquals(run3Urls, [
+    `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08T10%3A00%3A00`,
+  ]);
+});
+
+test("poller recovers from HTTP 503 and thrown network errors without losing currentUrl or checkpoint", async () => {
+  const storage = new InMemoryStorage();
+  const serial = 876200564;
+  const startUrl = `https://api.emit.se/v1/incidents/${serial}?Next=50`;
+  await storage.savePollCheckpoint({
+    serial,
+    nextRequest: startUrl,
+    updatedAt: "2026-02-08T12:00:00Z",
+  });
+
+  const errorsSeen: Array<{ message: string; consecutiveErrors: number; waitMs: number }> = [];
+  const sleepWaits: number[] = [];
+  const inc = makeTagIncident(301, 50, serial, 701);
+
+  let attempt = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = ((input: string | URL | Request) => {
+    attempt += 1;
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.href
+      : input.url;
+    assertEquals(url, startUrl);
+    if (attempt === 1) {
+      return Promise.resolve(
+        new Response("Service Unavailable", {
+          status: 503,
+          statusText: "Service Unavailable",
+        }),
+      );
+    }
+    if (attempt === 2) {
+      return Promise.reject(new TypeError("network reset"));
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify(
+          makePage([inc], `https://api.emit.se/v1/incidents/${serial}?Next=51`, "s51", serial),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+  }) as typeof fetch;
+
+  try {
+    const stats = await pollEmitIncidents({
+      serial,
+      storage,
+      transport: new FetchEmitTransport(),
+      initialWaitMs: 50,
+      maxWaitMs: 500,
+      backoffFactor: 2,
+      maxPages: 3,
+      sleepFn: (ms) => {
+        sleepWaits.push(ms);
+        return Promise.resolve();
+      },
+      onError: (err, ctx) => {
+        errorsSeen.push({
+          message: err instanceof Error ? err.message : String(err),
+          consecutiveErrors: ctx.consecutiveErrors,
+          waitMs: ctx.waitMs,
+        });
+      },
+    });
+
+    assertEquals(errorsSeen.length, 2);
+    assert(errorsSeen[0].message.includes("503"));
+    assertEquals(errorsSeen[0].consecutiveErrors, 1);
+    assertEquals(errorsSeen[0].waitMs, 100);
+    assertEquals(errorsSeen[1].message, "network reset");
+    assertEquals(errorsSeen[1].consecutiveErrors, 2);
+    assertEquals(errorsSeen[1].waitMs, 200);
+    assertEquals(sleepWaits, [100, 200]);
+
+    assertEquals(stats.errors, 2);
+    assertEquals(stats.consecutiveErrors, 0);
+    assertEquals(stats.successfulPages, 1);
+    assertEquals(stats.incidentsInserted, 1);
+    assertEquals(
+      stats.currentUrl,
+      `https://api.emit.se/v1/incidents/${serial}?Next=51`,
+    );
+
+    const cp = await storage.getPollCheckpoint(serial);
+    assertEquals(
+      cp?.nextRequest,
+      `https://api.emit.se/v1/incidents/${serial}?Next=51`,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("poller stops and throws when maxConsecutiveErrors is exceeded", async () => {
+  const storage = new InMemoryStorage();
+  const serial = 876200564;
+  const initialUrl = `https://api.emit.se/v1/incidents/${serial}`;
+  await storage.savePollCheckpoint({
+    serial,
+    nextRequest: initialUrl,
+    updatedAt: "2026-02-08T12:00:00Z",
+  });
+
+  let calls = 0;
+  const transport: EmitTransport = {
+    fetchPage(url) {
+      calls += 1;
+      return Promise.reject(new EmitHttpError(503, "Service Unavailable", url));
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      pollEmitIncidents({
+        serial,
+        storage,
+        transport,
+        initialWaitMs: 10,
+        maxWaitMs: 100,
+        maxConsecutiveErrors: 2,
+        sleepFn: () => Promise.resolve(),
+      }),
+    (err: unknown) =>
+      err instanceof EmitHttpError && err.message.includes("503"),
+  );
+
+  assertEquals(calls, 2);
+  const cp = await storage.getPollCheckpoint(serial);
+  assertEquals(cp?.nextRequest, initialUrl);
+});
+
+test("poller handles duplicate incidents idempotently", async () => {
+  const storage = new InMemoryStorage();
+  const serial = 876200564;
+  const inc1 = makeTagIncident(401, 20, serial, 801);
+  const inc2 = makeTagIncident(402, 21, serial, 802);
+
+  const events: Array<{ id: number; inserted: boolean }> = [];
+  let pageIdx = 0;
+  const transport: EmitTransport = {
+    fetchPage() {
+      pageIdx += 1;
+      if (pageIdx === 1) {
+        return Promise.resolve(
+          makePage(
+            [inc1, inc2],
+            `https://api.emit.se/v1/incidents/${serial}?Next=21`,
+            "s1",
+            serial,
+          ),
+        );
+      }
+      return Promise.resolve(
+        makePage(
+          [inc2], // overlapping duplicate
+          `https://api.emit.se/v1/incidents/${serial}?Next=21`,
+          "s1",
+          serial,
+        ),
+      );
+    },
+  };
+
+  const stats = await pollEmitIncidents({
+    serial,
+    storage,
+    transport,
+    once: true,
+    initialWaitMs: 0,
+    onIncident: ({ incident, inserted }) => {
+      events.push({ id: incident.Id, inserted });
+    },
+  });
+
+  assertEquals(events, [
+    { id: 401, inserted: true },
+    { id: 402, inserted: true },
+    { id: 402, inserted: false },
+  ]);
+  assertEquals(stats.incidentsSeen, 3);
+  assertEquals(stats.incidentsInserted, 2);
+
+  const stored = await storage.listIncidentsOfDay({
+    serial,
+    year: 2026,
+    month: 2,
+    day: 8,
+  });
+  assertEquals(stored.map((r) => r.id), [401, 402]);
+});
+
+test("poller shuts down cleanly on AbortSignal during wait and during fetch", async () => {
+  // 1. Abort during sleep wait
+  {
+    const storage = new InMemoryStorage();
+    const serial = 876200564;
+    const ac = new AbortController();
+
+    const transport: EmitTransport = {
+      fetchPage(url) {
+        setTimeout(() => ac.abort(), 15);
+        return Promise.resolve(makePage([], url, "s1", serial));
+      },
+    };
+
+    const stats = await pollEmitIncidents({
+      serial,
+      storage,
+      transport,
+      initialWaitMs: 10_000, // long wait; must abort promptly
+      maxWaitMs: 10_000,
+      signal: ac.signal,
+    });
+
+    assertEquals(stats.stoppedReason, "aborted");
+    assertEquals(stats.polls, 1);
+    assertEquals(stats.errors, 0);
+  }
+
+  // 2. Abort during in-flight fetch
+  {
+    const storage = new InMemoryStorage();
+    const serial = 876200564;
+    const ac = new AbortController();
+
+    const transport: EmitTransport = {
+      fetchPage(_url, signal) {
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+          setTimeout(() => ac.abort(), 10);
+        });
+      },
+    };
+
+    const stats = await pollEmitIncidents({
+      serial,
+      storage,
+      transport,
+      signal: ac.signal,
+    });
+
+    assertEquals(stats.stoppedReason, "aborted");
+    assertEquals(stats.errors, 0);
+  }
+
+  // 3. sleep resolves immediately if already aborted
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await sleep(5_000, preAborted.signal);
+});
+
+test("pollIncidentsFromEmitApi advances NextRequest !== currentUrl, handles !ok, and backs off on unchanged cursor", async () => {
+  const serial = 876200564;
+  const initialUrl = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`;
+  const inc1 = makeTagIncident(501, 1, serial, 901);
+  const inc2 = makeTagIncident(502, 2, serial, 902);
+
+  const ac = new AbortController();
+  const seenUrls: string[] = [];
+  const yielded: number[] = [];
+
+  const originalFetch = globalThis.fetch;
+  let call = 0;
+  globalThis.fetch = ((input: string | URL | Request) => {
+    call += 1;
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.href
+      : input.url;
+    seenUrls.push(url);
+
+    if (call === 1) {
+      return Promise.resolve(
+        new Response("Bad Gateway", { status: 502, statusText: "Bad Gateway" }),
+      );
+    }
+    if (call === 2) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify(
+            makePage([inc1], `/v1/incidents/${serial}?Next=2`, "s2", serial),
+          ),
+          { status: 200 },
+        ),
+      );
+    }
+    if (call === 3) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify(
+            makePage([inc2], `https://api.emit.se/v1/incidents/${serial}?Next=2`, "s2", serial),
+          ),
+          { status: 200 },
+        ),
+      );
+    }
+    // 4th call: unchanged cursor -> abort right after
+    ac.abort();
+    return Promise.resolve(
+      new Response(
+        JSON.stringify(
+          makePage([], `https://api.emit.se/v1/incidents/${serial}?Next=2`, "s2", serial),
+        ),
+        { status: 200 },
+      ),
+    );
+  }) as typeof fetch;
+
+  try {
+    for await (
+      const inc of pollIncidentsFromEmitApi({
+        initialUrl,
+        serial,
+        code: 248,
+        initialWaitMs: 5,
+        maxWaitMs: 20,
+        signal: ac.signal,
+      })
+    ) {
+      yielded.push(inc.Id);
+    }
+
+    assertEquals(yielded, [501, 502]);
+    assertEquals(seenUrls, [
+      initialUrl,
+      initialUrl,
+      `https://api.emit.se/v1/incidents/${serial}?Next=2`,
+      `https://api.emit.se/v1/incidents/${serial}?Next=2`,
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("to_time_signal parses BM and BP messages, handles msec padding/omission, and guards missing E / corrupt F", () => {
+  const tz = "Europe/Oslo";
+
+  // 1. Valid BM message
+  const bm: EmitTagMessage = {
+    "!": 23478410,
+    Y: 870100044,
+    B: "M",
+    D: " 00-05",
+    E: "14:44:32.032",
+    T: "00:28:42.141",
+    C: 0, // test code 0 is preserved
+    M: 802,
+    N: 112,
+    O: 3,
+    z: "2024-02-25 14:44:32",
+  };
+  const bmSignal = tagSignalFromEmit(bm, tz);
+  assertStrictEquals(typeof bmSignal?.ns, "bigint");
+  assertStrictEquals(typeof bmSignal?.seq, "bigint");
+  assertEquals(bmSignal, {
+    id: "emit:23478410",
+    timer: "870100044",
+    tag: "112",
+    ns: Temporal.ZonedDateTime.from("2024-02-25T14:44:32.032[Europe/Oslo]")
+      .epochNanoseconds,
+    seq: 802n,
+    code: 0,
+  });
+  assertEquals(timeSignalFromEmit(bm, tz), bmSignal);
+
+  // 2. Valid BP message (F0-1 and F1-0)
+  const bp: EmitPortMessage = {
+    "!": 6372528,
+    Y: 876200564,
+    B: "P",
+    F: "0-1 12:00:45.735",
+    C: 248,
+    M: 15,
+    W: "12:00:45.747",
+    z: "2026-02-08 12:00:45",
+  };
+  const bpSignal = gateSignalFromEmit(bp, tz);
+  assertStrictEquals(typeof bpSignal?.ns, "bigint");
+  assertStrictEquals(typeof bpSignal?.seq, "bigint");
+  assertEquals(bpSignal, {
+    id: "emit:6372528",
+    prefix: [0, 1],
+    timer: "876200564",
+    ns: Temporal.ZonedDateTime.from("2026-02-08T12:00:45.735[Europe/Oslo]")
+      .epochNanoseconds,
+    code: 248,
+    seq: 15n,
+  });
+  assertEquals(timeSignalFromEmit(bp, tz), bpSignal);
+
+  // 3. Omitted msec and 1-2 digit msec right-padding
+  assertEquals(
+    extractPlainDateTime("12:05:19", "2026-02-08 12:05:19")?.toString(),
+    "2026-02-08T12:05:19",
+  );
+  assertEquals(
+    extractPlainDateTime("12:05:19.5", "2026-02-08 12:05:19")?.millisecond,
+    500,
+  );
+  assertEquals(
+    extractPlainDateTime("12:05:19.12", "2026-02-08 12:05:19")?.millisecond,
+    120,
+  );
+  assertEquals(
+    extractNsFromEmit("12:05:19.5", "2026-02-08 12:05:19", tz),
+    Temporal.ZonedDateTime.from("2026-02-08T12:05:19.500[Europe/Oslo]")
+      .epochNanoseconds,
+  );
+  assertEquals(
+    extractNsFromEmit("12:05:19", "2026-02-08 12:05:19", tz),
+    Temporal.ZonedDateTime.from("2026-02-08T12:05:19[Europe/Oslo]")
+      .epochNanoseconds,
+  );
+
+  // 4. Missing/undefined E on EmitTagMessage returns null safely (no RangeError)
+  const missingE = {
+    "!": 999,
+    Y: 876200564,
+    B: "M",
+    D: " 00-00",
+    T: "00:00:00.000",
+    C: 248,
+    M: 1,
+    N: 42,
+    O: 0,
+    z: "2026-02-08 12:05:19",
+  } as unknown as EmitTagMessage;
+  assertEquals(tagSignalFromEmit(missingE, tz), null);
+  assertEquals(extractPlainDateTime(undefined, "2026-02-08"), null);
+
+  // 5. Corrupt F on EmitPortMessage returns null safely
+  const corruptFs = [
+    "1-0 \uFFFD\uFFFD:07:00.515",
+    "1-0 :07:00.515",
+    "0-0",
+    "invalid",
+    "9-9 12:00:00.000",
+    "0-0 25:00:00.000",
+  ];
+  for (const badF of corruptFs) {
+    const corruptBp: EmitPortMessage = {
+      "!": 6372647,
+      Y: 876200564,
+      B: "P",
+      F: badF,
+      C: 248,
+      M: 61,
+      W: "12:07:00.586",
+      z: "2026-02-08 12:06:59",
+    };
+    assertEquals(gateSignalFromEmit(corruptBp, tz), null);
+  }
+});
+
+test("to_time_signal rejects empty numeric tab fields, negative numbers, and non-safe integers, and handles midnight transit rollover", () => {
+  const tz = "Europe/Oslo";
+
+  // 1. Empty numeric tab fields in parseEmitText must yield NaN (not 0), and signal conversion returns null
+  const emptyNumLine =
+    "!\tY876200564\tBM\tE12:00:00.000\tN\tC\tM\tz2026-02-08 12:00:00\t";
+  const parsedEmpty = parseEmitText(emptyNumLine);
+  assert(Number.isNaN(parsedEmpty["!"]));
+  assert(Number.isNaN((parsedEmpty as EmitTagMessage).N));
+  assert(Number.isNaN(parsedEmpty.C));
+  assert(Number.isNaN(parsedEmpty.M));
+  assertEquals(timeSignalFromEmit(parsedEmpty, tz), null);
+
+  // Valid C0 / O0 still parses as 0
+  const zeroCodeLine =
+    "!27519162\tY876300012\tBM\tE12:21:06.141\tT00:00:00.000\tN4539219\tC0\tO0\tM105\tz2026-01-31 12:21:07\t";
+  const zeroCodeSig = timeSignalFromEmit(parseEmitText(zeroCodeLine), tz);
+  assertEquals(zeroCodeSig?.code, 0);
+
+  // Empty numeric tab fields on BP message
+  const emptyBpLine =
+    "!\tY876200564\tBP\tF0-1 12:00:00.000\tC\tM\tz2026-02-08 12:00:00\t";
+  assertEquals(timeSignalFromEmit(parseEmitText(emptyBpLine), tz), null);
+
+  // 2. Negative numbers & zero id/tag/serial & unsafe integers rejected
+  const baseBm: EmitTagMessage = {
+    "!": 100,
+    Y: 876200564,
+    B: "M",
+    D: " 00-00",
+    E: "12:00:00.000",
+    T: "00:00:00.000",
+    C: 248,
+    M: 1,
+    N: 42,
+    O: 0,
+    z: "2026-02-08 12:00:00",
+  };
+  assertEquals(tagSignalFromEmit({ ...baseBm, "!": 0 }, tz), null);
+  assertEquals(tagSignalFromEmit({ ...baseBm, "!": -1 }, tz), null);
+  assertEquals(tagSignalFromEmit({ ...baseBm, Y: 0 }, tz), null);
+  assertEquals(tagSignalFromEmit({ ...baseBm, Y: -5 }, tz), null);
+  assertEquals(tagSignalFromEmit({ ...baseBm, N: 0 }, tz), null);
+  assertEquals(tagSignalFromEmit({ ...baseBm, N: -42 }, tz), null);
+  assertEquals(tagSignalFromEmit({ ...baseBm, M: -1 }, tz), null);
+  assertEquals(tagSignalFromEmit({ ...baseBm, C: -1 }, tz), null);
+  assertEquals(
+    tagSignalFromEmit({ ...baseBm, M: Number.MAX_SAFE_INTEGER + 1 }, tz),
+    null,
+  );
+
+  const baseBp: EmitPortMessage = {
+    "!": 100,
+    Y: 876200564,
+    B: "P",
+    F: "0-1 12:00:00.000",
+    C: 248,
+    M: 1,
+    W: "12:00:00.000",
+    z: "2026-02-08 12:00:00",
+  };
+  assertEquals(gateSignalFromEmit({ ...baseBp, "!": 0 }, tz), null);
+  assertEquals(gateSignalFromEmit({ ...baseBp, Y: -1 }, tz), null);
+  assertEquals(gateSignalFromEmit({ ...baseBp, C: -1 }, tz), null);
+  assertEquals(gateSignalFromEmit({ ...baseBp, M: -1 }, tz), null);
+
+  // 3. Midnight transit rollover
+  assertEquals(
+    extractPlainDateTime("23:59:58.500", "2026-02-09 00:00:01")?.toString(),
+    "2026-02-08T23:59:58.5",
+  );
+  assertEquals(
+    extractPlainDateTime("00:00:01.000", "2026-02-08 23:59:59")?.toString(),
+    "2026-02-09T00:00:01",
+  );
+  // Date-only z (no server time) must NOT shift
+  assertEquals(
+    extractPlainDateTime("23:59:58.500", "2026-02-09")?.toString(),
+    "2026-02-09T23:59:58.5",
+  );
+  // Normal same-day delayed message must NOT shift
+  assertEquals(
+    extractPlainDateTime("11:00:00.000", "2026-02-09 14:00:00")?.toString(),
+    "2026-02-09T11:00:00",
+  );
+});
+
+test("normalizeNextRequest handles relative, query-only, and empty NextRequest values", () => {
+  const cur = "https://api.emit.se/v1/incidents/876200564?MinDate=2026-02-08";
+  assertEquals(normalizeNextRequest("", cur), "");
+  assertEquals(normalizeNextRequest("   ", cur), "");
+  assertEquals(normalizeNextRequest(undefined, cur), "");
+  assertEquals(
+    normalizeNextRequest("/v1/incidents/876200564?Next=10", cur),
+    "https://api.emit.se/v1/incidents/876200564?Next=10",
+  );
+  assertEquals(
+    normalizeNextRequest("?Next=10", cur),
+    "https://api.emit.se/v1/incidents/876200564?Next=10",
+  );
+});
+
+test("static check: poller.ts, poll.ts, and to_time_signal.ts have zero Deno.openKv, node:sqlite, or Date.now coupling", async () => {
+  const files = [
+    new URL("./poller.ts", import.meta.url),
+    new URL("./poll.ts", import.meta.url),
+    new URL("./to_time_signal.ts", import.meta.url),
+  ];
+
+  for (const fileUrl of files) {
+    const src = await readFile(fileUrl, "utf8");
+    assert(
+      !src.includes("Deno.openKv") && !src.includes("Deno."),
+      `${fileUrl.pathname} must not reference Deno.*`,
+    );
+    assert(
+      !src.includes("node:sqlite") && !src.includes("node:"),
+      `${fileUrl.pathname} must not import node:*`,
+    );
+    assert(
+      !src.includes("kv/kv.ts"),
+      `${fileUrl.pathname} must not import kv/kv.ts`,
+    );
+    assert(
+      !src.includes("Date.now"),
+      `${fileUrl.pathname} must use Temporal instead of Date.now`,
+    );
+  }
+});

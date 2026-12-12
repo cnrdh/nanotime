@@ -1,0 +1,516 @@
+import { countryName, iocFlag } from "../helpers/country.ts";
+
+import { html, LitElement } from "lit";
+import { customElement, state } from "lit/decorators.js";
+import type { Starter } from "t0/server/types.ts";
+import { consume } from "@lit/context";
+import {
+  context,
+  raceContext,
+  T0AppContext,
+  T0RaceContext,
+} from "./context.ts";
+import { byCat, byGroup } from "../helpers/t0api.ts";
+import { t } from "../helpers/language.ts";
+import {
+  chipCheck,
+  compareClassByAge,
+  compareDistance,
+  raceSearchBox,
+} from "./filter_bar.ts";
+
+type StartlistGroupBy = "cat" | "club";
+
+const clubKey = (a: Starter, lang: string): string =>
+  a.club?.trim() || t("common.noClub", lang);
+
+const byClub = (athletes: Starter[], lang: string): [string, Starter[]][] => {
+  const map = new Map<string, Starter[]>();
+  for (const a of athletes) {
+    const key = clubKey(a, lang);
+    const list = map.get(key) ?? [];
+    list.push(a);
+    map.set(key, list);
+  }
+  const sortByStart = (a: Starter, b: Starter) =>
+    (a.startplanned ?? "").localeCompare(b.startplanned ?? "") ||
+    (a.bib ?? 999999) - (b.bib ?? 999999);
+
+  return [...map.entries()]
+    .sort(([a], [b]) => a.localeCompare(b, lang))
+    .map(([club, list]) => [club, [...list].sort(sortByStart)]);
+};
+
+@customElement("t0-startlist")
+export class T0Startlist extends LitElement {
+  @consume({ context: raceContext, subscribe: true })
+  @state()
+  accessor race!: T0RaceContext;
+
+  @consume({ context, subscribe: true })
+  @state()
+  accessor context!: T0AppContext;
+
+  @state()
+  accessor #groupBy: StartlistGroupBy = "cat";
+
+  @state()
+  accessor #selectedClub = "";
+
+  get #genderFilter(): "" | "f" | "m" {
+    return this.race?.filters?.gender ?? "";
+  }
+  set #genderFilter(gender: "" | "f" | "m") {
+    this.race?.updateFilters?.({ gender });
+  }
+
+  get #selectedGroup(): string {
+    return this.race?.filters?.group ?? "";
+  }
+  set #selectedGroup(group: string) {
+    this.race?.updateFilters?.({ group });
+  }
+
+  get #selectedCat(): string {
+    return this.race?.filters?.cat ?? "";
+  }
+  set #selectedCat(cat: string) {
+    this.race?.updateFilters?.({ cat });
+  }
+
+  get #query(): string {
+    return this.race?.filters?.query ?? "";
+  }
+  set #query(query: string) {
+    this.race?.updateFilters?.({ query });
+  }
+
+  get #filtersOpen(): boolean {
+    return this.race?.filters?.filtersOpen ?? true;
+  }
+  set #filtersOpen(filtersOpen: boolean) {
+    this.race?.updateFilters?.({ filtersOpen });
+  }
+
+  override createRenderRoot() {
+    return this;
+  }
+
+  #toggleGender(g: "f" | "m") {
+    this.#genderFilter = this.#genderFilter === g ? "" : g;
+    const allAthletes = this.race?.athletes ?? [];
+    if (this.#selectedGroup) {
+      const stillValid = allAthletes.some(
+        (a) =>
+          (a.group ?? "") === this.#selectedGroup &&
+          (!this.#genderFilter || a.gender === this.#genderFilter),
+      );
+      if (!stillValid) this.#selectedGroup = "";
+    }
+    if (this.#selectedCat) {
+      const stillValid = allAthletes.some(
+        (a) =>
+          a.cat === this.#selectedCat &&
+          (!this.#genderFilter || a.gender === this.#genderFilter) &&
+          (!this.#selectedGroup || (a.group ?? "") === this.#selectedGroup),
+      );
+      if (!stillValid) this.#selectedCat = "";
+    }
+  }
+
+  override render() {
+    const { race } = this;
+    const lang = this.context?.lang ?? "nb";
+    const allAthletes = race?.athletes ?? [];
+
+    const genderAthletes = this.#genderFilter
+      ? allAthletes.filter((a) => a.gender === this.#genderFilter)
+      : allAthletes;
+    const distanceAthletes = this.#selectedGroup
+      ? genderAthletes.filter((a) => (a.group ?? "") === this.#selectedGroup)
+      : genderAthletes;
+
+    const visibleGroups = new Map(
+      [...byGroup(genderAthletes)].map(([g, list]) => [
+        g,
+        new Set(list.map(({ cat }) => cat)),
+      ]),
+    );
+    const visibleCatGroups = new Map(
+      [...byGroup(distanceAthletes)].map(([g, list]) => [
+        g,
+        new Set(list.map(({ cat }) => cat)),
+      ]),
+    );
+    const allGroupKeys = [...visibleGroups.keys()].sort(compareDistance);
+    const allCats = [...visibleCatGroups]
+      .flatMap(([, cs]) => [...cs])
+      .sort(compareClassByAge);
+
+    const clubsAll = byClub(allAthletes, lang);
+
+    const q = this.#query.trim().toLowerCase();
+    const matchesQuery = (a: Starter) => {
+      if (this.#selectedClub && clubKey(a, lang) !== this.#selectedClub) {
+        return false;
+      }
+      if (!q) return true;
+      const hay = `${a.bib ?? ""} ${a.gn ?? ""} ${a.fn ?? ""} ${a.club ?? ""} ${a.team ?? ""} ${a.cat ?? ""} ${a.group ?? ""} ${a.status ?? ""}`.toLowerCase();
+      return hay.includes(q);
+    };
+
+    const baseAthletes = this.#selectedCat
+      ? distanceAthletes.filter((a) => a.cat === this.#selectedCat)
+      : distanceAthletes;
+
+    const sections: {
+      heading: string;
+      subheading: string;
+      athletes: Starter[];
+    }[] = (this.#groupBy === "club"
+      ? byClub(baseAthletes, lang)
+        .filter(([club]) => !this.#selectedClub || club === this.#selectedClub)
+        .map(([club, athletes]) => ({
+          heading: club,
+          subheading: "",
+          athletes: athletes.filter(matchesQuery),
+        }))
+      : [...byCat(baseAthletes)].map(([_cat, athletes]) => ({
+        heading: athletes.at(0)?.cat ?? "",
+        subheading: athletes.at(0)?.group ?? "",
+        athletes: athletes.filter(matchesQuery),
+      }))).filter((s) => s.athletes.length > 0);
+
+    const shownCount = sections.reduce((sum, s) => sum + s.athletes.length, 0);
+
+    const activeFilters: string[] = [];
+    if (this.#genderFilter === "f") {
+      activeFilters.push(t("common.women", lang));
+    } else if (this.#genderFilter === "m") {
+      activeFilters.push(t("common.men", lang));
+    }
+    if (this.#selectedGroup) activeFilters.push(this.#selectedGroup);
+    if (this.#selectedCat) activeFilters.push(this.#selectedCat);
+    if (this.#selectedClub) activeFilters.push(this.#selectedClub);
+
+    return html`
+      ${raceSearchBox({
+        query: this.#query,
+        placeholder: t("search.racersPlaceholder", lang),
+        activeFilters,
+        filtersOpen: this.#filtersOpen,
+        lang,
+        onInput: (v) => {
+          this.#query = v;
+        },
+        onClear: () => {
+          this.#query = "";
+        },
+        onToggleFilters: () => {
+          this.#filtersOpen = !this.#filtersOpen;
+        },
+      })}
+
+      ${this.#filtersOpen
+        ? html`
+          <div class="t0-facet-bar">
+            <div class="t0-facet-groups">
+              <!-- Group-by facet (Klasse / Klubb) -->
+              <span class="t0-facet-group" role="group" aria-label="${t("common.groupBy", lang)}">
+                <span class="t0-facet-icon" title="${t("common.groupBy", lang)}">
+                  <quiet-icon name="list"></quiet-icon>
+                </span>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#groupBy === "cat"}"
+                  @click="${() => {
+                    this.#groupBy = "cat";
+                  }}"
+                >
+                  <span>${t("common.class", lang)}</span>
+                  ${chipCheck(this.#groupBy === "cat")}
+                </button>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#groupBy === "club"}"
+                  @click="${() => {
+                    this.#groupBy = "club";
+                  }}"
+                >
+                  <span>${t("common.club", lang)}</span>
+                  ${chipCheck(this.#groupBy === "club")}
+                </button>
+              </span>
+
+              <!-- Gender facet -->
+              <span class="t0-facet-group" role="group" aria-label="${t("common.gender", lang)}">
+                <span class="t0-facet-icon" title="${t("common.gender", lang)}">
+                  <quiet-icon name="users"></quiet-icon>
+                  <span class="t0-facet-count mono">${shownCount}</span>
+                </span>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#genderFilter === "f"}"
+                  @click="${() => this.#toggleGender("f")}"
+                >
+                  <span>${t("common.women", lang)}</span>
+                  ${chipCheck(this.#genderFilter === "f")}
+                </button>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#genderFilter === "m"}"
+                  @click="${() => this.#toggleGender("m")}"
+                >
+                  <span>${t("common.men", lang)}</span>
+                  ${chipCheck(this.#genderFilter === "m")}
+                </button>
+              </span>
+
+              <!-- Distance facet -->
+              ${allGroupKeys.length > 0
+                ? html`
+                  <span class="t0-facet-group" role="group" aria-label="${t("common.distance", lang)}">
+                    <span class="t0-facet-icon" title="${t("common.distance", lang)}">
+                      <quiet-icon name="route"></quiet-icon>
+                    </span>
+                    ${allGroupKeys.map((g) => {
+                      const pressed = this.#selectedGroup === g;
+                      return html`
+                        <button
+                          type="button"
+                          class="t0-chip"
+                          aria-pressed="${pressed}"
+                          @click="${() => {
+                            this.#selectedGroup = pressed ? "" : g;
+                            if (
+                              this.#selectedGroup &&
+                              this.#selectedCat &&
+                              !genderAthletes.some(
+                                (a) =>
+                                  (a.group ?? "") === this.#selectedGroup &&
+                                  a.cat === this.#selectedCat,
+                              )
+                            ) {
+                              this.#selectedCat = "";
+                            }
+                          }}"
+                        >
+                          <span>${g}</span>
+                          ${chipCheck(pressed)}
+                        </button>
+                      `;
+                    })}
+                  </span>
+                `
+                : null}
+
+              <!-- Club selector -->
+              ${clubsAll.length > 1
+                ? html`
+                  <span class="t0-facet-group">
+                    <span class="t0-facet-icon" title="${t("common.club", lang)}">
+                      <quiet-icon name="flag"></quiet-icon>
+                    </span>
+                    <select
+                      name="club"
+                      class="t0-facet-select"
+                      aria-label="${t("common.filterClub", lang)}"
+                      .value="${this.#selectedClub}"
+                      @change="${(e: Event) => {
+                        this.#selectedClub = (e.target as HTMLSelectElement).value;
+                      }}"
+                    >
+                      <option value="">
+                        ${t("common.allClubs", lang)}
+                      </option>
+                      ${clubsAll.map(([club]) =>
+                        html`<option value="${club}">${club}</option>`
+                      )}
+                    </select>
+                  </span>
+                `
+                : null}
+
+              <!-- Mobile class select -->
+              ${this.#groupBy === "cat"
+                ? html`
+                  <select
+                    name="cat"
+                    class="t0-filter-select t0-mobile-only"
+                    style="width: auto; margin-top: 0.35rem;"
+                    aria-label="${t("common.filterClass", lang)}"
+                    .value="${this.#selectedCat}"
+                    @change="${(e: Event) => {
+                      this.#selectedCat = (e.target as HTMLSelectElement).value;
+                    }}"
+                  >
+                    <option value="">
+                      ${t("common.allClasses", lang)}
+                    </option>
+                    ${[...visibleCatGroups].map(([g, cs]) =>
+                      html`
+                        <optgroup label="${g}">
+                          ${[...cs].map((c) =>
+                            html`<option value="${c}">${c}</option>`
+                          )}
+                        </optgroup>
+                      `
+                    )}
+                  </select>
+                `
+                : null}
+            </div>
+          </div>
+
+          <!-- Desktop class quick-filter pills (shown only after gender is selected) -->
+          ${this.#groupBy === "cat" && this.#genderFilter
+            ? html`
+              <div class="t0-pill-bar" role="group" aria-label="${t("common.classes", lang)}">
+                <span class="t0-facet-icon" title="${t("common.classes", lang)}">
+                  <quiet-icon name="category"></quiet-icon>
+                </span>
+                ${allCats.map((c) => {
+                  const pressed = this.#selectedCat === c;
+                  return html`
+                    <button
+                      type="button"
+                      class="t0-chip"
+                      aria-pressed="${pressed}"
+                      @click="${() => {
+                        this.#selectedCat = pressed ? "" : c;
+                      }}"
+                    >
+                      <span>${c}</span>
+                      ${chipCheck(pressed)}
+                    </button>
+                  `;
+                })}
+              </div>
+            `
+            : null}
+        `
+        : html`<div style="margin-bottom: 0.75rem;"></div>`}
+
+      ${sections.map(({ heading, subheading, athletes }) =>
+        html`
+          <div class="relative" style="margin-bottom: 1rem;">
+            <div
+              class="sticky top-0 t0-section-header"
+              style="display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 0.5rem;"
+            >
+              <t0-header
+                heading="${heading}"
+                subheading="${subheading}"
+              ></t0-header>
+              <span class="t0-section-count text-xs text-muted-foreground mono">
+                <quiet-icon name="user" style="font-size: 0.85rem;"></quiet-icon>
+                <span>${athletes.length}</span>
+              </span>
+            </div>
+            <div class="t0-athlete-list text-sm sm:text-base">
+              ${athletes.map((m, i) =>
+                startlistRow(m, i, lang, this.#groupBy)
+              )}
+            </div>
+          </div>
+        `
+      )}
+    `;
+  }
+}
+
+const openAthlete = (e: Event, athlete: Starter) => {
+  e.preventDefault();
+  e.currentTarget?.dispatchEvent(
+    new CustomEvent("t0-open-athlete", {
+      bubbles: true,
+      composed: true,
+      detail: { athlete },
+    }),
+  );
+};
+
+const formatStartClock = (
+  startplanned?: string,
+  start?: bigint | string,
+  timeZone = "Europe/Oslo",
+): string => {
+  if (startplanned?.trim()) return startplanned.trim();
+  if (start === undefined || start === null) return "";
+  const raw = String(start).trim();
+  if (/^\d{15,}$/.test(raw)) {
+    try {
+      return new Temporal.ZonedDateTime(BigInt(raw), timeZone)
+        .toPlainTime()
+        .toString()
+        .slice(0, 8);
+    } catch {
+      return "";
+    }
+  }
+  if (raw.includes("T")) return raw.substring(11, 19);
+  return raw;
+};
+
+const startlistRow = (
+  starter: Starter,
+  _i: number,
+  lang: string,
+  groupBy: StartlistGroupBy,
+) => {
+  const { bib, gn, fn, club, team, country, cat, group, startplanned, start } =
+    starter;
+  const hh_mm_ss = formatStartClock(startplanned, start);
+
+  const subtitle = groupBy === "club"
+    ? html`
+      <span
+        class="text-xs sm:text-sm text-muted-foreground"
+        style="display: inline-grid; grid-auto-flow: column; justify-content: start; gap: 0.65rem;"
+      >
+        ${cat ? html`<span>${cat}</span>` : null}
+        ${group ? html`<span>${group}</span>` : null}
+      </span>
+    `
+    : html`
+      <span
+        class="text-xs sm:text-sm text-muted-foreground"
+        style="display: inline-block; max-width: 100%; overflow: hidden;
+          white-space: nowrap; text-overflow: ellipsis;"
+      >
+        ${country ? iocFlag(country) : null} ${[club, team].filter((s) =>
+          s?.length
+        ).join(" / ")} ${(!club && !team && country)
+          ? countryName(country, lang)
+          : null}
+      </span>
+    `;
+
+  return html`
+    <div
+      class="t0-athlete-card"
+      style="grid-template-columns: 1fr auto;"
+      @click="${(e: Event) => openAthlete(e, starter)}"
+    >
+      <div style="display: grid; grid-template-columns: 1fr; gap: 0.1rem; min-width: 0;">
+        <span
+          class="text-sm sm:text-base font-medium"
+          style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
+        >
+          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => openAthlete(e, starter)}">${gn ?? ""} ${fn ?? ""}</a>
+          ${bib !== undefined
+            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+            : null}
+        </span>
+        ${subtitle}
+      </div>
+      <div class="mono text-sm sm:text-base" style="justify-self: end; font-variant-numeric: tabular-nums;">
+        ${hh_mm_ss}
+      </div>
+    </div>
+  `;
+};

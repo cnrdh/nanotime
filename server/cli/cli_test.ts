@@ -1,0 +1,1098 @@
+import "../helpers/temporal_polyfill.ts";
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+const assertEquals = assert.deepStrictEqual;
+const assertThrows = assert.throws;
+function assertExists<T>(actual: T): asserts actual is NonNullable<T> {
+  assert.notEqual(actual, null);
+  assert.notEqual(actual, undefined);
+}
+import type { EmitTransport } from "../ingest/emit/poller.ts";
+import type { EmitIncident, EmitIncidentApiV1 } from "../ingest/emit/types.ts";
+import type {
+  EqContestantInput,
+  EqMetadataClient,
+} from "../ingest/eq/metadata_ingest.ts";
+import type { EqEventInput } from "../ingest/eq/race_from_eq.ts";
+import { InMemoryStorage } from "../storage/memory.ts";
+import { SqliteStorage } from "../storage/sqlite.ts";
+import {
+  compareNanotimeVsEq,
+  type EqResultsSource,
+  FetchEqResultsSource,
+  formatDurationMs,
+  formatVerifyReport,
+  parseEqElapsedMs,
+  parseEqResultsPayload,
+} from "../timing/eq_verify.ts";
+import {
+  computeAthleteResult,
+  processIncidentIntoSignals,
+} from "../timing/engine.ts";
+import {
+  parsePollCliConfig,
+  runPollCli,
+} from "./poll_race.ts";
+import {
+  parseVerifyCliArgs,
+  runVerifyCli,
+} from "./verify_eq.ts";
+
+const makeEqFixture = (): {
+  event: EqEventInput;
+  contestants: Record<string, EqContestantInput & Record<string, unknown>>;
+} => ({
+  event: {
+    Navn: "Adventsrennet 2025 SNN-Cup klassisk",
+    TidsSone: "Europe/Oslo",
+    Arrangor: "Kvaløysletta Skilag",
+    Sted: "Storelva Skistadion",
+    Land: { ISO2: "NO" },
+    ForsteStart: "2025-12-13T11:00:00",
+    StoppTid: "2025-12-13T14:00:00",
+    Klasser: {
+      "1": { Navn: "Menn senior", AlderFom: 21, AlderTom: 99, Kjonn: "m" },
+    },
+    Puljer: {
+      "10": { EtappeUID: 33039, Navn: "10 km" },
+    },
+    Stasjoner: {
+      "1": {
+        Navn: "Forvarsel",
+        Alias: "",
+        Aliases: [{ Value: "C71DCC-876300012070" }],
+        StasjonsOppsett: {
+          "100": {
+            EtappeUID: 33039,
+            Navn: "Forvarsel",
+            Er_stopp: false,
+            Sortering: 1,
+          },
+        },
+      },
+      "2": {
+        Navn: "Mål",
+        Alias: "876200564248",
+        Aliases: [],
+        StasjonsOppsett: {
+          "200": {
+            EtappeUID: 33039,
+            Navn: "Mål",
+            Er_stopp: true,
+            Sortering: 2,
+          },
+        },
+      },
+    },
+  },
+  contestants: {
+    "501": {
+      Startnummer: 1,
+      Utover: {
+        UID: 501,
+        Fornavn: "Ola",
+        Etternavn: "Nordmann",
+        Land: { ISO2: "NO" },
+      },
+      Pulje: { Navn: "10 km" },
+      Klasse: { Navn: "Menn senior", Kjonn: "m" },
+      Chips: "2001",
+      Status: { Navn: "Påmeldt", Visible: true },
+      // Synthetic EQ result fields that must NEVER be used as Nanotime input
+      BekreftetTid: "00:99:99.0",
+      Fullfort: true,
+      Tid: 5999000,
+      EtappeDeltaker: {
+        "33039": {
+          Starttid: "2025-12-13T11:00:30",
+          Fullfort: true,
+          BekreftetTid: "00:99:99.0",
+        } as unknown as { Starttid: string },
+      },
+    },
+    "502": {
+      Startnummer: 2,
+      Utover: {
+        UID: 502,
+        Fornavn: "Kari",
+        Etternavn: "Hansen",
+        Land: { ISO2: "NO" },
+      },
+      Pulje: { Navn: "10 km" },
+      Klasse: { Navn: "Menn senior", Kjonn: "f" },
+      Chips: "2002",
+      Status: { Navn: "Påmeldt", Visible: true },
+      EtappeDeltaker: {
+        "33039": {
+          Starttid: "2025-12-13T11:01:00",
+        },
+      },
+    },
+  },
+});
+
+const makeBmIncident = ({
+  id,
+  serial,
+  incidentNumber,
+  tag,
+  code,
+  eTime,
+  zDateTime,
+}: {
+  id: number;
+  serial: number;
+  incidentNumber: number;
+  tag: number;
+  code: number;
+  eTime: string;
+  zDateTime: string;
+}): EmitIncident => ({
+  MessageType: "TagPassMessage",
+  OriginalMessage:
+    `!${id}\tY${serial}\tBM\tE${eTime}\tT00:10:00.000\tD 02-14\tN${tag}\tC${code}\tO0\tM${incidentNumber}\tz${zDateTime}\t`,
+  Id: id,
+  UnitId: serial,
+  IncidentTimeStamp: eTime,
+  TransponderNumber: tag,
+  PostCode: code,
+  IncidentNumber: incidentNumber,
+  ServerTimeStamp: zDateTime.replace(" ", "T"),
+});
+
+const makeBpIncident = ({
+  id,
+  serial,
+  incidentNumber,
+  code,
+  fField,
+  zDateTime,
+}: {
+  id: number;
+  serial: number;
+  incidentNumber: number;
+  code: number;
+  fField: string;
+  zDateTime: string;
+}): EmitIncident => ({
+  MessageType: "PortMessage",
+  OriginalMessage:
+    `!${id}\tY${serial}\tBP\tF${fField}\tC${code}\tM${incidentNumber}\tz${zDateTime}\t`,
+  Id: id,
+  UnitId: serial,
+  IncidentTimeStamp: fField.split(" ")[1] ?? null,
+  PostCode: code,
+  IncidentNumber: incidentNumber,
+  ServerTimeStamp: zDateTime.replace(" ", "T"),
+});
+
+test("parsePollCliConfig: parses defaults, env vars, and CLI flag overrides", () => {
+  const defaults = parsePollCliConfig([], {});
+  assertEquals(defaults.timeZone, "Europe/Oslo");
+  assertEquals(defaults.storage, "sqlite");
+  assertEquals(defaults.emitSerials, []);
+  assertEquals(defaults.matchStartGate, false);
+  assertEquals(defaults.once, false);
+  assertEquals(defaults.help, false);
+
+  const envConfig = parsePollCliConfig([], {
+    T0_RACE_ID: "race-env",
+    T0_EQ_EVENT_ID: "85443",
+    T0_EMIT_SERIAL: "876200564, 876300012",
+    T0_EMIT_FROM: "2025-12-13",
+    T0_TIMEZONE: "UTC",
+    T0_STORAGE: "sqlite",
+    T0_SQLITE_PATH: "/tmp/env.sqlite",
+    T0_KV_PATH: "/tmp/env.kv",
+    T0_POLL_INITIAL_WAIT_MS: "250",
+    T0_POLL_MAX_WAIT_MS: "5000",
+    T0_POLL_BACKOFF_FACTOR: "2.0",
+    T0_POLL_MAX_DURATION_MS: "60000",
+    T0_MATCH_START_GATE: "true",
+    T0_MAX_GATE_DEVIATION_MS: "3500",
+    T0_ONCE: "1",
+  });
+
+  assertEquals(envConfig.raceId, "race-env");
+  assertEquals(envConfig.eqEventId, 85443);
+  assertEquals(envConfig.emitSerials, [876200564, 876300012]);
+  assertEquals(envConfig.from, "2025-12-13");
+  assertEquals(envConfig.timeZone, "UTC");
+  assertEquals(envConfig.storage, "sqlite");
+  assertEquals(envConfig.sqlitePath, "/tmp/env.sqlite");
+  assertEquals(envConfig.kvPath, "/tmp/env.kv");
+  assertEquals(envConfig.initialWaitMs, 250);
+  assertEquals(envConfig.maxWaitMs, 5000);
+  assertEquals(envConfig.backoffFactor, 2.0);
+  assertEquals(envConfig.maxDurationMs, 60000);
+  assertEquals(envConfig.matchStartGate, true);
+  assertEquals(envConfig.maxGateDeviationMs, 3500);
+  assertEquals(envConfig.once, true);
+
+  // CLI flags override env vars
+  const overridden = parsePollCliConfig(
+    [
+      "--race-id",
+      "race-cli",
+      "--eq-event=79991",
+      "--emit-serial",
+      "111111111",
+      "--emit-serial=222222222,111111111",
+      "--storage",
+      "memory",
+      "--timezone",
+      "Europe/Stockholm",
+      "--initial-wait-ms",
+      "10",
+      "--max-wait-ms",
+      "100",
+      "--backoff-factor",
+      "1.25",
+      "--max-duration-ms",
+      "2000",
+      "--no-match-start-gate",
+      "--max-gate-deviation-ms",
+      "1500",
+      "--no-once",
+      "-h",
+    ],
+    {
+      T0_RACE_ID: "race-env",
+      T0_EQ_EVENT_ID: "85443",
+      T0_EMIT_SERIAL: "999999999",
+      T0_STORAGE: "sqlite",
+      T0_MATCH_START_GATE: "true",
+      T0_ONCE: "true",
+    },
+  );
+
+  assertEquals(overridden.raceId, "race-cli");
+  assertEquals(overridden.eqEventId, 79991);
+  assertEquals(overridden.emitSerials, [111111111, 222222222]);
+  assertEquals(overridden.storage, "memory");
+  assertEquals(overridden.timeZone, "Europe/Stockholm");
+  assertEquals(overridden.initialWaitMs, 10);
+  assertEquals(overridden.maxWaitMs, 100);
+  assertEquals(overridden.backoffFactor, 1.25);
+  assertEquals(overridden.maxDurationMs, 2000);
+  assertEquals(overridden.matchStartGate, false);
+  assertEquals(overridden.maxGateDeviationMs, 1500);
+  assertEquals(overridden.once, false);
+  assertEquals(overridden.help, true);
+
+  assertThrows(() => parsePollCliConfig(["--storage", "postgres"], {}));
+  assertThrows(() => parsePollCliConfig(["--unknown"], {}));
+});
+
+test("parseVerifyCliArgs: parses defaults, env vars, and CLI overrides", () => {
+  const defaults = parseVerifyCliArgs([], {});
+  assertEquals(defaults.storage, "sqlite");
+  assertEquals(defaults.toleranceMs, 1000);
+  assertEquals(defaults.json, false);
+  assertEquals(defaults.strict, false);
+  assertEquals(defaults.help, false);
+
+  const overridden = parseVerifyCliArgs(
+    [
+      "--race-id",
+      "race-cli",
+      "--eq-event",
+      "79991",
+      "--eq-fixture",
+      "fixture.json",
+      "--storage=sqlite",
+      "--sqlite-path",
+      "/tmp/v.sqlite",
+      "--tolerance-ms",
+      "250",
+      "--json",
+      "--strict",
+    ],
+    {
+      T0_RACE_ID: "race-env",
+      T0_EQ_EVENT_ID: "85443",
+      T0_STORAGE: "deno-kv",
+      T0_VERIFY_TOLERANCE_MS: "5000",
+    },
+  );
+
+  assertEquals(overridden.raceId, "race-cli");
+  assertEquals(overridden.eqEventId, 79991);
+  assertEquals(overridden.eqFixture, "fixture.json");
+  assertEquals(overridden.storage, "sqlite");
+  assertEquals(overridden.sqlitePath, "/tmp/v.sqlite");
+  assertEquals(overridden.toleranceMs, 250);
+  assertEquals(overridden.json, true);
+  assertEquals(overridden.strict, true);
+
+  assertThrows(() => parseVerifyCliArgs(["--tolerance-ms", "-1"], {}));
+});
+
+test("runPollCli end-to-end with SqliteStorage temp file: EQ ingest, multi-station Emit polling, fixed start + gate match, checkpoint", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "t0_poll_cli_"));
+  const dbPath = `${tempDir}/poll_cli_e2e.sqlite`;
+  const logs: string[] = [];
+
+  try {
+    const fixture = makeEqFixture();
+    const eqClient: EqMetadataClient = {
+      getEvent: () => Promise.resolve(fixture.event),
+      getContestants: () => Promise.resolve(fixture.contestants),
+    };
+
+    const pagesBySerial: Record<string, EmitIncident[][]> = {
+      "876300012": [
+        [
+          makeBmIncident({
+            id: 1001,
+            serial: 876300012,
+            incidentNumber: 1,
+            tag: 2001,
+            code: 70,
+            eTime: "11:05:30.000",
+            zDateTime: "2025-12-13 11:05:30",
+          }),
+        ],
+      ],
+      "876200564": [
+        [
+          // Start gate BP for athlete 501 (planned 11:00:30, gate 11:00:32.000 -> +2s)
+          makeBpIncident({
+            id: 2001,
+            serial: 876200564,
+            incidentNumber: 1,
+            code: 248,
+            fField: "0-1 11:00:32.000",
+            zDateTime: "2025-12-13 11:00:32",
+          }),
+        ],
+        [
+          // Athlete 501 finish: 11:12:32.000 -> 12m00s from gate start (12m02s from planned)
+          makeBmIncident({
+            id: 2002,
+            serial: 876200564,
+            incidentNumber: 2,
+            tag: 2001,
+            code: 248,
+            eTime: "11:12:32.000",
+            zDateTime: "2025-12-13 11:12:32",
+          }),
+          // Athlete 502 finish (planned start 11:01:00 -> 11:11:15.500 = PT10M15.5S)
+          makeBmIncident({
+            id: 2003,
+            serial: 876200564,
+            incidentNumber: 3,
+            tag: 2002,
+            code: 248,
+            eTime: "11:11:15.500",
+            zDateTime: "2025-12-13 11:11:15",
+          }),
+        ],
+      ],
+    };
+
+    const pageIndexBySerial = new Map<string, number>();
+    const transport: EmitTransport = {
+      fetchPage: (url) => {
+        const serialMatch = url.match(/\/incidents\/(\d+)/);
+        const serial = serialMatch?.[1] ?? "";
+        const pages = pagesBySerial[serial] ?? [];
+        const idx = pageIndexBySerial.get(serial) ?? 0;
+        const list = pages[idx] ?? [];
+        const hasNext = idx + 1 < pages.length;
+        pageIndexBySerial.set(serial, idx + 1);
+        return Promise.resolve({
+          Incidents: list,
+          NextRequest: hasNext ? `${url}&cursor=${idx + 1}` : url,
+          NextSet: `set-${idx + 1}`,
+        } as unknown as EmitIncidentApiV1);
+      },
+    };
+
+    const config = parsePollCliConfig([
+      "--race-id",
+      "race-cli-e2e",
+      "--eq-event",
+      "85443",
+      "--storage",
+      "sqlite",
+      "--sqlite-path",
+      dbPath,
+      "--initial-wait-ms",
+      "0",
+      "--match-start-gate",
+      "--max-gate-deviation-ms",
+      "5000",
+      "--once",
+    ], {});
+
+    const res = await runPollCli(config, {
+      eqClient,
+      transport,
+      log: (line) => logs.push(line),
+    });
+
+    assertEquals(res.exitCode, 0);
+    assertEquals(res.raceId, "race-cli-e2e");
+    assertEquals([...res.serials].sort(), [876200564, 876300012]);
+    assert(logs.length >= 2);
+
+    // Reopen SQLite database to confirm full durability
+    const verifyStorage = new SqliteStorage(dbPath);
+    try {
+      const race = await verifyStorage.getRace("race-cli-e2e");
+      assertExists(race);
+
+      const cpFinish = await verifyStorage.getPollCheckpoint(876200564);
+      assertExists(cpFinish);
+      assert(cpFinish.nextRequest.includes("cursor=1"));
+      assertEquals(cpFinish.lastIncidentId, 2001);
+      assertEquals(cpFinish.nextSet, "set-1");
+      assertEquals(
+        await verifyStorage.hasIncident(876200564, "2025-12-13T11:12:32", 2002),
+        true,
+      );
+      assertEquals(
+        await verifyStorage.hasIncident(876200564, "2025-12-13T11:11:15", 2003),
+        true,
+      );
+
+      const ath1 = await verifyStorage.getRaceAthlete("race-cli-e2e", "501");
+      assertExists(ath1);
+      assertExists(ath1.start); // gate matched
+
+      const results = await verifyStorage.listRaceResults("race-cli-e2e");
+      const r501 = results.find((r) => r.athleteId === "501");
+      assertExists(r501);
+      assertEquals(r501.startSource, "gate");
+      assertEquals(r501.usedDurationIso, "PT12M");
+
+      const r502 = results.find((r) => r.athleteId === "502");
+      assertExists(r502);
+      assertEquals(r502.startSource, "planned");
+      assertEquals(r502.usedDurationIso, "PT10M15.5S");
+    } finally {
+      await verifyStorage.close();
+    }
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("runPollCli supports --race-id + --emit-serial directly without --eq-event and graceful AbortSignal", async () => {
+  const storage = new InMemoryStorage();
+  const controller = new AbortController();
+  const transport: EmitTransport = {
+    fetchPage: (url) => {
+      controller.abort();
+      return Promise.resolve({
+        Incidents: [],
+        NextRequest: url,
+        NextSet: "",
+      } as unknown as EmitIncidentApiV1);
+    },
+  };
+
+  const cfg = parsePollCliConfig([
+    "--race-id",
+    "minimal-race",
+    "--emit-serial",
+    "876200564",
+    "--storage",
+    "memory",
+    "--initial-wait-ms",
+    "10",
+  ], {});
+
+  const res = await runPollCli(cfg, {
+    storage,
+    transport,
+    signal: controller.signal,
+    log: () => {},
+  });
+
+  assertEquals(res.exitCode, 0);
+  assertEquals(res.serials, [876200564]);
+  assertEquals(res.stats[0].stoppedReason, "aborted");
+  const savedRace = await storage.getRace("minimal-race");
+  assertExists(savedRace);
+  await storage.close();
+});
+
+test("parseEqResultsPayload parses both EQ Contestants map and normalized array fixtures", () => {
+  assertEquals(parseEqElapsedMs("00:12:34.5"), 754_500);
+  assertEquals(parseEqElapsedMs("12:34,5"), 754_500);
+  assertEquals(parseEqElapsedMs("PT12M34.5S"), 754_500);
+  assertEquals(parseEqElapsedMs(754500), 754_500);
+
+  const contestantsMapPayload = {
+    "501": {
+      Startnummer: 1,
+      Utover: { UID: 501, Fornavn: "Ola", Etternavn: "Nordmann" },
+      Status: { Navn: "Påmeldt", Visible: true },
+      EtappeDeltaker: {
+        "33039": {
+          Fullfort: true,
+          BekreftetTid: "00:12:34.5",
+          Tid: 754500,
+          TidFormatert: "12:34,5",
+        },
+      },
+    },
+    "502": {
+      Startnummer: 2,
+      Utover: { UID: 502, Fornavn: "Kari", Etternavn: "Hansen" },
+      Status: { Navn: "Påmeldt", Visible: true },
+      EtappeDeltaker: {
+        "33039": {
+          DNS: true,
+          Fullfort: false,
+        },
+      },
+    },
+    "503": {
+      Startnummer: 3,
+      Utover: { UID: 503, Fornavn: "Per", Etternavn: "Brutt" },
+      Status: { Navn: "Påmeldt", Visible: true },
+      EtappeDeltaker: {
+        "33039": {
+          DNF: true,
+          Starttid: "2025-12-13T11:01:30",
+        },
+      },
+    },
+    "504": {
+      Startnummer: 4,
+      Utover: { UID: 504, Fornavn: "Skjult", Etternavn: "Deltaker" },
+      Status: { Navn: "Slettet", Visible: false },
+    },
+  };
+
+  const fromMap = parseEqResultsPayload(contestantsMapPayload);
+  assertEquals(fromMap.length, 3);
+  assertEquals(fromMap[0], {
+    bib: 1,
+    athleteId: "501",
+    name: "Ola Nordmann",
+    status: "FIN",
+    elapsedMs: 754_500,
+    elapsedFormatted: "12:34,5",
+  });
+  assertEquals(fromMap[1].status, "DNS");
+  assertEquals(fromMap[1].elapsedMs, null);
+  assertEquals(fromMap[2].status, "DNF");
+
+  const normalizedArray = [
+    {
+      bib: 1,
+      athleteId: "501",
+      name: "Ola Nordmann",
+      status: "FIN",
+      elapsedMs: 754_500,
+    },
+    {
+      bib: 2,
+      athleteId: "502",
+      status: "STARTED",
+      elapsedMs: null,
+    },
+  ];
+  const fromArr = parseEqResultsPayload(normalizedArray);
+  assertEquals(fromArr.length, 2);
+  assertEquals(fromArr[0].elapsedMs, 754_500);
+  assertEquals(fromArr[1].status, "STARTED");
+});
+
+test("FetchEqResultsSource parses mocked EQ API response without writing to storage", async () => {
+  const source = new FetchEqResultsSource(
+    (() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            "501": {
+              Startnummer: 1,
+              Utover: { UID: 501, Fornavn: "Ola", Etternavn: "Nordmann" },
+              Status: { Visible: true },
+              EtappeDeltaker: {
+                "33039": {
+                  Fullfort: true,
+                  Tid: 600_000,
+                  TidFormatert: "10:00,0",
+                },
+              },
+            },
+          }),
+          { status: 200 },
+        ),
+      )) as typeof fetch,
+  );
+
+  const rows = await source.fetchEqResults(79991);
+  assertEquals(rows.length, 1);
+  assertEquals(rows[0].bib, 1);
+  assertEquals(rows[0].elapsedMs, 600_000);
+});
+
+test("compareNanotimeVsEq + runVerifyCli: recomputes race 79991-style results, detects exact/tolerance/mismatch/missing, and honors --strict", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "t0_poll_cli_"));
+  const dbPath = `${tempDir}/verify_cli.sqlite`;
+  const fixturePath = `${tempDir}/eq_results.json`;
+
+  try {
+    // Set up race 79991-style data in SQLite WITHOUT pre-saved RaceResultRecords
+    // (verifying runVerifyCli falls back to recomputeRaceResults)
+    const storage = new SqliteStorage(dbPath);
+    const race = {
+      id: "01m9k487sr3tr2vw2cdp57j233",
+      name: "Adventsrennet 2025 SNN-Cup klassisk",
+      where: { venue: { name: "Storelva" } },
+      orgs: [{ name: "Kvaløysletta Skilag", country: "NO" }],
+      active: {
+        from: Temporal.ZonedDateTime.from("2025-12-13T11:00:00[Europe/Oslo]"),
+        until: Temporal.ZonedDateTime.from("2025-12-13T14:00:00[Europe/Oslo]"),
+        timeZone: "Europe/Oslo",
+      },
+      timers: [
+        {
+          id: "876200564",
+          type: "emit",
+          name: "Mål",
+          role: "finish" as const,
+          via: "https://api.emit.se/v1",
+          serial: 876200564,
+          code: 248,
+        },
+      ],
+      groups: [],
+      categories: [],
+    };
+    await storage.saveRace(race);
+    await storage.saveRaceAthletes(race.id, [
+      {
+        id: "501",
+        type: "athlete",
+        bib: 1,
+        gn: "Ola",
+        fn: "Nordmann",
+        gender: "m",
+        cat: "Menn",
+        startplanned: "11:00:30",
+        tags: ["2001"],
+      },
+      {
+        id: "502",
+        type: "athlete",
+        bib: 2,
+        gn: "Kari",
+        fn: "Hansen",
+        gender: "f",
+        cat: "Kvinner",
+        startplanned: "11:01:00",
+        tags: ["2002"],
+      },
+      {
+        id: "503",
+        type: "athlete",
+        bib: 3,
+        gn: "Per",
+        fn: "Avvik",
+        gender: "m",
+        cat: "Menn",
+        startplanned: "11:01:30",
+        tags: ["2003"],
+      },
+      {
+        id: "504",
+        type: "athlete",
+        bib: 4,
+        gn: "Lise",
+        fn: "BareNanotime",
+        gender: "f",
+        cat: "Kvinner",
+        startplanned: "11:02:00",
+        tags: ["2004"],
+      },
+    ]);
+
+    // Save BM tag signals directly (simulating pre-existing KV race 79991 signals without saved RaceResultRecords)
+    const bmEvents = [
+      // Bib 1: 11:10:30.000 - 11:00:30 = 600,000 ms (exact match)
+      makeBmIncident({
+        id: 1,
+        serial: 876200564,
+        incidentNumber: 1,
+        tag: 2001,
+        code: 248,
+        eTime: "11:10:30.000",
+        zDateTime: "2025-12-13 11:10:30",
+      }),
+      // Bib 2: 11:11:00.400 - 11:01:00 = 600,400 ms (within 1000ms tolerance of 600,000 ms)
+      makeBmIncident({
+        id: 2,
+        serial: 876200564,
+        incidentNumber: 2,
+        tag: 2002,
+        code: 248,
+        eTime: "11:11:00.400",
+        zDateTime: "2025-12-13 11:11:00",
+      }),
+      // Bib 3: 11:11:35.000 - 11:01:30 = 605,000 ms (5000ms diff vs EQ 600,000 ms -> mismatch!)
+      makeBmIncident({
+        id: 3,
+        serial: 876200564,
+        incidentNumber: 3,
+        tag: 2003,
+        code: 248,
+        eTime: "11:11:35.000",
+        zDateTime: "2025-12-13 11:11:35",
+      }),
+      // Bib 4: finished in Nanotime, missing in EQ
+      makeBmIncident({
+        id: 4,
+        serial: 876200564,
+        incidentNumber: 4,
+        tag: 2004,
+        code: 248,
+        eTime: "11:12:00.000",
+        zDateTime: "2025-12-13 11:12:00",
+      }),
+    ];
+    for (const inc of bmEvents) {
+      await storage.saveIncident(inc);
+      await processIncidentIntoSignals({ race, incident: inc, storage });
+    }
+    // Clear pre-saved results via fresh Memory/SQLite? Actually processIncidentIntoSignals saves results;
+    // let's also verify direct recomputeRaceResults path on a fresh storage below!
+    await storage.close();
+
+    // Write Contestants-map EQ fixture including Bib 5 (missing in Nanotime)
+    await writeFile(
+      fixturePath,
+      JSON.stringify({
+        "501": {
+          Startnummer: 1,
+          Utover: { UID: 501, Fornavn: "Ola", Etternavn: "Nordmann" },
+          Status: { Visible: true },
+          EtappeDeltaker: {
+            "33039": { Fullfort: true, BekreftetTid: "00:10:00.000" },
+          },
+        },
+        "502": {
+          Startnummer: 2,
+          Utover: { UID: 502, Fornavn: "Kari", Etternavn: "Hansen" },
+          Status: { Visible: true },
+          EtappeDeltaker: {
+            "33039": { Fullfort: true, Tid: 600000 },
+          },
+        },
+        "503": {
+          Startnummer: 3,
+          Utover: { UID: 503, Fornavn: "Per", Etternavn: "Avvik" },
+          Status: { Visible: true },
+          EtappeDeltaker: {
+            "33039": { Fullfort: true, TidFormatert: "10:00,0" },
+          },
+        },
+        "505": {
+          Startnummer: 5,
+          Utover: { UID: 505, Fornavn: "Erik", Etternavn: "BareEq" },
+          Status: { Visible: true },
+          EtappeDeltaker: {
+            "33039": { Fullfort: true, Tid: 610000 },
+          },
+        },
+      }),
+    );
+
+    // 1. Non-strict JSON run against fixture
+    const jsonLines: string[] = [];
+    const cfgJson = parseVerifyCliArgs([
+      "--race-id",
+      race.id,
+      "--eq-fixture",
+      fixturePath,
+      "--storage",
+      "sqlite",
+      "--sqlite-path",
+      dbPath,
+      "--tolerance-ms",
+      "1000",
+      "--json",
+    ], {});
+
+    const resNonStrict = await runVerifyCli(cfgJson, {
+      log: (line) => jsonLines.push(line),
+    });
+    assertEquals(resNonStrict.exitCode, 0);
+    assertExists(resNonStrict.report);
+    const parsedOut = JSON.parse(jsonLines.join("\n"));
+    assertEquals(parsedOut.summary.total, 5);
+    assertEquals(parsedOut.summary.matched, 3);
+    assertEquals(parsedOut.summary.withinTolerance, 2);
+    assertEquals(parsedOut.summary.mismatched, 1);
+    assertEquals(parsedOut.summary.missingInEq, 1);
+    assertEquals(parsedOut.summary.missingInNanotime, 1);
+    assertEquals(parsedOut.summary.maxAbsDiffMs, 5000);
+
+    // 2. Strict run returns exitCode 1 when mismatches/missing exist
+    const textLines: string[] = [];
+    const cfgStrict = parseVerifyCliArgs([
+      "--race-id",
+      race.id,
+      "--eq-fixture",
+      fixturePath,
+      "--storage",
+      "sqlite",
+      "--sqlite-path",
+      dbPath,
+      "--tolerance-ms",
+      "1000",
+      "--strict",
+    ], {});
+    const resStrictFail = await runVerifyCli(cfgStrict, {
+      log: (line) => textLines.push(line),
+    });
+    assertEquals(resStrictFail.exitCode, 1);
+    assert(textLines[0].includes("EQ Verification Report"));
+    assert(textLines[0].includes("mismatched"));
+
+    // 3. Recompute fallback test (storage has tag signals + athletes, zero pre-saved RaceResultRecords)
+    // AND strict mode returns 0 when all rows match within tolerance
+    const memStorage = new InMemoryStorage();
+    await memStorage.saveRace(race);
+    await memStorage.saveRaceAthlete(race.id, {
+      id: "501",
+      type: "athlete",
+      bib: 1,
+      gn: "Ola",
+      fn: "Nordmann",
+      gender: "m",
+      cat: "Menn",
+      startplanned: "11:00:30",
+      tags: ["2001"],
+    });
+    await memStorage.saveRaceTagSignal({
+      raceId: race.id,
+      id: "emit:1",
+      timer: "876200564",
+      tag: "2001",
+      ns: Temporal.ZonedDateTime.from("2025-12-13T11:10:30.250[Europe/Oslo]")
+        .epochNanoseconds,
+      seq: 1n,
+      code: 248,
+    });
+    assertEquals((await memStorage.listRaceResults(race.id)).length, 0);
+
+    const eqSource: EqResultsSource = {
+      fetchEqResults: () =>
+        Promise.resolve([
+          {
+            bib: 1,
+            athleteId: "501",
+            name: "Ola Nordmann",
+            status: "FIN",
+            elapsedMs: 600_000,
+          },
+        ]),
+    };
+
+    const resCleanStrict = await runVerifyCli(
+      parseVerifyCliArgs([
+        "--race-id",
+        race.id,
+        "--eq-event",
+        "79991",
+        "--tolerance-ms",
+        "500",
+        "--strict",
+      ], {}),
+      {
+        storage: memStorage,
+        eqResultsSource: eqSource,
+        log: () => {},
+      },
+    );
+    assertEquals(resCleanStrict.exitCode, 0);
+    assertEquals(resCleanStrict.report?.summary.withinTolerance, 1);
+    assertEquals(resCleanStrict.report?.summary.mismatched, 0);
+    // runVerifyCli must remain strictly read-only
+    assertEquals((await memStorage.listRaceResults(race.id)).length, 0);
+
+    // Partial stored race_results: A1 stored, A2 only has raw tag signal -> both evaluated read-only
+    const ath1 = (await memStorage.getRaceAthlete(race.id, "501"))!;
+    const sigs1 = await memStorage.listRaceTagSignals(race.id, "2001");
+    const ath1Result = computeAthleteResult({ race, athlete: ath1, signals: sigs1 });
+    await memStorage.saveRaceResult(ath1Result);
+    await memStorage.saveRaceAthlete(race.id, {
+      id: "502",
+      type: "athlete",
+      bib: 2,
+      gn: "Kari",
+      fn: "Hansen",
+      gender: "f",
+      cat: "Kvinner",
+      startplanned: "11:01:00",
+      tags: ["2002"],
+    });
+    await memStorage.saveRaceTagSignal({
+      raceId: race.id,
+      id: "emit:2",
+      timer: "876200564",
+      tag: "2002",
+      ns: Temporal.ZonedDateTime.from("2025-12-13T11:11:00.000[Europe/Oslo]")
+        .epochNanoseconds,
+      seq: 2n,
+      code: 248,
+    });
+
+    const resPartial = await runVerifyCli(
+      parseVerifyCliArgs([
+        "--race-id",
+        race.id,
+        "--eq-event",
+        "79991",
+        "--tolerance-ms",
+        "500",
+        "--strict",
+      ], {}),
+      {
+        storage: memStorage,
+        eqResultsSource: {
+          fetchEqResults: () =>
+            Promise.resolve([
+              { bib: 1, athleteId: "501", status: "FIN", elapsedMs: 600_000 },
+              { bib: 2, athleteId: "502", status: "FIN", elapsedMs: 600_000 },
+            ]),
+        },
+        log: () => {},
+      },
+    );
+    assertEquals(resPartial.exitCode, 0);
+    assertEquals(resPartial.report?.summary.withinTolerance, 2);
+    // Storage still only has the 1 pre-saved result (not mutated for 502)
+    assertEquals((await memStorage.listRaceResults(race.id)).length, 1);
+
+    // Direct formatVerifyReport check on clean report (default errors-only + --all)
+    const cleanReport = compareNanotimeVsEq({
+      race,
+      nanotimeResults: [ath1Result],
+      eqResults: [{ bib: 1, athleteId: "501", status: "FIN", elapsedMs: 600_000 }],
+      toleranceMs: 500,
+    });
+    assert(formatVerifyReport(cleanReport).includes("No mismatches"));
+    assert(formatVerifyReport(cleanReport, { showAll: true }).includes("within_tolerance"));
+
+    await memStorage.close();
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("regression: runPollCli --match-start-gate ignores duplicate BP incidents without reassigning", async () => {
+  const storage = new InMemoryStorage();
+  await storage.saveRace({
+    id: "race-bp-dup",
+    name: "BP Dup",
+    where: { venue: { name: "V" } },
+    orgs: [],
+    active: {
+      from: Temporal.ZonedDateTime.from("2026-02-08T12:00:00[Europe/Oslo]"),
+      until: Temporal.ZonedDateTime.from("2026-02-08T14:00:00[Europe/Oslo]"),
+      timeZone: "Europe/Oslo",
+    },
+    timers: [{
+      id: "876200564",
+      type: "emit",
+      name: "Mål",
+      role: "finish",
+      via: "https://api.emit.se/v1",
+      serial: 876200564,
+      code: 248,
+    } as never],
+    categories: [],
+  });
+  await storage.saveRaceAthletes("race-bp-dup", [
+    {
+      id: "A1",
+      bib: 1,
+      gn: "First",
+      fn: "Starter",
+      gender: "m",
+      startplanned: "12:00:00",
+      cat: "M",
+      tags: ["101"],
+    },
+    {
+      id: "A2",
+      bib: 2,
+      gn: "Second",
+      fn: "Starter",
+      gender: "m",
+      startplanned: "12:00:04",
+      cat: "M",
+      tags: ["102"],
+    },
+  ]);
+
+  const dupBp = makeBpIncident({
+    id: 500,
+    serial: 876200564,
+    incidentNumber: 10,
+    code: 248,
+    fField: "0-1 12:00:00.500",
+    zDateTime: "2026-02-08 12:00:00",
+  });
+
+  const cfg = parsePollCliConfig([
+    "--race-id",
+    "race-bp-dup",
+    "--from",
+    "2026-02-08",
+    "--match-start-gate",
+    "--max-gate-deviation-ms",
+    "5000",
+    "--once",
+  ], {});
+
+  await runPollCli(cfg, {
+    storage,
+    transport: {
+      fetchPage: () =>
+        Promise.resolve({
+          Incidents: [dupBp],
+          NextRequest: "https://api.emit.se/v1/incidents/876200564?Next=500",
+          NextSet: "",
+        } as unknown as EmitIncidentApiV1),
+    },
+    log: () => {},
+  });
+
+  const a1 = await storage.getRaceAthlete("race-bp-dup", "A1");
+  const a2 = await storage.getRaceAthlete("race-bp-dup", "A2");
+  const gates = await storage.listRaceGateSignals("race-bp-dup");
+  assertEquals(
+    a1?.start,
+    Temporal.ZonedDateTime.from("2026-02-08T12:00:00.500[Europe/Oslo]")
+      .epochNanoseconds,
+  );
+  assertEquals(a2?.start, undefined);
+  assertEquals(gates[0]?.matchedAthleteId, "A1");
+  await storage.close();
+});
+
+test("regression: formatDurationMs rounds sub-ms cleanly and parseEqResultsPayload handles bib 0 and string bibs", () => {
+  assertEquals(formatDurationMs(1999.6), "00:00:02.000");
+  assertEquals(formatDurationMs(59999.6), "00:01:00.000");
+  assertEquals(formatDurationMs(-1999.6), "-00:00:02.000");
+
+  const rows = parseEqResultsPayload([
+    { bib: 0, athleteId: "a0", status: "FIN", elapsedMs: 1000 },
+    { bib: "42", athleteId: "a42", status: "FIN", elapsedMs: 2000 },
+  ]);
+  assertEquals(rows[0].bib, 0);
+  assertEquals(rows[1].bib, 42);
+});

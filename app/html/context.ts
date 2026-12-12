@@ -1,0 +1,43 @@
+import { createContext } from "@lit/context";
+import type { Race, Starter } from "t0/server/types.ts";
+
+export interface AuthUser {
+  sub: string;
+  email: string;
+  name: string;
+  picture?: string;
+  role: "admin" | "operator" | "viewer";
+  canPoll: boolean;
+}
+
+export interface AuthState {
+  loaded: boolean;
+  authenticated: boolean;
+  configured: boolean;
+  user: AuthUser | null;
+}
+
+export interface T0AppContext {
+  lang: string;
+  prefers?: {
+    colorScheme: string;
+  };
+  auth?: AuthState;
+}
+
+export interface RaceFilterState {
+  query: string;
+  gender: "" | "f" | "m";
+  group: string;
+  cat: string;
+  filtersOpen: boolean;
+}
+
+export interface T0RaceContext extends Partial<Race> {
+  athletes?: Starter[];
+  athleteById?: Map<string, Starter>;
+  filters?: RaceFilterState;
+  updateFilters?: (patch: Partial<RaceFilterState>) => void;
+}
+export const context = createContext<T0AppContext>(Symbol.for("t0-app"));
+export const raceContext = createContext<T0RaceContext>(Symbol.for("t0-race"));

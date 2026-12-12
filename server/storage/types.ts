@@ -1,0 +1,118 @@
+import type { EmitIncident } from "../ingest/emit/types.ts";
+import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
+import type { Org, Race, Starter } from "../types.ts";
+
+export interface EmitIncidentRecord {
+  unitId: number;
+  year: number;
+  month: number;
+  day: number;
+  id: number;
+  incidentNumber: number;
+  postCode: number;
+  messageType: string;
+  originalMessage: string;
+  serverTimeStamp: string;
+  incidentTimeStamp?: string | null;
+  transponderNumber?: number;
+}
+
+export interface PollCheckpoint {
+  serial: number;
+  nextRequest: string;
+  nextSet?: string;
+  lastIncidentId?: number;
+  lastIncidentNumber?: number;
+  updatedAt: string;
+}
+
+export interface RacePassRecord {
+  id?: string;
+  name: string;
+  role: string;
+  rule?: string;
+  km?: number;
+  timer?: string;
+  tag?: string;
+  ns?: bigint;
+  elapsedIso: string | null;
+}
+
+export interface RaceResultRecord {
+  raceId: string;
+  athleteId: string;
+  bib?: number;
+  startNs: bigint | null;
+  startSource: "gate" | "planned" | "none";
+  finishNs: bigint | null;
+  usedNs: bigint | null;
+  usedDurationIso: string | null;
+  status: "FIN" | "STARTED" | "DNS" | "DNF" | "DSQ" | "LPD" | "COM" | "UNKNOWN";
+  passes: RacePassRecord[];
+  updatedAt: string;
+}
+
+export interface StorageBackend {
+  // Orgs
+  getOrg(id: string): Promise<Org | null>;
+  saveOrg(org: Org): Promise<void>;
+
+  // Races
+  saveRace(race: Race): Promise<void>;
+  getRace(raceId: string): Promise<Race | null>;
+  listRaces(opts?: { limit?: number; reverse?: boolean }): Promise<Race[]>;
+  deleteRace(raceId: string): Promise<Race | null>;
+
+  // Starters
+  saveRaceAthlete(raceId: string, starter: Starter): Promise<void>;
+  saveRaceAthletes(raceId: string, starters: Starter[]): Promise<number>;
+  getRaceAthlete(raceId: string, athleteId: string): Promise<Starter | null>;
+  listRaceAthletes(raceId: string, athleteId?: string): Promise<Starter[]>;
+
+  // Incidents (Idempotent)
+  saveIncident(incident: EmitIncident): Promise<{ inserted: boolean }>;
+  hasIncident(
+    unitId: number,
+    serverTimeStamp: string,
+    incidentId: number,
+  ): Promise<boolean>;
+  listIncidentsOfDay(params: {
+    serial: number;
+    year: number;
+    month: number;
+    day: number;
+  }): Promise<EmitIncidentRecord[]>;
+
+  // Checkpoints
+  getPollCheckpoint(serial: number): Promise<PollCheckpoint | null>;
+  savePollCheckpoint(checkpoint: PollCheckpoint): Promise<void>;
+
+  // Signals (Idempotent)
+  saveRaceTagSignal(
+    signal: TimeSignal & { raceId: string },
+  ): Promise<{ inserted: boolean }>;
+  listRaceTagSignals(raceId: string, tag?: string): Promise<TimeSignal[]>;
+  saveRaceGateSignal(
+    signal: GateSignal & { raceId: string },
+  ): Promise<{ inserted: boolean }>;
+  listRaceGateSignals(raceId: string): Promise<GateSignal[]>;
+  updateRaceGateSignalMatch(
+    raceId: string,
+    timer: string,
+    signalId: string,
+    match: { athleteId: string; deviationNs: bigint } | null,
+  ): Promise<void>;
+
+  // Results & Watch
+  saveRaceResult(result: RaceResultRecord): Promise<void>;
+  listRaceResults(raceId: string): Promise<RaceResultRecord[]>;
+  getRaceSignalCursor(raceId: string): Promise<number>;
+  watchRace(
+    raceId: string,
+    onChange: () => void,
+    signal?: AbortSignal,
+  ): Promise<void>;
+
+  // Lifecycle
+  close(): Promise<void>;
+}

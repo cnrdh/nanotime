@@ -1,0 +1,138 @@
+export interface Athlete {
+  bib: number;
+  gn: string;
+  fn: string;
+  name?: string;
+  born: string;
+  year?: number;
+  start?: Temporal.ZonedDateTime;
+  id?: string;
+  startplanned: string;
+  tag1: string;
+  tag2: string;
+  tags: Set<string>;
+}
+
+export interface RaceTimingConfig {
+  /** Output/comparison time resolution in milliseconds (e.g. 1000 for 1s, 100 for 0.1s, 1 for 1ms). */
+  resolutionMs?: number;
+}
+
+export interface Race {
+  id: string;
+  eqEventId?: number;
+  name: string;
+  where: Where;
+  orgs: (Org | OrgMinimal)[];
+  active: {
+    from: Temporal.ZonedDateTime | string;
+    until: Temporal.ZonedDateTime | Temporal.ZonedDateTimeLike | string;
+    timeZone: string;
+  };
+  timing?: RaceTimingConfig;
+  timers: Timer[];
+  events?: RaceGroup[];
+  tracks?: Track[];
+  groups?: Group[];
+  categories: Category[];
+}
+
+export interface Category { // aka. class
+  id?: string;
+  name: string;
+  gender?: string;
+  minage?: number;
+  maxage?: number;
+}
+
+export interface RaceGroup { //
+  id?: string;
+  name: string;
+  role: string;
+  timers: Pick<Timer, "id">[][];
+}
+
+export type RaceMinimal = Omit<Race, "id">;
+
+export interface GroupTimerSpec {
+  id?: string;
+  name: string;
+  rule?: string;
+  role: string;
+  ids: string[];
+  km?: number;
+}
+
+export interface Group {
+  name: string;
+  track?: number;
+  rounds?: number;
+  timers?: GroupTimerSpec[];
+}
+
+export interface Org {
+  id: string;
+  name: string;
+  country: string;
+  adm1: string;
+  adm2: string;
+  venues: Venue[];
+}
+
+export type OrgMinimal = Pick<Org, "name" | "country">;
+
+export type StarterStatusFlag = "DNS" | "DNF" | "DSQ" | "LPD" | "COM";
+
+export interface Starter {
+  id: string;
+  type?: "athlete";
+  bib?: number;
+  gn: string;
+  fn: string;
+  club?: string;
+  team?: string;
+  born?: string;
+  gender: string;
+  country?: string;
+  startplanned: string; //hh:mm:ss
+  start?: bigint;
+  finish?: bigint;
+  status?: StarterStatusFlag;
+  cat: string;
+  group?: string;
+  tag1?: string;
+  tag2?: string;
+  year?: number;
+  tags: string[];
+}
+
+export interface Venue {
+  id?: string;
+  name: string;
+}
+
+export interface Where {
+  venue: Venue;
+}
+
+export interface Timer {
+  id: string;
+  type: string;
+  name?: string;
+  role: "finish" | "start" | "pass";
+  via: string;
+  required?: true | false | undefined;
+}
+
+export interface EmitStation extends Timer {
+  type: "emit";
+  serial: number;
+  code: number;
+}
+
+export interface Track {
+  id: string;
+  name?: string;
+  length?: number;
+  timers?: number[];
+}

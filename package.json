@@ -1,0 +1,33 @@
+{
+  "name": "nanotime",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "workspaces": [
+    "app",
+    "server"
+  ],
+  "scripts": {
+    "dev:app": "npm --workspace app run dev",
+    "dev:server": "npm --workspace server run dev",
+    "dev:cf": "npm run build:app && wrangler dev",
+    "build:app": "npm --workspace app run build",
+    "build": "npm run build:app",
+    "deploy": "npm run build:app && wrangler deploy",
+    "test": "npm --workspace server test",
+    "d1:migrate:local": "wrangler d1 migrations apply nanotime --local",
+    "d1:migrate:remote": "wrangler d1 migrations apply nanotime --remote",
+    "d1:export": "node server/cli/export_sqlite_to_d1.ts",
+    "poll": "npm --workspace server run poll --",
+    "poll:remote": "node --env-file-if-exists=.env server/cli/trigger_remote_poll.ts",
+    "verify": "npm --workspace server run verify --",
+    "flag": "npm --workspace server run flag --"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260401.0",
+    "typescript": "^5.8.3",
+    "wrangler": "^4.14.0"
+  }
+}

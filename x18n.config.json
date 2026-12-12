@@ -1,0 +1,10 @@
+{
+  "$schema": "https://x18n.dev/schema/config.json",
+  "sourceLocale": "en",
+  "resources": [
+    {
+      "pattern": "app/locales/{locale}.json"
+    }
+  ],
+  "keyStyle": "nested"
+}

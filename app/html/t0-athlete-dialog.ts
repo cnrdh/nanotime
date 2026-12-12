@@ -1,0 +1,825 @@
+import { html, LitElement } from "lit";
+import { customElement, query, state } from "lit/decorators.js";
+import type { Starter } from "t0/server/types.ts";
+import type { T0RaceContext } from "./context.ts";
+import { getNdjson } from "../helpers/t0api.ts";
+import { countryName, iocFlag } from "../helpers/country.ts";
+import { formatDurationHhMmSs } from "../helpers/duration.ts";
+import { t } from "../helpers/language.ts";
+import { racePhaseTab } from "./t0-race.ts";
+
+interface AthletePassInfo {
+  id?: string;
+  name: string;
+  role: string;
+  km?: number;
+  elapsed: string | null;
+  pass?: {
+    timer: string;
+    tag: string;
+    ns: string;
+    z: string;
+  };
+}
+
+interface AthleteSignalDebug {
+  timer: string;
+  tag: string;
+  seq: string;
+  ns: string;
+  time: string;
+  preStart: boolean;
+}
+
+interface AthleteTimesResponse {
+  id: string;
+  status?: string;
+  start?: string | null;
+  finish?: string | null;
+  used?: string | null;
+  passes?: AthletePassInfo[];
+  allSignals?: AthleteSignalDebug[];
+}
+
+interface RankStanding {
+  rank: number;
+  total: number;
+}
+
+interface StationTimingRow {
+  index: number;
+  name: string;
+  role: string;
+  passingClock: string;
+  km: number | null;
+  legKm: number | null;
+  cumMs: number | null;
+  cumIso: string | null;
+  legMs: number | null;
+  rankTotal: RankStanding | null;
+  rankGender: RankStanding | null;
+  rankClass: RankStanding | null;
+  legRankClass: RankStanding | null;
+}
+
+const fmtClock = (zdtStr?: string | null): string => {
+  if (!zdtStr) return "—";
+  try {
+    return Temporal.ZonedDateTime.from(zdtStr).toPlainTime().toString().slice(0, 8);
+  } catch {
+    return String(zdtStr).slice(11, 19) || String(zdtStr);
+  }
+};
+
+const fmtClockFine = (zdtStr?: string | null): string => {
+  if (!zdtStr) return "—";
+  try {
+    return Temporal.ZonedDateTime.from(zdtStr).toPlainTime().toString().slice(0, 10);
+  } catch {
+    return String(zdtStr).slice(11, 21) || String(zdtStr);
+  }
+};
+
+const toMs = (iso?: string | null): number | null => {
+  if (!iso) return null;
+  try {
+    const ms = Temporal.Duration.from(iso).total({ unit: "milliseconds" });
+    return Number.isFinite(ms) && ms >= 0 ? ms : null;
+  } catch {
+    return null;
+  }
+};
+
+const fmtMs = (ms: number | null): string => {
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return "—";
+  const roundedTenths = Math.floor(ms / 100);
+  const tenths = roundedTenths % 10;
+  const totalSec = Math.floor(roundedTenths / 10);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}.${tenths}` : `${mm}:${ss}.${tenths}`;
+};
+
+const fmtSpeedPace = (
+  km: number | null,
+  ms: number | null,
+): { kmh: string; minkm: string } | null => {
+  if (!km || km <= 0 || !ms || ms <= 0) return null;
+  const hours = ms / 3_600_000;
+  const kmh = km / hours;
+  if (!Number.isFinite(kmh) || kmh < 0.5 || kmh > 80) return null;
+  const secPerKm = Math.round((ms / 1000) / km);
+  const pm = Math.floor(secPerKm / 60);
+  const ps = secPerKm % 60;
+  return {
+    kmh: `${kmh.toFixed(1)}`,
+    minkm: `${String(pm).padStart(2, "0")}:${String(ps).padStart(2, "0")}`,
+  };
+};
+
+const parseDecimal = (raw: string): number | null => {
+  const n = Number(raw.replace(",", "."));
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+/** Infer cumulative km per pass from explicit km, lap breakdown in group name (e.g. "5 km (3+2)"), or total group km. */
+const inferPassKms = (
+  race: T0RaceContext | null,
+  athlete: Starter | null,
+  passes: AthletePassInfo[],
+): (number | null)[] => {
+  const groupSpec = (race?.groups ?? []).find((g) => g.name === athlete?.group);
+  const out: (number | null)[] = passes.map((p, i) => {
+    if (typeof p.km === "number" && p.km > 0) return p.km;
+    const specKm = groupSpec?.timers?.[i]?.km;
+    if (typeof specKm === "number" && specKm > 0) return specKm;
+    const nameMatch = p.name.match(/(\d+(?:[.,]\d+)?)\s*km/i);
+    if (nameMatch) return parseDecimal(nameMatch[1]);
+    return null;
+  });
+
+  const groupName = athlete?.group ?? "";
+  // Lap breakdown e.g. "5 km (3+2)" or "7,5 km (2,5+2,5+2,5)"
+  const lapsMatch = groupName.match(/\(([\d.,+\s]+)\)/);
+  if (lapsMatch) {
+    const parts = lapsMatch[1]
+      .split("+")
+      .map((s) => parseDecimal(s.trim()))
+      .filter((n): n is number => n !== null);
+    if (parts.length === passes.length && parts.length > 0) {
+      let running = 0;
+      for (let i = 0; i < parts.length; i++) {
+        running += parts[i];
+        if (out[i] === null) out[i] = Number(running.toFixed(2));
+      }
+    }
+  }
+
+  // Fallback for finish station: total distance from group name e.g. "10 km"
+  const totalMatch = groupName.match(/(\d+(?:[.,]\d+)?)\s*km/i);
+  if (totalMatch) {
+    const totalKm = parseDecimal(totalMatch[1]);
+    if (totalKm !== null) {
+      const finIdx = passes.findIndex((p) => p.role === "finish");
+      const targetIdx = finIdx >= 0 ? finIdx : passes.length - 1;
+      if (targetIdx >= 0 && out[targetIdx] === null) {
+        out[targetIdx] = totalKm;
+      }
+    }
+  }
+
+  return out;
+};
+
+const medal = (rank: number): string =>
+  rank === 1 ? "🥇" : rank === 2 ? "🥈" : rank === 3 ? "🥉" : "";
+
+const fmtRankBadge = (
+  rank: number | null | undefined,
+  allowMedal = false,
+): string => {
+  if (!rank) return "—";
+  return (allowMedal ? medal(rank) : "") || String(rank);
+};
+
+const fmtRankSummary = (s: RankStanding): string => {
+  const m = medal(s.rank);
+  const base = s.total > 0 ? `${s.rank}. / ${s.total}` : `${s.rank}.`;
+  return m ? `${m} ${base}` : base;
+};
+
+const computeStanding = (
+  entries: { id: string; ms: number }[],
+  targetId: string,
+): RankStanding | null => {
+  if (entries.length === 0) return null;
+  const sorted = [...entries].sort((a, b) => a.ms - b.ms);
+  const idx = sorted.findIndex((e) => e.id === targetId);
+  if (idx < 0) return null;
+  const targetMs = sorted[idx].ms;
+  // Competition ranking (1, 1, 3) for ties
+  let rank = idx + 1;
+  while (rank > 1 && sorted[rank - 2].ms === targetMs) {
+    rank--;
+  }
+  return { rank, total: sorted.length };
+};
+
+@customElement("t0-athlete-dialog")
+export class T0AthleteDialog extends LitElement {
+  @query("dialog")
+  accessor #dialog!: HTMLDialogElement;
+
+  @state()
+  accessor #race: T0RaceContext | null = null;
+
+  @state()
+  accessor #athlete: Starter | null = null;
+
+  @state()
+  accessor #lang = "nb";
+
+  @state()
+  accessor #rankClass: RankStanding | null = null;
+
+  @state()
+  accessor #rankGender: RankStanding | null = null;
+
+  @state()
+  accessor #rankTotal: RankStanding | null = null;
+
+  @state()
+  accessor #stationRows: StationTimingRow[] = [];
+
+  @state()
+  accessor #loading = false;
+
+  @state()
+  accessor #debugOpen = false;
+
+  @state()
+  accessor #timesData: AthleteTimesResponse | null = null;
+
+  override createRenderRoot() {
+    return this;
+  }
+
+  #computeAllStats(
+    race: T0RaceContext,
+    athlete: Starter,
+    allRaceTimes: AthleteTimesResponse[],
+    singleData: AthleteTimesResponse | null,
+  ) {
+    const athletes = race.athletes ?? [];
+    const sameGroup = athlete.group
+      ? athletes.filter((a) => a.group === athlete.group)
+      : athletes;
+    const sameGroupIds = new Set(sameGroup.map((a) => a.id));
+    const sameGenderIds = new Set(
+      sameGroup
+        .filter((a) => athlete.gender && a.gender === athlete.gender)
+        .map((a) => a.id),
+    );
+    const sameClassIds = new Set(
+      sameGroup
+        .filter((a) => a.cat === athlete.cat)
+        .map((a) => a.id),
+    );
+
+    const groupRows = allRaceTimes.filter((r) => sameGroupIds.has(r.id));
+    const genderRows = allRaceTimes.filter((r) => sameGenderIds.has(r.id));
+    const classRows = allRaceTimes.filter((r) => sameClassIds.has(r.id));
+
+    const toFinishList = (rows: AthleteTimesResponse[]) =>
+      rows
+        .map((r) => ({ id: r.id, ms: toMs(r.used) }))
+        .filter((r): r is { id: string; ms: number } => r.ms !== null);
+
+    const totalFin = computeStanding(toFinishList(groupRows), athlete.id);
+    const genderFin = sameGenderIds.size > 0
+      ? computeStanding(toFinishList(genderRows), athlete.id)
+      : null;
+    const classFin = computeStanding(toFinishList(classRows), athlete.id);
+
+    this.#rankTotal = totalFin
+      ? { rank: totalFin.rank, total: sameGroupIds.size }
+      : null;
+    this.#rankGender = genderFin
+      ? { rank: genderFin.rank, total: sameGenderIds.size }
+      : null;
+    this.#rankClass = classFin
+      ? { rank: classFin.rank, total: sameClassIds.size }
+      : this.#rankClass;
+
+    const passes = singleData?.passes ?? [];
+    const kms = inferPassKms(race, athlete, passes);
+
+    // Helper to get pass ms at station index i for any athlete row
+    const passMsAt = (row: AthleteTimesResponse, idx: number, name: string): number | null => {
+      const p = row.passes?.[idx];
+      if (p && p.name === name) return toMs(p.elapsed);
+      const fallback = (row.passes ?? []).find((x) => x.name === name);
+      return toMs(fallback?.elapsed);
+    };
+
+    const legMsAt = (row: AthleteTimesResponse, idx: number, name: string, prevName: string | null): number | null => {
+      const curr = passMsAt(row, idx, name);
+      if (curr === null) return null;
+      if (idx === 0) return curr;
+      const prev = prevName !== null ? passMsAt(row, idx - 1, prevName) : null;
+      if (prev === null || curr <= prev) return null;
+      return curr - prev;
+    };
+
+    const rows: StationTimingRow[] = [];
+    for (let i = 0; i < passes.length; i++) {
+      const p = passes[i];
+      const prevName = i > 0 ? passes[i - 1].name : null;
+      const cumMs = toMs(p.elapsed);
+      const prevCumMs = i > 0 ? toMs(passes[i - 1].elapsed) : 0;
+      const legMs = cumMs !== null && prevCumMs !== null && cumMs > prevCumMs
+        ? cumMs - prevCumMs
+        : i === 0
+        ? cumMs
+        : null;
+
+      const km = kms[i];
+      const prevKm = i > 0 ? kms[i - 1] : 0;
+      const legKm = km !== null && prevKm !== null && km > prevKm
+        ? Number((km - prevKm).toFixed(2))
+        : i === 0
+        ? km
+        : null;
+
+      const collectCum = (subset: AthleteTimesResponse[]) =>
+        subset
+          .map((r) => ({ id: r.id, ms: passMsAt(r, i, p.name) }))
+          .filter((x): x is { id: string; ms: number } => x.ms !== null);
+
+      const collectLeg = (subset: AthleteTimesResponse[]) =>
+        subset
+          .map((r) => ({ id: r.id, ms: legMsAt(r, i, p.name, prevName) }))
+          .filter((x): x is { id: string; ms: number } => x.ms !== null);
+
+      rows.push({
+        index: i,
+        name: p.name,
+        role: p.role,
+        passingClock: fmtClock(p.pass?.z),
+        km,
+        legKm,
+        cumMs,
+        cumIso: p.elapsed,
+        legMs,
+        rankTotal: computeStanding(collectCum(groupRows), athlete.id),
+        rankGender: sameGenderIds.size > 0
+          ? computeStanding(collectCum(genderRows), athlete.id)
+          : null,
+        rankClass: computeStanding(collectCum(classRows), athlete.id),
+        legRankClass: computeStanding(collectLeg(classRows), athlete.id),
+      });
+    }
+
+    this.#stationRows = rows;
+  }
+
+  async open(
+    race: T0RaceContext,
+    athlete: Starter,
+    lang = "nb",
+    rank: number | null = null,
+  ) {
+    this.#race = race;
+    this.#athlete = athlete;
+    this.#lang = lang;
+    this.#rankClass = rank !== null ? { rank, total: 0 } : null;
+    this.#rankGender = null;
+    this.#rankTotal = null;
+    this.#stationRows = [];
+    this.#debugOpen = false;
+    this.#timesData = null;
+    this.#loading = true;
+    await this.updateComplete;
+    if (this.#dialog && !this.#dialog.open) {
+      this.#dialog.showModal();
+    }
+
+    if (race.id && athlete.id) {
+      try {
+        const [singleRows, allRows] = await Promise.all([
+          getNdjson<AthleteTimesResponse>(`times/${race.id}/${athlete.id}`),
+          getNdjson<AthleteTimesResponse>(`times/${race.id}`),
+        ]);
+        const single = singleRows[0] ?? null;
+        this.#timesData = single;
+        this.#computeAllStats(race, athlete, allRows, single);
+      } catch {
+        this.#timesData = null;
+      } finally {
+        this.#loading = false;
+      }
+    } else {
+      this.#loading = false;
+    }
+  }
+
+  close() {
+    if (this.#dialog?.open) {
+      this.#dialog.close();
+    }
+  }
+
+  #handleBackdropClick(e: MouseEvent) {
+    if (e.target === this.#dialog) {
+      this.close();
+    }
+  }
+
+  #timerName(timerId: string): string {
+    const match = (this.#race?.timers ?? []).find(
+      (t) => String(t.id) === String(timerId),
+    );
+    return match?.name ? `${match.name} (${timerId})` : timerId;
+  }
+
+  override render() {
+    const ath = this.#athlete;
+    const lang = this.#lang;
+    const td = this.#timesData;
+    const stationRows = this.#stationRows;
+    const allSignals = td?.allSignals ?? [];
+    const status = ath?.status ?? td?.status ?? "";
+    const explicitFlags = new Set(["DNS", "DNF", "DSQ", "LPD", "COM"]);
+    const displayResult = td?.used
+      ? formatDurationHhMmSs(td.used, 1)
+      : explicitFlags.has(status)
+      ? (status === "COM" ? t("common.completed", lang) : status)
+      : "";
+
+    const targetTab = racePhaseTab(this.#race);
+    const targetTabLabel = targetTab === "startlist"
+      ? t("nav.startlist", lang)
+      : targetTab === "live"
+      ? t("nav.live", lang)
+      : t("nav.results", lang);
+    const raceId = this.#race?.id ?? "";
+    const navigateFilter = (
+      e: Event,
+      detail: { gender?: "" | "f" | "m"; group?: string; cat?: string },
+    ) => {
+      e.preventDefault();
+      this.close();
+      this.dispatchEvent(
+        new CustomEvent("t0-navigate-filter", {
+          bubbles: true,
+          composed: true,
+          detail: { ...detail, tab: targetTab },
+        }),
+      );
+    };
+
+    return html`
+      <dialog class="t0-dialog" @click="${this.#handleBackdropClick}">
+        ${ath
+          ? html`
+            <div class="t0-dialog-inner">
+              <!-- Header -->
+              <header
+                style="display: grid; grid-template-columns: 1fr auto auto; align-items: start; gap: 1rem;"
+              >
+                <div style="display: grid; gap: 0.35rem;">
+                  <h2 class="text-xl sm:text-2xl font-bold" style="margin: 0; letter-spacing: -0.02em;">
+                    ${ath.gn} ${ath.fn}
+                  </h2>
+                  <div
+                    class="text-sm text-muted-foreground"
+                    style="display: inline-grid; grid-auto-flow: column; justify-content: start; gap: 0.5rem;"
+                  >
+                    ${ath.cat
+                      ? html`
+                        <a
+                          href="/race/${raceId}/${targetTab}?${new URLSearchParams({
+                            ...(ath.gender === "f" || ath.gender === "m"
+                              ? { gender: ath.gender }
+                              : {}),
+                            cat: ath.cat,
+                          }).toString()}"
+                          class="t0-dialog-link"
+                          title="${targetTabLabel}: ${ath.cat}"
+                          @click="${(e: Event) =>
+                            navigateFilter(e, {
+                              cat: ath.cat,
+                              gender: ath.gender === "f" || ath.gender === "m"
+                                ? ath.gender
+                                : "",
+                              group: "",
+                            })}"
+                        >${ath.cat}</a>
+                      `
+                      : null}
+                    ${ath.group
+                      ? html`
+                        <a
+                          href="/race/${raceId}/${targetTab}?${new URLSearchParams({
+                            group: ath.group,
+                          }).toString()}"
+                          class="t0-dialog-link"
+                          title="${targetTabLabel}: ${ath.group}"
+                          @click="${(e: Event) =>
+                            navigateFilter(e, {
+                              group: ath.group,
+                              gender: "",
+                              cat: "",
+                            })}"
+                        >${ath.group}</a>
+                      `
+                      : null}
+                  </div>
+                </div>
+
+                ${displayResult
+                  ? html`
+                    <span
+                      class="mono text-xl sm:text-2xl font-semibold"
+                      style="font-variant-numeric: tabular-nums; padding-top: 0.1rem;"
+                    >
+                      ${displayResult}
+                    </span>
+                  `
+                  : html`<span></span>`}
+
+                <button
+                  type="button"
+                  class="t0-clear-btn"
+                  aria-label="${t("common.close", lang)}"
+                  @click="${() => this.close()}"
+                >
+                  ×
+                </button>
+              </header>
+
+              <!-- Metadata -->
+              <section style="display: grid; gap: 0.5rem;">
+                <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                  ${t("athlete.details", lang)}
+                </span>
+                <dl class="t0-dialog-meta">
+                  ${this.#rankClass !== null
+                    ? metaItem(
+                      ath.cat
+                        ? t("athlete.classWithName", lang, { cat: ath.cat })
+                        : t("athlete.classRank", lang),
+                      fmtRankSummary(this.#rankClass),
+                      true,
+                    )
+                    : null}
+                  ${this.#rankGender !== null
+                    ? metaItem(
+                      `${
+                        ath.gender === "f"
+                          ? t("common.women", lang)
+                          : t("common.men", lang)
+                      }${ath.group ? ` ${ath.group}` : ""}`,
+                      fmtRankSummary(this.#rankGender),
+                      true,
+                    )
+                    : null}
+                  ${this.#rankTotal !== null
+                    ? metaItem(
+                      ath.group
+                        ? t("athlete.overallWithGroup", lang, { group: ath.group })
+                        : t("athlete.overallRank", lang),
+                      fmtRankSummary(this.#rankTotal),
+                      true,
+                      ath.group
+                        ? t("athlete.rankAcrossGroup", lang, { group: ath.group })
+                        : undefined,
+                    )
+                    : null}
+                  ${ath.bib !== undefined
+                    ? metaItem(
+                      t("athlete.bib", lang),
+                      String(ath.bib),
+                      true,
+                    )
+                    : null}
+                  ${metaItem(t("athlete.club", lang), ath.club || "—")}
+                  ${ath.team
+                    ? metaItem(t("athlete.team", lang), ath.team)
+                    : null}
+                  ${ath.year || ath.born
+                    ? metaItem(
+                      t("athlete.born", lang),
+                      String(ath.year ?? ath.born),
+                      true,
+                    )
+                    : null}
+                  ${ath.country
+                    ? metaItem(
+                      t("athlete.country", lang),
+                      `${iocFlag(ath.country)} ${countryName(ath.country, lang) || ath.country}`,
+                    )
+                    : null}
+                  ${metaItem(
+                    t("athlete.plannedStart", lang),
+                    ath.startplanned || "—",
+                    true,
+                  )}
+                  ${td?.start
+                    ? metaItem(
+                      t("athlete.startTime", lang),
+                      fmtClockFine(td.start),
+                      true,
+                    )
+                    : null}
+                  ${td?.finish
+                    ? metaItem(
+                      t("athlete.finishTime", lang),
+                      fmtClockFine(td.finish),
+                      true,
+                    )
+                    : null}
+                  ${metaItem(
+                    t("athlete.chips", lang),
+                    (ath.tags ?? []).join(", ") || "—",
+                    true,
+                  )}
+                </dl>
+              </section>
+
+              <!-- Split Times -->
+              <section style="display: grid; gap: 0.45rem;">
+                <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                  ${t("athlete.splitsAndFinish", lang)}
+                </span>
+                ${this.#loading
+                  ? html`<span class="text-xs text-muted-foreground">…</span>`
+                  : stationRows.length === 0
+                  ? html`<span class="text-xs text-muted-foreground">—</span>`
+                  : html`
+                    <div class="t0-splits-table">
+                      <div class="t0-splits-head">
+                        <span title="${ath.group
+                          ? t("athlete.rankAcrossGroup", lang, { group: ath.group })
+                          : t("athlete.overallRankDistance", lang)}">
+                          ${t("athlete.colTot", lang)}
+                        </span>
+                        <span title="${t("athlete.genderRank", lang)}">
+                          ${t("athlete.colGen", lang)}
+                        </span>
+                        <span title="${t("athlete.classRank", lang)}">
+                          ${t("athlete.colCls", lang)}
+                        </span>
+                        <span>${t("athlete.colPoint", lang)}</span>
+                        <span style="justify-self: end;">${t("athlete.colTime", lang)}</span>
+                        <span style="justify-self: end;">${t("athlete.colSplit", lang)}</span>
+                      </div>
+
+                      ${stationRows.map((row) => {
+                        const cumPace = fmtSpeedPace(row.km, row.cumMs);
+                        const legPace = fmtSpeedPace(row.legKm, row.legMs);
+                        const isFin = row.role === "finish";
+                        return html`
+                          <div class="t0-splits-row text-sm">
+                            <span
+                              class="mono text-xs text-muted-foreground"
+                              title="${row.rankTotal ? `${row.rankTotal.rank} / ${row.rankTotal.total}` : ""}"
+                            >
+                              ${fmtRankBadge(row.rankTotal?.rank, isFin)}
+                            </span>
+                            <span
+                              class="mono text-xs text-muted-foreground"
+                              title="${row.rankGender ? `${row.rankGender.rank} / ${row.rankGender.total}` : ""}"
+                            >
+                              ${fmtRankBadge(row.rankGender?.rank, isFin)}
+                            </span>
+                            <span
+                              class="mono text-sm font-semibold"
+                              title="${row.rankClass ? `${row.rankClass.rank} / ${row.rankClass.total}` : ""}"
+                            >
+                              ${fmtRankBadge(row.rankClass?.rank, isFin)}
+                            </span>
+
+                            <div style="display: grid; gap: 0.1rem; min-width: 0;">
+                              <span class="font-medium">${row.name}</span>
+                              <div
+                                class="mono text-xs text-muted-foreground"
+                                style="display: inline-grid; grid-auto-flow: column; justify-content: start; gap: 0.5rem; font-variant-numeric: tabular-nums;"
+                              >
+                                <span>${row.passingClock}</span>
+                                ${row.km !== null ? html`<span>${row.km} km</span>` : null}
+                              </div>
+                            </div>
+
+                            <div style="display: grid; justify-items: end; gap: 0.1rem;">
+                              <span class="mono text-sm sm:text-base font-medium" style="font-variant-numeric: tabular-nums;">
+                                ${row.cumIso ? formatDurationHhMmSs(row.cumIso, 1) : "—"}
+                              </span>
+                              ${cumPace
+                                ? html`
+                                  <div
+                                    class="mono text-xs text-muted-foreground"
+                                    style="display: inline-grid; grid-auto-flow: column; gap: 0.45rem; font-variant-numeric: tabular-nums;"
+                                  >
+                                    <span>${cumPace.kmh} ${t("athlete.speedUnit", lang)}</span>
+                                    <span>${cumPace.minkm} /km</span>
+                                  </div>
+                                `
+                                : null}
+                            </div>
+
+                            <div style="display: grid; justify-items: end; gap: 0.1rem;">
+                              <div
+                                style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.35rem;"
+                              >
+                                <span class="mono text-sm sm:text-base" style="font-variant-numeric: tabular-nums;">
+                                  ${fmtMs(row.legMs)}
+                                </span>
+                                ${row.legRankClass
+                                  ? html`
+                                    <span
+                                      class="t0-splits-rank-pill mono"
+                                      title="${t("athlete.legRankInClass", lang)}: ${row.legRankClass.rank} / ${row.legRankClass.total}"
+                                    >
+                                      ${fmtRankBadge(row.legRankClass.rank)}
+                                    </span>
+                                  `
+                                  : null}
+                              </div>
+                              ${legPace
+                                ? html`
+                                  <div
+                                    class="mono text-xs text-muted-foreground"
+                                    style="display: inline-grid; grid-auto-flow: column; gap: 0.45rem; font-variant-numeric: tabular-nums;"
+                                  >
+                                    <span>${legPace.kmh} ${t("athlete.speedUnit", lang)}</span>
+                                    <span>${legPace.minkm} /km</span>
+                                  </div>
+                                `
+                                : null}
+                            </div>
+                          </div>
+                        `;
+                      })}
+                    </div>
+                  `}
+              </section>
+
+              <!-- Debug: Gated behind bug icon -->
+              <section style="display: grid; gap: 0.5rem;">
+                <button
+                  type="button"
+                  aria-expanded="${this.#debugOpen}"
+                  title="${t("athlete.debugAllPasses", lang, { count: allSignals.length })}"
+                  style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.4rem; justify-self: start; padding: 0.3rem 0.45rem; border-radius: var(--radius); border: 0; background: transparent; color: var(--muted-foreground); cursor: pointer;"
+                  @click="${() => {
+                    this.#debugOpen = !this.#debugOpen;
+                  }}"
+                >
+                  <quiet-icon name="bug"></quiet-icon>
+                  <span class="mono text-xs">${allSignals.length}</span>
+                </button>
+
+                ${this.#debugOpen
+                  ? (this.#loading
+                    ? html`<span class="text-xs text-muted-foreground">…</span>`
+                    : allSignals.length === 0
+                    ? html`
+                      <span class="mono text-xs text-muted-foreground">
+                        ${t("athlete.noRecordedPasses", lang)}
+                      </span>
+                    `
+                    : html`
+                      <div style="display: grid; gap: 0.25rem;">
+                        ${allSignals.map((sig) =>
+                          html`
+                            <div
+                              class="mono text-xs"
+                              style="display: grid; grid-template-columns: 11ch 1fr auto auto; gap: 0.75rem; align-items: center; padding: 0.45rem 0.65rem; border-radius: var(--radius); border: 1px solid var(--border); background: var(--background);"
+                            >
+                              <span style="font-variant-numeric: tabular-nums;">
+                                ${fmtClockFine(sig.time)}
+                              </span>
+                              <span class="text-muted-foreground">
+                                ${this.#timerName(sig.timer)}
+                              </span>
+                              <span class="text-muted-foreground">
+                                #${sig.tag}
+                              </span>
+                              <span
+                                style="font-weight: 600; color: ${sig.preStart
+                                  ? "oklch(0.82 0.16 80)"
+                                  : "oklch(0.76 0.16 162)"};"
+                              >
+                                ${sig.preStart ? "pre-start" : "pass"}
+                              </span>
+                            </div>
+                          `
+                        )}
+                      </div>
+                    `)
+                  : null}
+              </section>
+            </div>
+          `
+          : null}
+      </dialog>
+    `;
+  }
+}
+
+const metaItem = (
+  label: string,
+  value: string,
+  mono = false,
+  title?: string,
+) =>
+  html`
+    <div style="display: grid; gap: 0.1rem;" title="${title ?? ""}">
+      <dt class="text-xs text-muted-foreground">${label}</dt>
+      <dd class="${mono ? "mono" : ""} text-sm" style="margin: 0;">${value}</dd>
+    </div>
+  `;
