@@ -829,14 +829,15 @@ test("compareNanotimeVsEq + runVerifyCli: recomputes race 79991-style results, d
     });
     assertEquals(resNonStrict.exitCode, 0);
     assertExists(resNonStrict.report);
-    const parsedOut = JSON.parse(jsonLines.join("\n"));
-    assertEquals(parsedOut.summary.total, 5);
-    assertEquals(parsedOut.summary.matched, 3);
-    assertEquals(parsedOut.summary.withinTolerance, 2);
-    assertEquals(parsedOut.summary.mismatched, 1);
-    assertEquals(parsedOut.summary.missingInEq, 1);
-    assertEquals(parsedOut.summary.missingInNanotime, 1);
-    assertEquals(parsedOut.summary.maxAbsDiffMs, 5000);
+    const parsedRows = jsonLines.map((l) => JSON.parse(l));
+    assertEquals(parsedRows.length, 3);
+    assertEquals(resNonStrict.report.summary.total, 5);
+    assertEquals(resNonStrict.report.summary.matched, 3);
+    assertEquals(resNonStrict.report.summary.withinTolerance, 2);
+    assertEquals(resNonStrict.report.summary.mismatched, 1);
+    assertEquals(resNonStrict.report.summary.missingInEq, 1);
+    assertEquals(resNonStrict.report.summary.missingInNanotime, 1);
+    assertEquals(resNonStrict.report.summary.maxAbsDiffMs, 5000);
 
     // 2. Strict run returns exitCode 1 when mismatches/missing exist
     const textLines: string[] = [];

@@ -10,7 +10,10 @@ import { createRaceAthletesHandler } from "./race_athletes_handler.ts";
 import { createRaceEmitsHandler } from "./race_emits_handler.ts";
 import { createTimesHandler } from "./race_times_handlers.ts";
 import { createRacelistHandler } from "./racelist_handlers.ts";
-import { createLiveWatchHandler } from "./watch_timer.ts";
+import {
+  createLiveSnapshotHandler,
+  createLiveWatchHandler,
+} from "./watch_timer.ts";
 
 const nanotimeRootHandler = (c: Context) => {
   return c.json({
@@ -34,5 +37,6 @@ export const createNanotimeApi = (
     .get("/athletes/:raceid", createRaceAthletesHandler(storage))
     .get("/times/:raceid/:athleteid?", createTimesHandler(storage))
     .get("/live/:id/sim", createLiveSimHandler(storage))
+    .get("/live/:id/snapshot", createLiveSnapshotHandler(storage))
     .get("/live/:id", createLiveWatchHandler(storage, bus));
 };

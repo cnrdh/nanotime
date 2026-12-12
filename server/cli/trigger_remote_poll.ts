@@ -7,9 +7,9 @@ const readRawEnvSecret = (): string => {
     if (!existsSync(".env")) return "";
     const line = readFileSync(".env", "utf8")
       .split(/\r?\n/)
-      .find((l) => l.startsWith("POLL_SECRET="));
+      .find((l) => l.startsWith("NANOTIME_POLL_SECRET="));
     if (!line) return "";
-    let val = line.slice("POLL_SECRET=".length).trim();
+    let val = line.slice("NANOTIME_POLL_SECRET=".length).trim();
     if (
       (val.startsWith('"') && val.endsWith('"')) ||
       (val.startsWith("'") && val.endsWith("'"))
@@ -25,7 +25,7 @@ const readRawEnvSecret = (): string => {
 const parseArgs = (argv: string[]) => {
   const out = {
     url: process.env.POLL_URL?.trim() || "http://localhost:8787/api/admin/poll",
-    secret: readRawEnvSecret() || process.env.POLL_SECRET?.trim() || "",
+    secret: readRawEnvSecret() || process.env.NANOTIME_POLL_SECRET?.trim() || "",
     raceId: process.env.POLL_RACE_ID?.trim() || "",
     intervalMs: Number(process.env.POLL_INTERVAL_MS || "3000"),
     once: false,

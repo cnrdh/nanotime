@@ -23,6 +23,7 @@ Options:
   --only <list>       Comma-separated subset: meta,startlist,times,live
   --out <dir>         Write snapshots to a local directory (e.g. ./r2-out)
   --bucket <name>     Upload to Cloudflare R2 bucket via wrangler (e.g. nanotime)
+  --jurisdiction <j>  R2 jurisdiction (default: eu; pass "" for default global)
   --remote            Upload to remote R2 (default: local wrangler R2)
   --dry-run           Print keys & sizes without writing/uploading
   -h, --help          Show this help
@@ -40,6 +41,7 @@ interface CliOpts {
   only?: RaceSnapshotKind[];
   outDir?: string;
   bucket?: string;
+  jurisdiction: string;
   remote: boolean;
   dryRun: boolean;
 }
@@ -47,6 +49,7 @@ interface CliOpts {
 const parseArgs = (argv: string[]): CliOpts => {
   const opts: CliOpts = {
     sqlite: "server/t0.db",
+    jurisdiction: "eu",
     remote: false,
     dryRun: false,
   };
@@ -68,6 +71,8 @@ const parseArgs = (argv: string[]): CliOpts => {
       opts.outDir = argv[++i];
     } else if (a === "--bucket") {
       opts.bucket = argv[++i];
+    } else if (a === "--jurisdiction") {
+      opts.jurisdiction = argv[++i] ?? "";
     } else if (a === "--remote") {
       opts.remote = true;
     } else if (a === "--dry-run") {
@@ -122,6 +127,7 @@ const createAdapterBucket = (opts: CliOpts, tmpDir: string): R2BucketLike => ({
         ct,
       ];
       if (cc) args.push("--cache-control", cc);
+      if (opts.jurisdiction) args.push("--jurisdiction", opts.jurisdiction);
       if (opts.remote) args.push("--remote");
       else args.push("--local");
 

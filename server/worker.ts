@@ -20,13 +20,13 @@ import type { Race } from "./types.ts";
 export interface WorkerEnv {
   DB: D1DatabaseLike;
   R2?: R2BucketLike;
-  POLL_SECRET?: string;
+  NANOTIME_POLL_SECRET?: string;
+  NANOTIME_AUTH_SECRET?: string;
+  NANOTIME_AUTH_REDIRECT_URI?: string;
+  NANOTIME_ADMIN_EMAILS?: string;
+  NANOTIME_OPERATOR_EMAILS?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
-  AUTH_SECRET?: string;
-  AUTH_REDIRECT_URI?: string;
-  ADMIN_EMAILS?: string;
-  OPERATOR_EMAILS?: string;
   ASSETS?: {
     fetch(request: Request): Promise<Response>;
   };
@@ -179,7 +179,7 @@ const isAuthorizedPollRequest = (
   request: Request,
   env: WorkerEnv,
 ): { ok: true } | { ok: false; status: number; message: string } => {
-  const configuredSecret = env.POLL_SECRET?.trim();
+  const configuredSecret = env.NANOTIME_POLL_SECRET?.trim();
   const hostname = new URL(request.url).hostname;
   const isLocal = hostname === "localhost" || hostname === "127.0.0.1";
 
@@ -188,7 +188,7 @@ const isAuthorizedPollRequest = (
     return {
       ok: false,
       status: 503,
-      message: "POLL_SECRET is not configured on Worker",
+      message: "NANOTIME_POLL_SECRET is not configured on Worker",
     };
   }
 
@@ -218,10 +218,10 @@ export default {
       const authConfig: AuthConfig = {
         googleClientId: env.GOOGLE_CLIENT_ID,
         googleClientSecret: env.GOOGLE_CLIENT_SECRET,
-        authSecret: env.AUTH_SECRET,
-        redirectUri: env.AUTH_REDIRECT_URI,
-        adminEmails: env.ADMIN_EMAILS,
-        operatorEmails: env.OPERATOR_EMAILS,
+        authSecret: env.NANOTIME_AUTH_SECRET,
+        redirectUri: env.NANOTIME_AUTH_REDIRECT_URI,
+        adminEmails: env.NANOTIME_ADMIN_EMAILS,
+        operatorEmails: env.NANOTIME_OPERATOR_EMAILS,
       };
       const api = createNanotimeApi(storage, bus, authConfig);
       const root = new Hono();
@@ -250,6 +250,15 @@ export default {
             env.R2,
             c.req.param("raceid"),
             "times",
+          );
+          return hit ?? await next();
+        });
+        root.get("/api/live/:id/snapshot", async (c, next) => {
+          const hit = await serveR2Snapshot(
+            c,
+            env.R2,
+            c.req.param("id"),
+            "live",
           );
           return hit ?? await next();
         });

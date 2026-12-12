@@ -28,14 +28,14 @@
 			"database_id": "8974896f-e4b4-4771-9b94-61a3b6e8016c",
 			"remote": true
 		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "R2",
+			"bucket_name": "nanotime",
+			"jurisdiction": "eu"
+		}
 	]
-	// Uncomment after running `npx wrangler r2 bucket create nanotime`:
-	// "r2_buckets": [
-	//   {
-	//     "binding": "R2",
-	//     "bucket_name": "nanotime"
-	//   }
-	// ]
 	// Uncomment to enable automatic 1-minute Emit polling on Cloudflare Workers:
 	// "triggers": {
 	//   "crons": ["* * * * *"]

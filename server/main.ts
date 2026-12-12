@@ -30,10 +30,10 @@ const bus = new LiveEventBus();
 const api = createNanotimeApi(storage, bus, {
   googleClientId: env.GOOGLE_CLIENT_ID,
   googleClientSecret: env.GOOGLE_CLIENT_SECRET,
-  authSecret: env.AUTH_SECRET,
-  redirectUri: env.AUTH_REDIRECT_URI,
-  adminEmails: env.ADMIN_EMAILS,
-  operatorEmails: env.OPERATOR_EMAILS,
+  authSecret: env.NANOTIME_AUTH_SECRET,
+  redirectUri: env.NANOTIME_AUTH_REDIRECT_URI,
+  adminEmails: env.NANOTIME_ADMIN_EMAILS,
+  operatorEmails: env.NANOTIME_OPERATOR_EMAILS,
 });
 const root = new Hono();
 root.route("/api", api);

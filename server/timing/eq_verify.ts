@@ -608,6 +608,16 @@ export const formatDurationMs = (ms: number | null): string => {
   return `${sign}${hh}:${mm}:${ss}.${mmm}`;
 };
 
+/**
+ * Compare Nanotime results against EQ Timing.
+ *
+ * NOTE: EQ Timing may be configured to round UP (`Math.ceil`) to 1/10th of a
+ * second on ranked classes while truncating (`Math.floor`) on unranked youth
+ * classes, whereas Nanotime always truncates (`Math.floor`) per FIS ICR 317.1.
+ * When comparing at `--resolution-ms 100` (or `1000` for `.901-.999` finishes),
+ * this produces systematic `-100 ms` (or `-1000 ms`) diffs even when the
+ * underlying millisecond elapsed times are identical.
+ */
 export const compareNanotimeVsEq = ({
   race,
   athletes,

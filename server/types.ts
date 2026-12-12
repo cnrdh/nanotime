@@ -23,13 +23,13 @@ export interface Race {
   eqEventId?: number;
   /**
    * Optional per-race storage pointer:
-   * - omitted or `"self"`: stored in the global system DB (default)
+   * - omitted or `null`: stored in the global system DB (default)
    * - `"file:./races/<id>.db"`: dedicated local SQLite file
    * - `"libsql://..."`: external Turso/libSQL database
    * - `"d1://<binding>"`: Cloudflare D1 binding
    * - `"r2://<bucket>/v0/race/<id>"`: frozen read-only R2 snapshot
    */
-  dbUrl?: string;
+  dbUrl?: string | null;
   name: string;
   where: Where;
   orgs: (Org | OrgMinimal)[];

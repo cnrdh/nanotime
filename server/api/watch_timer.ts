@@ -9,6 +9,40 @@ import {
 } from "../timing/engine.ts";
 import type { LiveEventBus, LivePassEvent } from "../timing/live_bus.ts";
 
+export const createLiveSnapshotHandler = (storage: StorageBackend) => {
+  return async (c: Context) => {
+    const id = c.req.param("id");
+    const race = await storage.getRace(id);
+    if (!race) {
+      throw new HTTPException(404, { message: "Race not found" });
+    }
+    const events = await listLivePassEventsFromStorage(race, storage);
+    const lastId = events.length > 0 ? events[events.length - 1].eventId : "0";
+    const etag = `"live-${events.length}-${lastId}"`;
+    if (c.req.header("if-none-match") === etag) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          etag,
+          "cache-control": "public, max-age=1, stale-while-revalidate=5",
+        },
+      });
+    }
+    const body = events.length > 0
+      ? events.map((ev) => stringify({ ...ev.payload, eventId: ev.eventId }))
+        .join("\n") + "\n"
+      : "";
+    return new Response(body, {
+      status: 200,
+      headers: {
+        "content-type": "application/x-ndjson; charset=utf-8",
+        "cache-control": "public, max-age=1, stale-while-revalidate=5",
+        etag,
+      },
+    });
+  };
+};
+
 export const createLiveWatchHandler = (
   storage: StorageBackend,
   bus?: LiveEventBus,

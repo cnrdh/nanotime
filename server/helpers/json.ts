@@ -7,4 +7,7 @@ const jsonReplacer = (_: string | undefined, v: unknown) => {
 };
 export const stringify = (obj: object) => JSON.stringify(obj, jsonReplacer);
 
-export const ndjson = (o: object) => console.log(stringify(o));
+export const ndjson = (
+  o: unknown,
+  log: (line: string) => void = console.log,
+) => log(stringify(o as object));

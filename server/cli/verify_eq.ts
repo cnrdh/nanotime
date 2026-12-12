@@ -1,4 +1,5 @@
 import "../helpers/temporal_polyfill.ts";
+import { ndjson } from "../helpers/json.ts";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import type { TimeSignal } from "../kv/time_signal.ts";
@@ -125,7 +126,7 @@ Options:
   --tolerance-ms <ms>     Allowed timing difference in ms (default: 1000, env: T0_VERIFY_TOLERANCE_MS)
   --resolution-ms <ms>    Truncate both Nanotime & EQ times to this resolution in ms (default: race.timing.resolutionMs or 1, env: T0_VERIFY_RESOLUTION_MS)
   --all                   Show all rows (default shows only mismatches and missing rows, env: T0_VERIFY_ALL)
-  --json                  Output machine-readable JSON report (env: T0_VERIFY_JSON)
+  --json                  Output NDJSON (one comparison row per line, env: T0_VERIFY_JSON)
   --strict                Exit non-zero if mismatched or missing rows exist (env: T0_VERIFY_STRICT)
   -h, --help              Show this help text
 `;
@@ -413,7 +414,14 @@ export const runVerifyCli = async (
     });
 
     if (config.json) {
-      log(JSON.stringify(report, null, 2));
+      const rows = config.all
+        ? report.rows
+        : report.rows.filter(
+          (r) => r.outcome !== "exact" && r.outcome !== "within_tolerance",
+        );
+      for (const row of rows) {
+        ndjson(row, log);
+      }
     } else {
       log(formatVerifyReport(report, { showAll: config.all }));
     }

@@ -178,7 +178,9 @@ export const publishRaceSnapshots = async (
       } else if (kind === "live") {
         const events = await listLivePassEventsFromStorage(race, storage);
         body = events.length > 0
-          ? events.map((ev) => stringify(ev.payload)).join("\n") + "\n"
+          ? events.map((ev) =>
+            stringify({ ...ev.payload, eventId: ev.eventId })
+          ).join("\n") + "\n"
           : "";
       }
 

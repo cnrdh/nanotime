@@ -93,6 +93,10 @@ export class T0Live extends LitElement {
   accessor race!: T0RaceContext;
 
   #src: EventSource | null = null;
+  #pollTimer: ReturnType<typeof setInterval> | null = null;
+  #pollAbort: AbortController | null = null;
+  #lastEtag: string | null = null;
+  #pollInFlight = false;
   #received = new Set<string>();
   #startedRaceId = "";
   #initialBurstDone = false;
@@ -180,11 +184,17 @@ export class T0Live extends LitElement {
     }
   }
 
-  override disconnectedCallback() {
-    super.disconnectedCallback();
+  #stopSourcing() {
     this.#src?.close();
     this.#src = null;
-    this.#startedRaceId = "";
+    if (this.#pollTimer !== null) {
+      clearInterval(this.#pollTimer);
+      this.#pollTimer = null;
+    }
+    this.#pollAbort?.abort();
+    this.#pollAbort = null;
+    this.#pollInFlight = false;
+    this.#lastEtag = null;
     if (this.#burstTimer !== null) {
       clearTimeout(this.#burstTimer);
       this.#burstTimer = null;
@@ -193,6 +203,12 @@ export class T0Live extends LitElement {
       cancelAnimationFrame(this.#flushRaf);
       this.#flushRaf = null;
     }
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.#stopSourcing();
+    this.#startedRaceId = "";
   }
 
   #scheduleFlush() {
@@ -203,16 +219,112 @@ export class T0Live extends LitElement {
     });
   }
 
+  #ingestPayload(payload: Record<string, unknown>, explicitEventId?: string): boolean {
+    const evId = explicitEventId ||
+      (typeof payload.eventId === "string" ? payload.eventId : "") ||
+      `${payload.UnitId ?? ""}:${payload.IncidentNumber ?? ""}:${payload.Id ?? ""}`;
+    if (evId && this.#received.has(evId)) return false;
+    if (evId) this.#received.add(evId);
+
+    const athlete = payload.athlete as Starter | undefined;
+    if (!(athlete && "bib" in athlete && athlete.cat)) return false;
+
+    const used: string | null = (payload.used as string | null) ?? null;
+    const station = (payload.station as LiveMessage["station"]) ??
+      { id: "", name: "", role: "pass" };
+    const time = String(payload.IncidentTimeStamp ?? "");
+    const msg: LiveMessage = {
+      id: evId || String(payload.Id),
+      order: this.#total + 1,
+      isNew: this.#initialBurstDone,
+      seq: Number(payload.IncidentNumber ?? 0),
+      time,
+      used,
+      usedMs: durationToMs(used),
+      usedFormatted: used ? formatDurationHhMmSs(used, 1) : time,
+      searchHay: `${athlete.bib ?? ""} ${athlete.gn ?? ""} ${athlete.fn ?? ""} ${athlete.club ?? ""} ${athlete.team ?? ""} ${athlete.cat ?? ""} ${athlete.group ?? ""} ${station.name ?? ""}`.toLowerCase(),
+      station,
+      athlete,
+    };
+
+    let catList = this.#messages.get(athlete.cat);
+    if (!catList) {
+      catList = [];
+      this.#messages.set(athlete.cat, catList);
+    }
+    catList.unshift(msg);
+    this.#catRanksCache.delete(athlete.cat);
+
+    const groupKey = athlete.group?.trim() || "—";
+    let groupList = this.#messagesByGroup.get(groupKey);
+    if (!groupList) {
+      groupList = [];
+      this.#messagesByGroup.set(groupKey, groupList);
+    }
+    groupList.unshift(msg);
+    this.#groupRanksCache.delete(groupKey);
+
+    this.#total++;
+    return true;
+  }
+
+  async #fetchLiveSnapshot() {
+    if (this.#pollInFlight || !this.race?.id) return;
+    if (typeof document !== "undefined" && document.hidden && this.#initialBurstDone) {
+      return;
+    }
+    this.#pollInFlight = true;
+    const ac = new AbortController();
+    this.#pollAbort = ac;
+    try {
+      const headers: Record<string, string> = {};
+      if (this.#lastEtag) headers["if-none-match"] = this.#lastEtag;
+      const res = await fetch(apiUrl(`/live/${this.race.id}/snapshot`), {
+        headers,
+        signal: ac.signal,
+      });
+      if (res.status === 304) {
+        this.#connected = true;
+        return;
+      }
+      if (!res.ok) {
+        this.#connected = false;
+        return;
+      }
+      this.#connected = true;
+      const etag = res.headers.get("etag");
+      if (etag) this.#lastEtag = etag;
+
+      const text = await res.text();
+      let added = 0;
+      for (const line of text.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          if (this.#ingestPayload(JSON.parse(trimmed))) added++;
+        } catch {
+          // ignore malformed line
+        }
+      }
+      if (!this.#initialBurstDone) {
+        this.#initialBurstDone = true;
+        console.debug(
+          `[t0-live] snapshot loaded: ${this.#total} msgs in ${(performance.now() - this.#sseStartMs).toFixed(1)}ms`,
+        );
+      }
+      if (added > 0) this.#scheduleFlush();
+    } catch (err) {
+      if ((err as { name?: string })?.name !== "AbortError") {
+        this.#connected = false;
+      }
+    } finally {
+      this.#pollInFlight = false;
+      if (this.#pollAbort === ac) this.#pollAbort = null;
+    }
+  }
+
   #startLiveMessageSourcing() {
-    this.#src?.close();
-    if (this.#burstTimer !== null) {
-      clearTimeout(this.#burstTimer);
-      this.#burstTimer = null;
-    }
-    if (this.#flushRaf !== null) {
-      cancelAnimationFrame(this.#flushRaf);
-      this.#flushRaf = null;
-    }
+    this.#stopSourcing();
     this.#received.clear();
     this.#messages = new Map();
     this.#messagesByGroup = new Map();
@@ -226,95 +338,38 @@ export class T0Live extends LitElement {
     this.#firstMsgLogged = false;
     this.#renderCount = 0;
 
-    const endpoint = this.#mode === "live"
-      ? `/live/${this.race.id}`
-      : `/live/${this.race.id}/sim?sleep=250`;
+    if (this.#mode === "live") {
+      void this.#fetchLiveSnapshot();
+      this.#pollTimer = setInterval(() => {
+        void this.#fetchLiveSnapshot();
+      }, 1000);
+      return;
+    }
 
+    const endpoint = `/live/${this.race.id}/sim?sleep=250`;
     console.debug(`[t0-live] connect ${endpoint} (mode=${this.#mode})`);
     const src = new EventSource(apiUrl(endpoint));
     this.#src = src;
 
     src.onopen = () => {
       this.#connected = true;
-      console.debug(
-        `[t0-live] SSE open in ${(performance.now() - this.#sseStartMs).toFixed(1)}ms`,
-      );
-      if (this.#mode === "live" && this.#burstTimer === null) {
-        this.#burstTimer = setTimeout(() => {
-          this.#initialBurstDone = true;
-          this.#burstTimer = null;
-          console.debug(
-            `[t0-live] initial burst settled: ${this.#total} msgs in ${(performance.now() - this.#sseStartMs).toFixed(1)}ms (${this.#renderCount} renders)`,
-          );
-        }, 600);
-      }
     };
     src.addEventListener("done", () => {
       this.#replayDone = true;
       this.#connected = false;
-      console.debug(
-        `[t0-live] replay done: ${this.#total} msgs in ${(performance.now() - this.#sseStartMs).toFixed(1)}ms (${this.#renderCount} renders)`,
-      );
       src.close();
       if (this.#src === src) this.#src = null;
     });
     src.onerror = () => {
       this.#connected = false;
-      if (this.#mode === "sim") {
-        this.#replayDone = true;
-        src.close();
-        if (this.#src === src) this.#src = null;
-      }
+      this.#replayDone = true;
+      src.close();
+      if (this.#src === src) this.#src = null;
     };
 
     src.onmessage = ({ data, lastEventId }) => {
-      if (lastEventId && this.#received.has(lastEventId)) return;
-      if (lastEventId) this.#received.add(lastEventId);
-
-      if (!this.#firstMsgLogged) {
-        this.#firstMsgLogged = true;
-        console.debug(
-          `[t0-live] first message in ${(performance.now() - this.#sseStartMs).toFixed(1)}ms`,
-        );
-      }
-
       const payload = JSON.parse(data);
-      const athlete = payload.athlete as Starter | undefined;
-      if (athlete && "bib" in athlete && athlete.cat) {
-        const used: string | null = payload.used ?? null;
-        const station = payload.station ?? { id: "", name: "", role: "pass" };
-        const time: string = payload.IncidentTimeStamp ?? "";
-        const msg: LiveMessage = {
-          id: lastEventId || String(payload.Id),
-          order: this.#total + 1,
-          isNew: this.#initialBurstDone,
-          seq: payload.IncidentNumber,
-          time,
-          used,
-          usedMs: durationToMs(used),
-          usedFormatted: used ? formatDurationHhMmSs(used, 1) : time,
-          searchHay: `${athlete.bib ?? ""} ${athlete.gn ?? ""} ${athlete.fn ?? ""} ${athlete.club ?? ""} ${athlete.team ?? ""} ${athlete.cat ?? ""} ${athlete.group ?? ""} ${station.name ?? ""}`.toLowerCase(),
-          station,
-          athlete,
-        };
-        let catList = this.#messages.get(athlete.cat);
-        if (!catList) {
-          catList = [];
-          this.#messages.set(athlete.cat, catList);
-        }
-        catList.unshift(msg);
-        this.#catRanksCache.delete(athlete.cat);
-
-        const groupKey = athlete.group?.trim() || "—";
-        let groupList = this.#messagesByGroup.get(groupKey);
-        if (!groupList) {
-          groupList = [];
-          this.#messagesByGroup.set(groupKey, groupList);
-        }
-        groupList.unshift(msg);
-        this.#groupRanksCache.delete(groupKey);
-
-        this.#total++;
+      if (this.#ingestPayload(payload, lastEventId)) {
         this.#scheduleFlush();
       }
     };
