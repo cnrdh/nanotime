@@ -1,4 +1,4 @@
-const cp = (c: string) => c.codePointAt() + 127397;
+const cp = (c: string) => (c.codePointAt(0) ?? 0) + 127397;
 export const countryFlag = (country2: string) =>
   String.fromCodePoint(...[...country2.substring(0, 2).toUpperCase()].map(cp));
 export const countryFromIoc = (c3: string) => {

@@ -1,20 +1,43 @@
-import { toggleClass } from "./dom.ts";
+const STORAGE_KEY = "color-scheme";
+
+const readStoredScheme = (): "light" | "dark" | null => {
+  try {
+    const val = globalThis.localStorage?.getItem(STORAGE_KEY);
+    return val === "light" || val === "dark" ? val : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeStoredScheme = (scheme: "light" | "dark"): void => {
+  try {
+    globalThis.localStorage?.setItem(STORAGE_KEY, scheme);
+  } catch {
+    // Ignore storage errors in private browsing / blocked storage modes.
+  }
+};
 
 export const initTheming = (document: Document) => {
   const root = document.documentElement;
-  const key = "color-scheme";
-  const stored = localStorage.getItem(key);
-  const match = matchMedia("(prefers-color-scheme: light)");
+  const stored = readStoredScheme();
+  const match = typeof globalThis.matchMedia === "function"
+    ? globalThis.matchMedia("(prefers-color-scheme: light)")
+    : null;
 
-  match.addEventListener("change", () => toggleClass("dark", root));
-  document.addEventListener("basecoat:theme", () => {
-    const toggledScheme = root.classList.contains("dark") ? "light" : "dark";
-    localStorage.setItem(key, toggledScheme);
-    toggleClass("dark", root);
+  match?.addEventListener?.("change", (e) => {
+    if (readStoredScheme() !== null) return;
+    root.classList.toggle("dark", !e.matches);
   });
-  const wantsLight = stored === "light" ? true : match?.matches ?? false;
-  if (wantsLight) {
-    toggleClass("dark", root);
-  }
+
+  document.addEventListener("basecoat:theme", () => {
+    const nextScheme = root.classList.contains("dark") ? "light" : "dark";
+    writeStoredScheme(nextScheme);
+    root.classList.toggle("dark", nextScheme === "dark");
+  });
+
+  const wantsLight = stored !== null
+    ? stored === "light"
+    : (match?.matches ?? false);
+  root.classList.toggle("dark", !wantsLight);
   return { colorScheme: wantsLight ? "light" : "dark" };
 };

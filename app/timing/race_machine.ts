@@ -3,7 +3,7 @@ import { computeAthleteResult, resolveStartNs } from "../../server/timing/engine
 import {
   compareSignalEvents,
   type RaceSignalEvent,
-  type SignalPassEvent,
+  type PassSignalEvent,
 } from "../../server/timing/signal_event.ts";
 import type { Race, SignalChunk, Starter } from "../../server/types.ts";
 
@@ -51,7 +51,7 @@ export interface ClientAthleteSignal {
   tag?: string;
   ns: string;
   z: string;
-  seq?: number;
+  seq?: string;
   src: RaceSignalEvent["src"];
   by: string;
   at: string;
@@ -177,7 +177,7 @@ const resolveStation = (
 const resolveTimerIdForPass = (
   race: Race,
   athlete: Starter,
-  ev: SignalPassEvent,
+  ev: PassSignalEvent,
 ): string => {
   if (ev.timer) return String(ev.timer);
   const hint = (ev.station ?? "finish").toLowerCase();
@@ -490,7 +490,7 @@ export class RaceStateMachine {
     }
   }
 
-  #resolvePassBearers(ev: SignalPassEvent): Starter[] {
+  #resolvePassBearers(ev: PassSignalEvent): Starter[] {
     if (ev.athleteId) {
       const a = this.#athletesById.get(ev.athleteId);
       return a ? [a] : [];
@@ -505,7 +505,7 @@ export class RaceStateMachine {
     return [];
   }
 
-  #appendDerivedPass(ev: SignalPassEvent): number {
+  #appendDerivedPass(ev: PassSignalEvent): number {
     if (this.#voidedTargets.has(ev.id)) return 0;
     const sigNs = BigInt(ev.ns);
     const bearers = this.#resolvePassBearers(ev);

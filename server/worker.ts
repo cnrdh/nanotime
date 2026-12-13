@@ -128,9 +128,9 @@ const pollRacesOnce = async (
           onError: (err) => {
             errors.push(err instanceof Error ? err.message : String(err));
           },
-          onIncident: ({ incident }) =>
+          onIncident: ({ incident, inserted: incidentInserted }) =>
             enqueueSignalWork(async () => {
-              if (incident.OriginalMessage?.trim()) {
+              if (incidentInserted && incident.OriginalMessage?.trim()) {
                 newRawLines.push(incident.OriginalMessage.trim());
               }
               await processIncidentIntoSignals({

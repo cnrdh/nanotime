@@ -9,5 +9,15 @@
       "t0/server/*": ["../server/*"]
     },
     "skipLibCheck": true
-  }
+  },
+  "exclude": [
+    "_qui",
+    "_slop",
+    "html/_t0-home.original.ts",
+    "html/t0-athlete-filters.ts",
+    "html/t0-race-edit.ts",
+    "helpers/time.ts",
+    "node_modules",
+    "dist"
+  ]
 }

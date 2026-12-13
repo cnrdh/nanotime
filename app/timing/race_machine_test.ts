@@ -21,7 +21,7 @@ const makeRace = (): Race => ({
   timers: [
     { id: "876300011", serial: 876300011, name: "Passering", role: "pass" },
     { id: "876200564", serial: 876200564, name: "Mål", role: "finish" },
-  ] as Race["timers"],
+  ] as unknown as Race["timers"],
   groups: [
     {
       name: "5 km",
@@ -44,6 +44,7 @@ const makeStarters = (): Starter[] => [
     bib: 15,
     gn: "Martine",
     fn: "Nitteberg",
+    gender: "F",
     cat: "J 16 år",
     group: "5 km",
     club: "Senja Ski",
@@ -56,6 +57,7 @@ const makeStarters = (): Starter[] => [
     bib: 16,
     gn: "Ola",
     fn: "Nordmann",
+    gender: "M",
     cat: "G 16 år",
     group: "5 km",
     club: "Kvaløysletta",
@@ -67,6 +69,7 @@ const makeStarters = (): Starter[] => [
     bib: 17,
     gn: "Kari",
     fn: "Hansen",
+    gender: "F",
     cat: "J 16 år",
     group: "5 km",
     club: "Tromsø",
@@ -175,7 +178,7 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "pass",
         timer: "876200564",
         tag: "4999999",
-        seq: 99,
+        seq: "99",
       },
     ]);
     assert.equal(machine.getAthleteResult("ath-3")?.finish, null);

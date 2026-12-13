@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { Hono } from "hono";
 import {
   createAuthRoutes,
+  popupCloseHtml,
   requireRole,
   resolveRole,
+  safeReturnTo,
   signPayload,
   verifyPayload,
 } from "./auth.ts";
@@ -98,5 +100,37 @@ describe("auth & ACL", () => {
     assert.equal(me.authenticated, true);
     assert.equal(me.user.role, "operator");
     assert.equal(me.user.canPoll, true);
+  });
+
+  it("blocks open redirects, backslashes, control chars, and HTML tags in safeReturnTo", () => {
+    assert.equal(safeReturnTo(undefined), "/");
+    assert.equal(safeReturnTo(""), "/");
+    assert.equal(safeReturnTo("https://evil.example/steal"), "/");
+    assert.equal(safeReturnTo("//evil.example/steal"), "/");
+    assert.equal(safeReturnTo("/\\evil.example/steal"), "/");
+    assert.equal(safeReturnTo("/race/1\r\nSet-Cookie: x=1"), "/");
+    assert.equal(safeReturnTo("/race/1</script><script>alert(1)</script>"), "/");
+    assert.equal(safeReturnTo("javascript:alert(1)"), "/");
+
+    // Valid same-origin paths with query & hash are preserved
+    assert.equal(safeReturnTo("/"), "/");
+    assert.equal(
+      safeReturnTo("/race/01m9kc47jfktztms0x6rgpv8h7/results?q=ola#top"),
+      "/race/01m9kc47jfktztms0x6rgpv8h7/results?q=ola#top",
+    );
+  });
+
+  it("escapes script-closing sequences and sanitizes returnTo in popupCloseHtml", () => {
+    const xssReturn = "/ok</script><script>alert(1)</script>";
+    const htmlOk = popupCloseHtml(xssReturn);
+    assert.ok(!htmlOk.includes("</script><script>"));
+    assert.ok(htmlOk.includes('location.replace("/")'));
+
+    const xssErr = 'bad"</script><img src=x onerror=alert(1)>';
+    const htmlErr = popupCloseHtml("/race/1", xssErr);
+    // Count closing </script> tags: must be strictly 1 (the real closing tag)
+    assert.equal(htmlErr.match(/<\/script>/gi)?.length, 1);
+    assert.ok(htmlErr.includes("\\u003c/script\\u003e"));
+    assert.ok(!htmlErr.includes("<img"));
   });
 });

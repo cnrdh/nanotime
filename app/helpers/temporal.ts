@@ -10,7 +10,12 @@ export const ensureTemporal = (): Promise<void> => {
     return Promise.resolve();
   }
   if (!pending) {
-    pending = import("temporal-polyfill/global").then(() => undefined);
+    pending = import("temporal-polyfill/global")
+      .then(() => undefined)
+      .catch((err) => {
+        pending = null;
+        throw err;
+      });
   }
   return pending;
 };

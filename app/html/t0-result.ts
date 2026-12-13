@@ -13,6 +13,7 @@ import {
 } from "./context.ts";
 import {
   byGroup,
+  byGroupAndCatFastestFirst,
   getNdjson,
 } from "../helpers/t0api.ts";
 import type { ClientAthleteTimeEntry } from "../timing/race_machine.ts";
@@ -617,8 +618,8 @@ interface TimeEntry {
   passes?: {
     id?: string;
     name: string;
-    role: string;
-    elapsed: string | null;
+    role?: string;
+    elapsed?: string | null;
     pass?: { z?: string };
   }[];
 }
@@ -631,8 +632,8 @@ interface ResultRow extends Starter {
   passes?: {
     id?: string;
     name: string;
-    role: string;
-    elapsed: string | null;
+    role?: string;
+    elapsed?: string | null;
     pass?: { z?: string };
   }[];
 }

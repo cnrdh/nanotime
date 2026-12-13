@@ -148,7 +148,7 @@ const formatDateParts = (race: Race, lang: string) => {
 
 // Natural descending order: Today & Upcoming first (desc by date), then Completed (desc by date)
 const sortRacesDesc = (races: Race[]): Race[] =>
-  races.toSorted((a, b) => {
+  [...races].sort((a, b) => {
     const za = parseRaceZdt(a.active?.from);
     const zb = parseRaceZdt(b.active?.from);
     if (za && zb) {

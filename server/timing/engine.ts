@@ -326,9 +326,14 @@ export const computeAthleteResult = ({
   });
 
   const groupHasFinishSpec = groupTimers.some((gt) => gt.role === "finish");
-  const matchedFinishPass = passes.findLast(
-    (p) => p.role === "finish" && p.ns !== undefined,
-  );
+  let matchedFinishPass: RacePassRecord | undefined;
+  for (let i = passes.length - 1; i >= 0; i--) {
+    const p = passes[i];
+    if (p.role === "finish" && p.ns !== undefined) {
+      matchedFinishPass = p;
+      break;
+    }
+  }
   const firstFinishSignal = finishSignals[0];
 
   let finishNs: bigint | null = matchedFinishPass?.ns !== undefined

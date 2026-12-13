@@ -151,9 +151,17 @@ const getRequestOrigin = (c: Context): string => {
 const isSecureRequest = (c: Context): boolean =>
   getRequestOrigin(c).startsWith("https://");
 
-const safeReturnTo = (raw: string | undefined): string => {
+export const safeReturnTo = (raw: string | undefined): string => {
   if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return "/";
-  return raw;
+  // Reject backslashes, control chars, angle brackets, and quotes (WHATWG URL normalizes \ to /)
+  if (/[\\\x00-\x1f\x7f<>]/.test(raw)) return "/";
+  try {
+    const parsed = new URL(raw, "https://nanotime.invalid");
+    if (parsed.origin !== "https://nanotime.invalid") return "/";
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/";
+  }
 };
 
 interface SessionTokenPayload {
@@ -172,12 +180,21 @@ interface OAuthStatePayload {
   exp: number;
 }
 
-const popupCloseHtml = (returnTo: string, error?: string): string => {
+const safeInlineJson = (value: unknown): string =>
+  JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+
+export const popupCloseHtml = (returnTo: string, error?: string): string => {
+  const cleanReturn = safeReturnTo(returnTo);
   const payload = error
-    ? JSON.stringify({ type: "t0-auth-error", error })
-    : JSON.stringify({ type: "t0-auth-done" });
-  const fallback = JSON.stringify(
-    error ? `/?auth_error=${encodeURIComponent(error)}` : returnTo,
+    ? safeInlineJson({ type: "t0-auth-error", error })
+    : safeInlineJson({ type: "t0-auth-done" });
+  const fallback = safeInlineJson(
+    error ? `/?auth_error=${encodeURIComponent(error)}` : cleanReturn,
   );
   return `<!doctype html><meta charset="utf-8"><title>nanotime</title><script>
 if (window.opener && !window.opener.closed) {
@@ -188,6 +205,13 @@ if (window.opener && !window.opener.closed) {
 }
 </script>`;
 };
+
+const POPUP_HEADERS = {
+  "content-type": "text/html; charset=utf-8",
+  "cache-control": "no-store",
+  "content-security-policy":
+    "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+} as const;
 
 export const readSessionUser = async (
   c: Context,
@@ -300,14 +324,6 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
       return c.json({ error: "Google OAuth is not configured" }, 503);
     }
 
-    const errParam = c.req.query("error");
-    if (errParam) {
-      deleteCookie(c, OAUTH_COOKIE, { path: "/" });
-      return c.redirect(`/?auth_error=${encodeURIComponent(errParam)}`);
-    }
-
-    const code = c.req.query("code");
-    const state = c.req.query("state");
     const oauthCookie = getCookie(c, OAUTH_COOKIE);
     deleteCookie(c, OAUTH_COOKIE, { path: "/" });
 
@@ -315,8 +331,25 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
       oauthCookie,
       getSigningSecret(config),
     );
+    const respondError = (errCode: string) => {
+      if (saved?.popup) {
+        return new Response(popupCloseHtml(saved.returnTo, errCode), {
+          status: 200,
+          headers: POPUP_HEADERS,
+        });
+      }
+      return c.redirect(`/?auth_error=${encodeURIComponent(errCode)}`);
+    };
+
+    const errParam = c.req.query("error");
+    if (errParam) {
+      return respondError(errParam);
+    }
+
+    const code = c.req.query("code");
+    const state = c.req.query("state");
     if (!code || !state || !saved || saved.state !== state) {
-      return c.redirect("/?auth_error=invalid_state");
+      return respondError("invalid_state");
     }
 
     const redirectUri = config.redirectUri?.trim() ||
@@ -336,12 +369,12 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
     });
 
     if (!tokenRes.ok) {
-      return c.redirect("/?auth_error=token_exchange_failed");
+      return respondError("token_exchange_failed");
     }
 
     const tokenJson = (await tokenRes.json()) as { access_token?: string };
     if (!tokenJson.access_token) {
-      return c.redirect("/?auth_error=missing_access_token");
+      return respondError("missing_access_token");
     }
 
     const userRes = await fetch(
@@ -351,7 +384,7 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
       },
     );
     if (!userRes.ok) {
-      return c.redirect("/?auth_error=userinfo_failed");
+      return respondError("userinfo_failed");
     }
 
     const profile = (await userRes.json()) as {
@@ -362,8 +395,8 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
       picture?: string;
     };
 
-    if (!profile.sub || !profile.email || profile.email_verified === false) {
-      return c.redirect("/?auth_error=unverified_email");
+    if (!profile.sub || !profile.email || profile.email_verified !== true) {
+      return respondError("unverified_email");
     }
 
     const sessionToken = await signPayload(
@@ -386,9 +419,12 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
     });
 
     if (saved.popup) {
-      return c.html(popupCloseHtml(saved.returnTo));
+      return new Response(popupCloseHtml(saved.returnTo), {
+        status: 200,
+        headers: POPUP_HEADERS,
+      });
     }
-    return c.redirect(saved.returnTo);
+    return c.redirect(safeReturnTo(saved.returnTo));
   });
 
   app.post("/logout", (c) => {

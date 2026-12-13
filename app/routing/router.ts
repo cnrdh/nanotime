@@ -1,11 +1,11 @@
-import type { RouteMatcher } from "./routes.ts";
+import type { RouteSpec } from "./routes.ts";
 
-const _routes = new Map<string, RouteMatcher>();
+const _routes: RouteSpec[] = [];
 
 export const componentFactory = (
   name: string,
-  props: Iterable<string, unknown>,
-  attrs?: Iterable<string, string>,
+  props: Iterable<[string, unknown]>,
+  attrs?: Iterable<[string, string]>,
 ) => {
   const component = document.createElement(name);
   if (props) {
@@ -25,20 +25,31 @@ export const componentFactory = (
   }
   return component;
 };
-export const setRoutes = (routes: Map<string, RouteMatcher>) => {
-  for (const [path, pattern] of routes) {
-    _routes.set(path, pattern);
-  }
+
+export const setRoutes = (routes: readonly RouteSpec[]) => {
+  _routes.length = 0;
+  _routes.push(...routes);
 };
-export const findRoute = (url: URL) => {
-  for (const [element, urlpattern] of _routes) {
-    const match = urlpattern.exec(url);
+
+export interface MatchedRoute {
+  element: string;
+  route: string;
+  params: Record<string, string | undefined>;
+}
+
+export const findRoute = (url: URL): MatchedRoute | undefined => {
+  for (const { element, matcher } of _routes) {
+    const match = matcher.exec(url);
     if (match) {
       const { pathname: { input, groups } } = match;
-      const params = { origin: url.origin, ...groups };
+      const params: Record<string, string | undefined> = {
+        origin: url.origin,
+        ...groups,
+      };
       return { element, route: input, params };
     }
   }
+  return undefined;
 };
 
 export const componentForUrl = (url: URL) => {
@@ -46,10 +57,7 @@ export const componentForUrl = (url: URL) => {
   if (match) {
     const { element, params } = match;
     const props = Object.entries(params).filter(([, v]) => v !== undefined);
-    const component = componentFactory(
-      element as keyof HTMLElementTagNameMap,
-      props,
-    );
-    return component;
+    return componentFactory(element, props);
   }
+  return undefined;
 };

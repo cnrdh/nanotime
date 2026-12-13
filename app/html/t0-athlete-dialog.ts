@@ -12,9 +12,9 @@ import { racePhaseTab } from "./t0-race.ts";
 interface AthletePassInfo {
   id?: string;
   name: string;
-  role: string;
+  role?: string;
   km?: number;
-  elapsed: string | null;
+  elapsed?: string | null;
   pass?: {
     timer: string;
     tag: string;
@@ -25,16 +25,21 @@ interface AthletePassInfo {
 
 interface AthleteSignalDebug {
   timer: string;
-  tag: string;
-  seq: string;
+  tag?: string;
+  seq?: string | number;
   ns: string;
-  time: string;
-  preStart: boolean;
+  time?: string;
+  z?: string;
+  preStart?: boolean;
+  voided?: boolean;
+  src?: string;
+  by?: string;
+  note?: string;
 }
 
 interface AthleteTimesResponse {
   id: string;
-  status?: string;
+  status?: string | null;
   start?: string | null;
   finish?: string | null;
   used?: string | null;
@@ -394,8 +399,8 @@ export class T0AthleteDialog extends LitElement {
     if (race.id && athlete.id) {
       const machine = race.machine;
       if (machine?.hydrated) {
-        const allRows = [...machine.getResults().values()] as AthleteTimesResponse[];
-        const merged = (machine.getAthleteResult(athlete.id) ?? null) as AthleteTimesResponse | null;
+        const allRows: AthleteTimesResponse[] = [...machine.getResults().values()];
+        const merged: AthleteTimesResponse | null = machine.getAthleteResult(athlete.id);
         this.#timesData = merged;
         this.#computeAllStats(race, athlete, allRows, merged);
         this.#loading = false;
@@ -790,31 +795,49 @@ export class T0AthleteDialog extends LitElement {
                     `
                     : html`
                       <div style="display: grid; gap: 0.25rem;">
-                        ${allSignals.map((sig) =>
-                          html`
+                        ${allSignals.map((sig) => {
+                          const sigTime = sig.z ?? sig.time;
+                          let isPreStart = Boolean(sig.preStart);
+                          if (sig.preStart === undefined && td?.start && sig.ns) {
+                            try {
+                              const startNs = Temporal.ZonedDateTime.from(td.start).epochNanoseconds;
+                              isPreStart = BigInt(sig.ns) <= startNs;
+                            } catch {
+                              // ignore unparseable start
+                            }
+                          }
+                          const badgeLabel = sig.voided
+                            ? "void"
+                            : isPreStart
+                            ? t("debug.preStart", lang)
+                            : t("debug.pass", lang);
+                          const badgeColor = sig.voided
+                            ? "var(--destructive)"
+                            : isPreStart
+                            ? "oklch(0.82 0.16 80)"
+                            : "oklch(0.76 0.16 162)";
+                          const metaTitle = [sig.src, sig.by, sig.note].filter(Boolean).join(" · ");
+                          return html`
                             <div
                               class="mono text-xs"
-                              style="display: grid; grid-template-columns: 11ch 1fr auto auto; gap: 0.75rem; align-items: center; padding: 0.45rem 0.65rem; border-radius: var(--radius); border: 1px solid var(--border); background: var(--background);"
+                              title="${metaTitle}"
+                              style="display: grid; grid-template-columns: 11ch minmax(0, 1fr) auto auto; gap: 0.75rem; align-items: center; padding: 0.45rem 0.65rem; border-radius: var(--radius); border: 1px solid var(--border); background: var(--background); ${sig.voided ? "opacity: 0.55; text-decoration: line-through;" : ""}"
                             >
                               <span style="font-variant-numeric: tabular-nums;">
-                                ${fmtClockFine(sig.time)}
+                                ${fmtClockFine(sigTime)}
                               </span>
-                              <span class="text-muted-foreground">
+                              <span class="text-muted-foreground" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                                 ${this.#timerName(sig.timer)}
                               </span>
                               <span class="text-muted-foreground">
-                                #${sig.tag}
+                                ${sig.tag ? `#${sig.tag}` : (sig.src ?? "")}
                               </span>
-                              <span
-                                style="font-weight: 600; color: ${sig.preStart
-                                  ? "oklch(0.82 0.16 80)"
-                                  : "oklch(0.76 0.16 162)"};"
-                              >
-                                ${sig.preStart ? "pre-start" : "pass"}
+                              <span style="font-weight: 600; color: ${badgeColor};">
+                                ${badgeLabel}
                               </span>
                             </div>
-                          `
-                        )}
+                          `;
+                        })}
                       </div>
                     `)
                   : null}

@@ -139,7 +139,7 @@ export const getRaces = async () => {
 
 export const getStartlist = async (id: string) => {
   const startlist = await getNdjson<Starter>(`/athletes/${id}`);
-  return startlist.toSorted((a, b) => a?.bib - b?.bib);
+  return [...startlist].sort((a, b) => a?.bib - b?.bib);
 };
 
 interface RacePrefetchEntry {
@@ -195,9 +195,15 @@ export const consumePrefetchedStartlist = (id: string) =>
 export const consumePrefetchedTimes = <T = unknown>(id: string) =>
   consumePrefetchField(id, "times") as Promise<T[]> | undefined;
 
+const nativeGroupBy = (
+  Map as unknown as {
+    groupBy?: <T, K>(items: Iterable<T>, keyFn: (item: T) => K) => Map<K, T[]>;
+  }
+).groupBy;
+
 const groupByMap = <T, K>(items: T[], keyFn: (item: T) => K): Map<K, T[]> => {
-  if (typeof Map.groupBy === "function") {
-    return Map.groupBy(items, keyFn);
+  if (typeof nativeGroupBy === "function") {
+    return nativeGroupBy(items, keyFn);
   }
   const out = new Map<K, T[]>();
   for (const item of items) {
@@ -227,13 +233,17 @@ export const byGroup = (startlist: Starter[] = []) =>
 export const byGroupAndCat = (startlist: Starter[] = []) =>
   groupByMap(startlist, ({ group, cat }) => `${group} ${cat}`);
 
-export const byGroupAndCatFastestFirst = (startlist: Starter[] = []) => {
-  const gc = byGroupAndCat(startlist);
-  const ff = new Map<string, Starter[]>();
+export const byGroupAndCatFastestFirst = <
+  T extends Starter & { used?: Temporal.Duration | string | null },
+>(
+  startlist: T[] = [],
+) => {
+  const gc = groupByMap(startlist, ({ group, cat }) => `${group} ${cat}`);
+  const ff = new Map<string, T[]>();
   for (const [k, arr] of gc) {
     ff.set(
       k,
-      arr.toSorted((a, b) =>
+      [...arr].sort((a, b) =>
         Temporal.Duration.compare(a.used ?? "P1D", b.used ?? "P1D")
       ),
     );

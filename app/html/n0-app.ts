@@ -34,7 +34,7 @@ export class N0App extends LitElement {
 
   @provide({ context })
   @state()
-  accessor context = getDefaultContext();
+  accessor context: T0AppContext = getDefaultContext();
 
   override get lang() {
     return this.getAttribute("lang") ?? "";
@@ -64,10 +64,14 @@ export class N0App extends LitElement {
       prefetchRaceData(initialMatch.params.id, false);
     }
 
-    await Promise.all([
-      ensureTemporal(),
-      loadLocale(this.lang),
-    ]);
+    try {
+      await Promise.all([
+        ensureTemporal(),
+        loadLocale(this.lang),
+      ]);
+    } catch (err) {
+      console.error("[n0-app] Failed to load startup dependencies:", err);
+    }
     document.documentElement.lang = this.lang;
     document.documentElement.dir = isRtlLanguage(this.lang) ? "rtl" : "ltr";
     this.context = { ...this.context, lang: this.lang };
