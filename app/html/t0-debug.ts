@@ -8,26 +8,32 @@ import {
   type T0AppContext,
   type T0RaceContext,
 } from "./context.ts";
-import { apiUrl } from "../helpers/t0api.ts";
+import { fetchT0 } from "../helpers/t0api.ts";
 import { formatDurationHhMmSs } from "../helpers/duration.ts";
 import { t } from "../helpers/language.ts";
-import type { Starter } from "t0/server/types.ts";
+import type { Race, Starter } from "t0/server/types.ts";
+import type { RaceSignalEvent } from "t0/server/timing/signal_event.ts";
+import {
+  clockFromNs,
+  resolveStationInfo,
+} from "t0/server/timing/reduce_race.ts";
+import { resolveStartNs } from "t0/server/timing/engine.ts";
+import type { RaceStateMachine } from "../timing/race_machine.ts";
 
-interface DebugEventPayload {
-  MessageType: string;
-  debugPhase: "pre-start" | "pass" | "finish" | "unknown-chip" | "gate" | "raw";
-  Id: number;
-  UnitId: number;
-  PostCode: number;
-  IncidentNumber: number;
-  TransponderNumber: number | null;
-  IncidentTimeStamp: string;
-  OriginalMessage: string;
-  time: string;
+type DebugPhase = "pre-start" | "pass" | "finish" | "unknown-chip" | "gate" | "raw";
+
+interface DebugRowItem {
+  id: string;
+  isNew: boolean;
+  phase: DebugPhase;
+  timeText: string;
+  stationLabel: string;
+  chip: string;
+  athlete: Starter | null;
   used: string | null;
   deltaMs: number | null;
-  station: { id: string; name: string; role: string };
-  athlete: Starter | null;
+  rawRef?: string;
+  event: RaceSignalEvent;
 }
 
 const formatDelta = (deltaMs: number | null, used: string | null): string => {
@@ -45,7 +51,7 @@ const formatDelta = (deltaMs: number | null, used: string | null): string => {
   return `${sign}${base}.${String(ms).padStart(3, "0").slice(0, 1)}`;
 };
 
-const phaseBadgeStyle = (phase: DebugEventPayload["debugPhase"]): string => {
+const phaseBadgeStyle = (phase: DebugPhase): string => {
   switch (phase) {
     case "pre-start":
       return "color: var(--color-warn);";
@@ -60,6 +66,140 @@ const phaseBadgeStyle = (phase: DebugEventPayload["debugPhase"]): string => {
   }
 };
 
+const buildDebugRows = (
+  race: Race,
+  machine: RaceStateMachine,
+  prevSeenIds: Set<string>,
+  markNew: boolean,
+): DebugRowItem[] => {
+  const tz = machine.timeZone;
+  const athletes = machine.getAthletes();
+  const byId = new Map<string, Starter>();
+  const byBib = new Map<number, Starter>();
+  const byTag = new Map<string, Starter>();
+
+  for (const a of athletes) {
+    byId.set(a.id, a);
+    if (a.bib !== undefined) byBib.set(a.bib, a);
+    for (const tag of a.tags ?? []) {
+      const k = String(tag).trim();
+      if (k && !byTag.has(k)) byTag.set(k, a);
+    }
+  }
+
+  const log = machine.signalLog;
+  const rows: DebugRowItem[] = [];
+
+  for (let i = log.length - 1; i >= 0; i--) {
+    const ev = log[i];
+    const isNew = markNew && !prevSeenIds.has(ev.id);
+    const nsBig = BigInt(ev.ns);
+    const clock = clockFromNs(nsBig, tz);
+
+    if (ev.op === "gate") {
+      const st = resolveStationInfo(race, ev.timer);
+      const stationLabel = ev.code !== undefined
+        ? `${st.name} (${ev.code})`
+        : st.name;
+      const matchedAth = athletes.find((a) => a.start === nsBig) ?? null;
+      let deltaMs: number | null = null;
+      if (matchedAth) {
+        const { startNs } = resolveStartNs(race, { ...matchedAth, start: undefined });
+        if (startNs !== null) {
+          deltaMs = Number(nsBig - startNs) / 1_000_000;
+        }
+      }
+      rows.push({
+        id: ev.id,
+        isNew,
+        phase: "gate",
+        timeText: `${ev.port[0]}-${ev.port[1]} ${clock}`,
+        stationLabel,
+        chip: "",
+        athlete: matchedAth,
+        used: null,
+        deltaMs,
+        rawRef: ev.raw,
+        event: ev,
+      });
+      continue;
+    }
+
+    if (ev.op === "pass") {
+      const ath = (ev.athleteId ? byId.get(ev.athleteId) : undefined) ??
+        (ev.bib !== undefined ? byBib.get(ev.bib) : undefined) ??
+        (ev.tag ? byTag.get(ev.tag) : undefined) ??
+        null;
+      const st = resolveStationInfo(race, ev.timer, ev.station);
+      const stationLabel = ev.code !== undefined
+        ? `${st.name} (${ev.code})`
+        : st.name;
+
+      let phase: DebugPhase = "pass";
+      let used: string | null = null;
+      let deltaMs: number | null = null;
+
+      if (!ath) {
+        phase = "unknown-chip";
+      } else {
+        const { startNs } = resolveStartNs(race, ath);
+        if (startNs !== null) {
+          const diffNs = nsBig - startNs;
+          deltaMs = Number(diffNs) / 1_000_000;
+          if (ev.src === "emit" && diffNs <= 0n) {
+            phase = "pre-start";
+          } else {
+            phase = st.role === "finish" ? "finish" : "pass";
+            if (diffNs >= 0n) {
+              used = Temporal.Instant.fromEpochNanoseconds(startNs)
+                .until(Temporal.Instant.fromEpochNanoseconds(nsBig), {
+                  largestUnit: "hours",
+                })
+                .toString();
+            }
+          }
+        } else {
+          phase = st.role === "finish" ? "finish" : "pass";
+        }
+      }
+
+      rows.push({
+        id: ev.id,
+        isNew,
+        phase,
+        timeText: clock,
+        stationLabel,
+        chip: ev.tag ?? "",
+        athlete: ath,
+        used,
+        deltaMs,
+        rawRef: ev.raw,
+        event: ev,
+      });
+      continue;
+    }
+
+    // Operator / lifecycle events (start, tag, flag, void)
+    const athId = "athleteId" in ev ? ev.athleteId : undefined;
+    const ath = athId ? byId.get(athId) ?? null : null;
+    rows.push({
+      id: ev.id,
+      isNew,
+      phase: "raw",
+      timeText: clock,
+      stationLabel: ev.op,
+      chip: "",
+      athlete: ath,
+      used: null,
+      deltaMs: null,
+      rawRef: ev.raw,
+      event: ev,
+    });
+  }
+
+  return rows;
+};
+
 @customElement("t0-debug")
 export class T0Debug extends LitElement {
   @consume({ context, subscribe: true })
@@ -70,18 +210,15 @@ export class T0Debug extends LitElement {
   @state()
   accessor race!: T0RaceContext;
 
-  #src: EventSource | null = null;
-  #received = new Set<string>();
-  #buffer: { id: string; isNew: boolean; payload: DebugEventPayload }[] = [];
-  #flushTimer: ReturnType<typeof setTimeout> | null = null;
-  #initialBurstDone = false;
-  #burstTimer: ReturnType<typeof setTimeout> | null = null;
+  #boundMachine: RaceStateMachine | null = null;
+  #unsub: (() => void) | null = null;
+  #lastVersion = -1;
+  #seenIds = new Set<string>();
+  #rawChunkCache = new Map<string, string[]>();
+  #rawChunkInFlight = new Set<string>();
 
   @state()
-  accessor #events: { id: string; isNew: boolean; payload: DebugEventPayload }[] = [];
-
-  @state()
-  accessor #connected = false;
+  accessor #rows: DebugRowItem[] = [];
 
   @state()
   accessor #paused = false;
@@ -95,123 +232,159 @@ export class T0Debug extends LitElement {
   @state()
   accessor #expandedIds = new Set<string>();
 
-  #toggleRaw(id: string) {
-    const next = new Set(this.#expandedIds);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    this.#expandedIds = next;
-  }
+  @state()
+  accessor #rawVersion = 0;
 
   override createRenderRoot() {
     return this;
   }
 
+  #syncFromMachine(machine: RaceStateMachine) {
+    if (this.#paused && this.#rows.length > 0) return;
+    if (this.#lastVersion === machine.version && this.#rows.length > 0) return;
+    const markNew = this.#seenIds.size > 0 && machine.phase === "live";
+    const rows = buildDebugRows(
+      this.race as Race,
+      machine,
+      this.#seenIds,
+      markNew,
+    );
+    for (const r of rows) this.#seenIds.add(r.id);
+    this.#rows = rows;
+    this.#lastVersion = machine.version;
+  }
+
+  #bindMachine(machine: RaceStateMachine) {
+    if (this.#boundMachine === machine) {
+      this.#syncFromMachine(machine);
+      return;
+    }
+    this.#unsub?.();
+    this.#boundMachine = machine;
+    this.#lastVersion = -1;
+    this.#seenIds.clear();
+    this.#rawChunkCache.clear();
+    this.#rawChunkInFlight.clear();
+    this.#expandedIds = new Set();
+    this.#syncFromMachine(machine);
+    this.#unsub = machine.subscribe(() => {
+      if (this.#boundMachine === machine) {
+        this.#syncFromMachine(machine);
+      }
+    });
+  }
+
   override willUpdate(_p: PropertyValueMap<this>) {
-    if (this.race?.id && !this.#src) {
-      this.#connect();
+    const machine = this.race?.machine;
+    if (machine) {
+      this.#bindMachine(machine);
     }
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    if (this.#flushTimer !== null) {
-      clearTimeout(this.#flushTimer);
-      this.#flushTimer = null;
-    }
-    if (this.#burstTimer !== null) {
-      clearTimeout(this.#burstTimer);
-      this.#burstTimer = null;
-    }
-    this.#src?.close();
-    this.#src = null;
+    this.#unsub?.();
+    this.#unsub = null;
+    this.#boundMachine = null;
   }
 
-  #scheduleFlush() {
-    if (this.#flushTimer !== null) return;
-    this.#flushTimer = setTimeout(() => {
-      this.#flushTimer = null;
-      if (this.#buffer.length > 0) {
-        const batch = this.#buffer.reverse();
-        this.#buffer = [];
-        this.#events = [...batch, ...this.#events];
-      }
-    }, 50);
+  #ensureRawChunkLoaded(rawRef: string) {
+    const match = rawRef.match(/^raw\/emit\/([\w.-]+)#L(\d+)$/);
+    if (!match || !this.race?.id) return;
+    const [, chunkName] = match;
+    if (
+      this.#rawChunkCache.has(chunkName) ||
+      this.#rawChunkInFlight.has(chunkName)
+    ) {
+      return;
+    }
+    this.#rawChunkInFlight.add(chunkName);
+    const raceId = this.race.id;
+    void fetchT0(`/race/${raceId}/raw/emit/${chunkName}`)
+      .then((res) => (res.ok ? res.text() : ""))
+      .then((text) => {
+        this.#rawChunkCache.set(chunkName, text ? text.split("\n") : []);
+        this.#rawVersion++;
+      })
+      .catch(() => {
+        this.#rawChunkCache.set(chunkName, []);
+      })
+      .finally(() => {
+        this.#rawChunkInFlight.delete(chunkName);
+      });
   }
 
-  #connect() {
-    this.#src?.close();
-    if (this.#burstTimer !== null) {
-      clearTimeout(this.#burstTimer);
-      this.#burstTimer = null;
+  #resolveRawText(row: DebugRowItem): string {
+    if (row.rawRef) {
+      const match = row.rawRef.match(/^raw\/emit\/([\w.-]+)#L(\d+)$/);
+      if (match) {
+        const [, chunkName, lineStr] = match;
+        const lines = this.#rawChunkCache.get(chunkName);
+        if (lines) {
+          const line = lines[Number(lineStr) - 1];
+          if (line?.trim()) return line.trim();
+        } else if (this.#rawChunkInFlight.has(chunkName)) {
+          return "…";
+        }
+      }
     }
-    this.#received.clear();
-    this.#buffer = [];
-    this.#events = [];
-    this.#initialBurstDone = false;
+    return JSON.stringify(row.event);
+  }
 
-    const url = apiUrl(`/live/${this.race.id}?debug=1`);
-    const src = new EventSource(url);
-    this.#src = src;
-
-    src.onopen = () => {
-      this.#connected = true;
-      if (this.#burstTimer === null) {
-        this.#burstTimer = setTimeout(() => {
-          this.#initialBurstDone = true;
-          this.#burstTimer = null;
-        }, 600);
-      }
-    };
-    src.onerror = () => {
-      this.#connected = false;
-    };
-    src.onmessage = ({ data, lastEventId }) => {
-      const evId = lastEventId || `${Date.now()}-${Math.random()}`;
-      if (this.#received.has(evId)) return;
-      this.#received.add(evId);
-
-      const payload = JSON.parse(data) as DebugEventPayload;
-      if (!this.#paused) {
-        this.#buffer.push({ id: evId, isNew: this.#initialBurstDone, payload });
-        this.#scheduleFlush();
-      }
-    };
+  #toggleRaw(row: DebugRowItem) {
+    const next = new Set(this.#expandedIds);
+    if (next.has(row.id)) {
+      next.delete(row.id);
+    } else {
+      next.add(row.id);
+      if (row.rawRef) this.#ensureRawChunkLoaded(row.rawRef);
+    }
+    this.#expandedIds = next;
   }
 
   override render() {
+    // Reference #rawVersion so Lit re-renders when lazy raw chunk text arrives
+    void this.#rawVersion;
+
+    const machine = this.race?.machine;
+    const isLive = machine?.phase === "live";
+    const isConnected = machine?.connected ?? false;
     const q = this.#query.trim().toLowerCase();
-    const visible = this.#events.filter(({ payload }) => {
-      if (this.#phaseFilter && payload.debugPhase !== this.#phaseFilter) {
+
+    const visible = this.#rows.filter((row) => {
+      if (this.#phaseFilter && row.phase !== this.#phaseFilter) {
         return false;
       }
       if (!q) return true;
       const hay = [
-        payload.debugPhase,
-        payload.TransponderNumber,
-        payload.UnitId,
-        payload.PostCode,
-        payload.station?.name,
-        payload.athlete?.bib,
-        payload.athlete?.gn,
-        payload.athlete?.fn,
-        payload.OriginalMessage,
+        row.phase,
+        row.timeText,
+        row.chip,
+        row.stationLabel,
+        row.athlete?.bib,
+        row.athlete?.gn,
+        row.athlete?.fn,
+        row.athlete?.cat,
+        row.event.by,
+        row.event.note,
+        row.rawRef,
       ]
-        .filter((v) => v !== null && v !== undefined)
+        .filter((v) => v !== null && v !== undefined && v !== "")
         .join(" ")
         .toLowerCase();
       return hay.includes(q);
     });
 
     const counts = {
-      total: this.#events.length,
+      total: this.#rows.length,
       preStart: 0,
       unknown: 0,
       gate: 0,
       pass: 0,
       finish: 0,
     };
-    for (const e of this.#events) {
-      switch (e.payload.debugPhase) {
+    for (const r of this.#rows) {
+      switch (r.phase) {
         case "pre-start":
           counts.preStart++;
           break;
@@ -235,12 +408,12 @@ export class T0Debug extends LitElement {
     };
 
     const lang = this.context?.lang ?? "nb";
-    const liveLabel = !this.#connected
+    const liveLabel = !isConnected
       ? t("debug.connecting", lang)
       : this.#paused
       ? t("debug.paused", lang)
       : t("debug.live", lang);
-    const liveDotColor = !this.#connected
+    const liveDotColor = !isConnected
       ? "var(--muted-foreground)"
       : this.#paused
       ? "var(--color-warn)"
@@ -248,106 +421,109 @@ export class T0Debug extends LitElement {
 
     return html`
       <div style="display: grid; gap: 0.75rem;">
-        <div
-          style="display: grid; grid-template-columns: 1fr auto; align-items: start; gap: 0.5rem;"
-        >
-          <div class="t0-debug-pills mono">
-            <button
-              type="button"
-              class="t0-chip"
-              aria-pressed="${this.#connected && !this.#paused}"
-              title="${this.#paused ? t("debug.clickToResume", lang) : t("debug.clickToPause", lang)}"
-              @click="${() => {
-                if (!this.#connected) {
-                  this.#connect();
-                } else {
+        <div class="t0-debug-pills mono">
+          ${isLive
+            ? html`
+              <button
+                type="button"
+                class="t0-chip"
+                aria-pressed="${isConnected && !this.#paused}"
+                title="${this.#paused ? t("debug.clickToResume", lang) : t("debug.clickToPause", lang)}"
+                @click="${() => {
                   this.#paused = !this.#paused;
-                }
-              }}"
-            >
-              <span style="color: ${liveDotColor};">${this.#connected ? "●" : "○"}</span>
-              <span>${liveLabel}</span>
-            </button>
-
-            <button
-              type="button"
-              class="t0-chip"
-              aria-pressed="${this.#phaseFilter === ""}"
-              @click="${() => {
-                this.#phaseFilter = "";
-              }}"
-            >
-              <span>${counts.total}</span>
-              <span class="text-muted-foreground">${t("debug.events", lang)}</span>
-            </button>
-
-            <button
-              type="button"
-              class="t0-chip"
-              aria-pressed="${this.#phaseFilter === "pre-start"}"
-              @click="${() => togglePhase("pre-start")}"
-            >
-              <span style="${phaseBadgeStyle("pre-start")}">${counts.preStart}</span>
-              <span>${t("debug.preStart", lang)}</span>
-            </button>
-
-            <button
-              type="button"
-              class="t0-chip"
-              aria-pressed="${this.#phaseFilter === "unknown-chip"}"
-              @click="${() => togglePhase("unknown-chip")}"
-            >
-              <span style="${phaseBadgeStyle("unknown-chip")}">${counts.unknown}</span>
-              <span>${t("debug.unknownChip", lang)}</span>
-            </button>
-
-            <button
-              type="button"
-              class="t0-chip"
-              aria-pressed="${this.#phaseFilter === "gate"}"
-              @click="${() => togglePhase("gate")}"
-            >
-              <span style="${phaseBadgeStyle("gate")}">${counts.gate}</span>
-              <span>${t("debug.gate", lang)}</span>
-            </button>
-
-            ${counts.pass > 0 || this.#phaseFilter === "pass"
-              ? html`
-                <button
-                  type="button"
-                  class="t0-chip"
-                  aria-pressed="${this.#phaseFilter === "pass"}"
-                  @click="${() => togglePhase("pass")}"
-                >
-                  <span>${counts.pass}</span>
-                  <span>${t("debug.pass", lang)}</span>
-                </button>
-              `
-              : null}
-
-            ${counts.finish > 0 || this.#phaseFilter === "finish"
-              ? html`
-                <button
-                  type="button"
-                  class="t0-chip"
-                  aria-pressed="${this.#phaseFilter === "finish"}"
-                  @click="${() => togglePhase("finish")}"
-                >
-                  <span style="${phaseBadgeStyle("finish")}">${counts.finish}</span>
-                  <span>${t("debug.finish", lang)}</span>
-                </button>
-              `
-              : null}
-          </div>
+                  if (!this.#paused && machine) {
+                    this.#lastVersion = -1;
+                    this.#syncFromMachine(machine);
+                  }
+                }}"
+              >
+                <span style="color: ${liveDotColor};">${isConnected ? "●" : "○"}</span>
+                <span>${liveLabel}</span>
+              </button>
+            `
+            : null}
 
           <button
             type="button"
-            class="t0-chip mono"
-            style="height: 1.55rem; padding: 0 0.55rem; font-size: 0.72rem;"
-            @click="${() => this.#connect()}"
+            class="t0-chip"
+            aria-pressed="${this.#phaseFilter === ""}"
+            @click="${() => {
+              this.#phaseFilter = "";
+            }}"
           >
-            ${t("debug.reconnect", lang)}
+            <span>${counts.total}</span>
+            <span class="text-muted-foreground">${t("debug.events", lang)}</span>
           </button>
+
+          ${counts.preStart > 0 || this.#phaseFilter === "pre-start"
+            ? html`
+              <button
+                type="button"
+                class="t0-chip"
+                aria-pressed="${this.#phaseFilter === "pre-start"}"
+                @click="${() => togglePhase("pre-start")}"
+              >
+                <span style="${phaseBadgeStyle("pre-start")}">${counts.preStart}</span>
+                <span>${t("debug.preStart", lang)}</span>
+              </button>
+            `
+            : null}
+
+          ${counts.unknown > 0 || this.#phaseFilter === "unknown-chip"
+            ? html`
+              <button
+                type="button"
+                class="t0-chip"
+                aria-pressed="${this.#phaseFilter === "unknown-chip"}"
+                @click="${() => togglePhase("unknown-chip")}"
+              >
+                <span style="${phaseBadgeStyle("unknown-chip")}">${counts.unknown}</span>
+                <span>${t("debug.unknownChip", lang)}</span>
+              </button>
+            `
+            : null}
+
+          ${counts.gate > 0 || this.#phaseFilter === "gate"
+            ? html`
+              <button
+                type="button"
+                class="t0-chip"
+                aria-pressed="${this.#phaseFilter === "gate"}"
+                @click="${() => togglePhase("gate")}"
+              >
+                <span style="${phaseBadgeStyle("gate")}">${counts.gate}</span>
+                <span>${t("debug.gate", lang)}</span>
+              </button>
+            `
+            : null}
+
+          ${counts.pass > 0 || this.#phaseFilter === "pass"
+            ? html`
+              <button
+                type="button"
+                class="t0-chip"
+                aria-pressed="${this.#phaseFilter === "pass"}"
+                @click="${() => togglePhase("pass")}"
+              >
+                <span>${counts.pass}</span>
+                <span>${t("debug.pass", lang)}</span>
+              </button>
+            `
+            : null}
+
+          ${counts.finish > 0 || this.#phaseFilter === "finish"
+            ? html`
+              <button
+                type="button"
+                class="t0-chip"
+                aria-pressed="${this.#phaseFilter === "finish"}"
+                @click="${() => togglePhase("finish")}"
+              >
+                <span style="${phaseBadgeStyle("finish")}">${counts.finish}</span>
+                <span>${t("debug.finish", lang)}</span>
+              </button>
+            `
+            : null}
         </div>
 
         <input
@@ -374,34 +550,34 @@ export class T0Debug extends LitElement {
               </tr>
             </thead>
             <tbody>
-              ${repeat(visible, (item) => item.id, ({ id, isNew, payload }) => {
-                const ath = payload.athlete;
-                const expanded = this.#expandedIds.has(id);
+              ${repeat(visible, (row) => row.id, (row) => {
+                const ath = row.athlete;
+                const expanded = this.#expandedIds.has(row.id);
                 return html`
                   <tr
-                    class="t0-table-row ${isNew ? "t0-debug-row-new" : ""} ${expanded ? "t0-row-expanded" : ""}"
+                    class="t0-table-row ${row.isNew ? "t0-debug-row-new" : ""} ${expanded ? "t0-row-expanded" : ""}"
                     tabindex="0"
                     aria-expanded="${expanded}"
                     title="${t("debug.colRaw", lang)}"
-                    @click="${() => this.#toggleRaw(id)}"
+                    @click="${() => this.#toggleRaw(row)}"
                     @keydown="${(e: KeyboardEvent) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
-                        this.#toggleRaw(id);
+                        this.#toggleRaw(row);
                       }
                     }}"
                   >
                     <td class="t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
-                      ${payload.IncidentTimeStamp || payload.time.slice(11, 23)}
+                      ${row.timeText}
                     </td>
-                    <td class="t0-col-nowrap" style="font-weight: 600; ${phaseBadgeStyle(payload.debugPhase)}">
-                      ${payload.debugPhase}
+                    <td class="t0-col-nowrap" style="font-weight: 600; ${phaseBadgeStyle(row.phase)}">
+                      ${row.phase}
                     </td>
                     <td class="t0-col-nowrap text-muted-foreground">
-                      ${payload.station.name} (${payload.PostCode})
+                      ${row.stationLabel}
                     </td>
                     <td class="t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
-                      ${payload.TransponderNumber ?? ""}
+                      ${row.chip}
                     </td>
                     <td class="t0-col-grow">
                       ${ath
@@ -418,13 +594,13 @@ export class T0Debug extends LitElement {
                       ${expanded
                         ? html`
                           <div class="${ath ? "t0-debug-raw-inline" : "t0-debug-raw-only"} text-muted-foreground">
-                            <code>${payload.OriginalMessage}</code>
+                            <code>${this.#resolveRawText(row)}</code>
                           </div>
                         `
                         : null}
                     </td>
                     <td class="t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
-                      ${formatDelta(payload.deltaMs, payload.used)}
+                      ${formatDelta(row.deltaMs, row.used)}
                     </td>
                   </tr>
                 `;
