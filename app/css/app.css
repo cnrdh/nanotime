@@ -1539,15 +1539,19 @@ t0-debug-details {
   line-height: 1.35;
   box-shadow: 0 8px 24px oklch(0 0 0 / 18%);
   pointer-events: none;
+  visibility: hidden;
   opacity: 0;
   transform: translateY(-2px);
-  transition: opacity 130ms ease, transform 130ms ease;
+  transition: opacity 130ms ease, transform 130ms ease, visibility 130ms ease;
 }
 
-.t0-filter-btn-wrap:hover .t0-filter-tooltip,
-.t0-filter-btn-wrap:focus-within .t0-filter-tooltip {
-  opacity: 1;
-  transform: translateY(0);
+@media (hover: hover) and (pointer: fine) {
+  .t0-filter-btn-wrap:hover .t0-filter-tooltip,
+  .t0-filter-btn-wrap:has(:focus-visible) .t0-filter-tooltip {
+    visibility: visible;
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .t0-filter-tooltip-title {
