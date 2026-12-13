@@ -333,8 +333,8 @@ export class T0Debug extends LitElement {
     );
     for (const r of rows) {
       this.#seenIds.add(r.id);
-      // Gate rows are expanded by default -> preload their raw Emit chunk immediately
-      if (r.phase === "gate" && r.rawRef) {
+      // All debug rows are expanded by default -> preload raw Emit chunks (deduped per chunk)
+      if (r.rawRef) {
         this.#ensureRawChunkLoaded(r.rawRef);
       }
     }
@@ -649,7 +649,7 @@ export class T0Debug extends LitElement {
                     <td class="t0-col-grow">
                       <details
                         class="t0-debug-details"
-                        ?open="${row.phase === "gate"}"
+                        open
                         @toggle="${(e: Event) => {
                           if (
                             (e.currentTarget as HTMLDetailsElement).open &&
