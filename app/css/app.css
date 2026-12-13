@@ -179,7 +179,12 @@ body {
   }
 }
 
-t0-logo,
+t0-logo {
+  display: inline-grid;
+  align-items: center;
+  justify-self: start;
+}
+
 t0-topbar-actions {
   display: inline-grid;
   align-items: center;
@@ -187,6 +192,7 @@ t0-topbar-actions {
 
 .t0-logo-wordmark {
   display: block;
+  width: max-content;
   line-height: 1;
   text-box: trim-both cap alphabetic;
 }
