@@ -653,7 +653,6 @@ export class T0Result extends LitElement {
                         <col class="t0-compact-col-rank" />
                         <col class="t0-compact-col-name" />
                         <col class="t0-compact-col-club" />
-                        <col class="t0-compact-col-gap" />
                         <col class="t0-compact-col-behind" />
                         <col class="t0-compact-col-time" />
                       </colgroup>
@@ -794,9 +793,7 @@ const gapInfographic = (
   const fillPct = pctInfo.isLeader
     ? 100
     : Math.min(100, Math.max(2, 100 - pctInfo.pct));
-  const title = pctInfo.isLeader
-    ? "100%"
-    : `${pctInfo.label} (${fillPct.toFixed(0)}%)`;
+  const title = pctInfo.isLeader ? "+0%" : pctInfo.label;
   return html`
     <span class="t0-gap-meter" title="${title}" aria-label="${title}">
       <span class="t0-gap-track" aria-hidden="true">
@@ -925,11 +922,9 @@ const resultCompactRow = (
       <td class="t0-compact-club text-xs text-muted-foreground">
         ${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}
       </td>
-      <td class="t0-compact-gap t0-col-nowrap">
-        ${gapInfographic(pctInfo)}
-      </td>
       <td
         class="mono t0-col-num t0-col-nowrap t0-result-behind"
+        title="${pctInfo && !pctInfo.isLeader ? pctInfo.label : ""}"
         style="font-variant-numeric: tabular-nums;"
       >
         ${behind ?? ""}

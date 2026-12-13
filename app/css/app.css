@@ -1603,11 +1603,15 @@ t0-debug-details {
 .t0-gap-track {
   display: grid;
   justify-items: start;
-  width: 3.25rem;
+  width: 3.5rem;
   height: 4px;
   border-radius: 999px;
-  background: color-mix(in oklch, var(--border) 70%, transparent);
+  background: color-mix(in oklch, var(--foreground) 12%, transparent);
   overflow: hidden;
+}
+
+.dark .t0-gap-track {
+  background: color-mix(in oklch, var(--foreground) 15%, transparent);
 }
 
 .t0-gap-fill {
