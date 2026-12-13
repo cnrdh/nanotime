@@ -1,6 +1,6 @@
 import { html, LitElement, type PropertyValueMap } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { customElement, state } from "lit/decorators.js";
+import { customElement, property, state } from "lit/decorators.js";
 import { consume } from "@lit/context";
 import {
   context,
@@ -291,6 +291,98 @@ const buildDebugRows = (
   return rows;
 };
 
+@customElement("t0-debug-details")
+class T0DebugDetails extends LitElement {
+  @property({ attribute: false })
+  accessor row!: DebugRowItem;
+
+  @property({ type: String })
+  accessor lang = "nb";
+
+  @property({ type: Boolean })
+  accessor open = false;
+
+  @property({ type: Number })
+  accessor rawVersion = 0;
+
+  @property({ attribute: false })
+  accessor resolveRaw!: (
+    row: DebugRowItem,
+  ) => { line: string | null; loading: boolean };
+
+  override createRenderRoot() {
+    return this;
+  }
+
+  override render() {
+    void this.rawVersion;
+    const row = this.row;
+    if (!row) return null;
+    const ath = row.athlete;
+    const gateSummary = row.gatePort ? describeGatePort(row.gatePort) : "";
+
+    let panel = null;
+    if (this.open) {
+      const { line: rawLine, loading } = this.resolveRaw(row);
+      const parsedFields = parseRawDetails(row, rawLine);
+      const rawDisplay = rawLine ?? (loading ? "…" : JSON.stringify(row.event));
+      panel = html`
+        <div class="t0-debug-panel">
+          <dl class="t0-debug-kv">
+            ${parsedFields.map((f) =>
+              html`
+                <div class="t0-debug-kv-item">
+                  <dt>${f.label}</dt>
+                  <dd>${f.value}</dd>
+                </div>
+              `
+            )}
+          </dl>
+          <code class="t0-debug-raw-code">${rawDisplay}</code>
+        </div>
+      `;
+    }
+
+    return html`
+      <details
+        class="t0-debug-details"
+        ?open="${this.open}"
+        @toggle="${(e: Event) => {
+          const nextOpen = (e.currentTarget as HTMLDetailsElement).open;
+          if (nextOpen === this.open) return;
+          this.open = nextOpen;
+          this.dispatchEvent(
+            new CustomEvent("t0-debug-toggle", {
+              detail: { id: row.id, open: nextOpen, rawRef: row.rawRef },
+              bubbles: true,
+            }),
+          );
+        }}"
+      >
+        <summary class="t0-debug-summary">
+          ${ath
+            ? html`
+              <span>
+                ${ath.gn} ${ath.fn}
+                ${ath.bib !== undefined
+                  ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", this.lang)} ${ath.bib}">${ath.bib}</span>`
+                  : null}
+                <span class="text-muted-foreground">(${ath.cat})</span>
+                ${gateSummary
+                  ? html`<span class="text-muted-foreground"> · ${gateSummary}</span>`
+                  : null}
+              </span>
+            `
+            : gateSummary
+            ? html`<span class="text-muted-foreground">${gateSummary}</span>`
+            : html`<span class="text-muted-foreground">${row.event.src}</span>`}
+        </summary>
+        ${panel}
+      </details>
+    `;
+  }
+}
+
 @customElement("t0-debug")
 export class T0Debug extends LitElement {
   @consume({ context, subscribe: true })
@@ -305,8 +397,10 @@ export class T0Debug extends LitElement {
   #unsub: (() => void) | null = null;
   #lastVersion = -1;
   #seenIds = new Set<string>();
+  #openIds = new Set<string>();
   #rawChunkCache = new Map<string, string[]>();
   #rawChunkInFlight = new Set<string>();
+  #resolveRawBound = (row: DebugRowItem) => this.#resolveRawLine(row);
 
   @state()
   accessor #rows: DebugRowItem[] = [];
@@ -348,9 +442,13 @@ export class T0Debug extends LitElement {
       markNew,
     );
     for (const r of rows) {
+      const isFirstSeen = !this.#seenIds.has(r.id);
       this.#seenIds.add(r.id);
-      if (shouldExpandByDefault(r) && r.rawRef) {
-        this.#ensureRawChunkLoaded(r.rawRef);
+      if (isFirstSeen && shouldExpandByDefault(r)) {
+        this.#openIds.add(r.id);
+        if (r.rawRef) {
+          this.#ensureRawChunkLoaded(r.rawRef);
+        }
       }
     }
     this.#rows = rows;
@@ -366,6 +464,7 @@ export class T0Debug extends LitElement {
     this.#boundMachine = machine;
     this.#lastVersion = -1;
     this.#seenIds.clear();
+    this.#openIds.clear();
     this.#rawChunkCache.clear();
     this.#rawChunkInFlight.clear();
     this.#chipFilter = "";
@@ -703,7 +802,28 @@ export class T0Debug extends LitElement {
           : null}
 
         <div class="t0-table-wrap">
-          <table class="t0-table t0-debug-table mono text-xs">
+          <table
+            class="t0-table t0-debug-table mono text-xs"
+            @t0-debug-toggle="${(
+              e: CustomEvent<{ id: string; open: boolean; rawRef?: string }>,
+            ) => {
+              const { id, open, rawRef } = e.detail;
+              if (open) {
+                this.#openIds.add(id);
+                if (rawRef) this.#ensureRawChunkLoaded(rawRef);
+              } else {
+                this.#openIds.delete(id);
+              }
+            }}"
+          >
+            <colgroup>
+              <col class="t0-debug-col-clock" />
+              <col class="t0-debug-col-phase" />
+              <col class="t0-debug-col-station" />
+              <col class="t0-debug-col-chip" />
+              <col class="t0-debug-col-details" />
+              <col class="t0-debug-col-delta" />
+            </colgroup>
             <thead>
               <tr>
                 <th>${t("debug.colClock", lang)}</th>
@@ -716,11 +836,7 @@ export class T0Debug extends LitElement {
             </thead>
             <tbody>
               ${repeat(visible, (row) => row.id, (row) => {
-                const ath = row.athlete;
-                const { line: rawLine, loading } = this.#resolveRawLine(row);
-                const parsedFields = parseRawDetails(row, rawLine);
-                const rawDisplay = rawLine ?? (loading ? "…" : JSON.stringify(row.event));
-                const gateSummary = row.gatePort ? describeGatePort(row.gatePort) : "";
+                const isOpen = this.#openIds.has(row.id);
                 return html`
                   <tr class="t0-table-row t0-debug-row ${row.isNew ? "t0-debug-row-new" : ""}">
                     <td class="t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
@@ -729,57 +845,20 @@ export class T0Debug extends LitElement {
                     <td class="t0-col-nowrap" style="font-weight: 600; ${phaseBadgeStyle(row.phase)}">
                       ${row.phase}
                     </td>
-                    <td class="t0-col-nowrap text-muted-foreground">
+                    <td class="t0-col-nowrap text-muted-foreground t0-debug-cell-clip" title="${row.stationLabel}">
                       ${row.stationLabel}
                     </td>
                     <td class="t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
                       ${row.chip}
                     </td>
                     <td class="t0-col-grow">
-                      <details
-                        class="t0-debug-details"
-                        ?open="${shouldExpandByDefault(row)}"
-                        @toggle="${(e: Event) => {
-                          if (
-                            (e.currentTarget as HTMLDetailsElement).open &&
-                            row.rawRef
-                          ) {
-                            this.#ensureRawChunkLoaded(row.rawRef);
-                          }
-                        }}"
-                      >
-                        <summary class="t0-debug-summary">
-                          ${ath
-                            ? html`
-                              <span>
-                                ${ath.gn} ${ath.fn}
-                                ${ath.bib !== undefined
-                                  ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${ath.bib}">${ath.bib}</span>`
-                                  : null}
-                                <span class="text-muted-foreground">(${ath.cat})</span>
-                                ${gateSummary
-                                  ? html`<span class="text-muted-foreground"> · ${gateSummary}</span>`
-                                  : null}
-                              </span>
-                            `
-                            : gateSummary
-                            ? html`<span class="text-muted-foreground">${gateSummary}</span>`
-                            : html`<span class="text-muted-foreground">${row.event.src}</span>`}
-                        </summary>
-                        <div class="t0-debug-panel">
-                          <dl class="t0-debug-kv">
-                            ${parsedFields.map((f) =>
-                              html`
-                                <div class="t0-debug-kv-item">
-                                  <dt>${f.label}</dt>
-                                  <dd>${f.value}</dd>
-                                </div>
-                              `
-                            )}
-                          </dl>
-                          <code class="t0-debug-raw-code">${rawDisplay}</code>
-                        </div>
-                      </details>
+                      <t0-debug-details
+                        .row="${row}"
+                        .lang="${lang}"
+                        .open="${isOpen}"
+                        .rawVersion="${isOpen ? this.#rawVersion : 0}"
+                        .resolveRaw="${this.#resolveRawBound}"
+                      ></t0-debug-details>
                     </td>
                     <td class="t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
                       ${formatDelta(row.deltaMs, row.used)}

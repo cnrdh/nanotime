@@ -780,29 +780,36 @@ const formatClockTooltip = (zdtStr?: string | null): string => {
 const computePctBehind = (
   used: Temporal.Duration | null,
   leaderUsed: Temporal.Duration | null,
-): { pct: number; label: string } | null => {
+): { pct: number; label: string; isLeader: boolean } | null => {
   if (!used || !leaderUsed) return null;
   const leaderMs = leaderUsed.total({ unit: "milliseconds" });
   const rowMs = used.total({ unit: "milliseconds" });
-  if (!(leaderMs > 0) || rowMs <= leaderMs) return null;
+  if (!(leaderMs > 0) || rowMs < leaderMs) return null;
   const pct = ((rowMs - leaderMs) / leaderMs) * 100;
-  if (pct < 0.05) return null;
+  if (pct < 0.05) {
+    return { pct: 0, label: "", isLeader: true };
+  }
   const label = pct < 10 ? `+${pct.toFixed(1)}%` : `+${Math.round(pct)}%`;
-  return { pct, label };
+  return { pct, label, isLeader: false };
 };
 
 const gapInfographic = (
-  pctInfo: { pct: number; label: string } | null,
+  pctInfo: { pct: number; label: string; isLeader: boolean } | null,
   scalePct: number,
 ) => {
   if (!pctInfo) return null;
-  const fillPct = Math.min(100, Math.max(4, (pctInfo.pct / scalePct) * 100));
+  const fillPct = pctInfo.isLeader
+    ? 100
+    : Math.min(100, Math.max(8, 100 - (pctInfo.pct / scalePct) * 92));
+  const title = pctInfo.isLeader ? "100%" : pctInfo.label;
   return html`
-    <span class="t0-gap-meter mono" title="${pctInfo.label}">
+    <span class="t0-gap-meter mono" title="${title}">
+      ${pctInfo.label
+        ? html`<span class="t0-gap-pct">${pctInfo.label}</span>`
+        : null}
       <span class="t0-gap-track" aria-hidden="true">
         <span class="t0-gap-fill" style="width: ${fillPct.toFixed(1)}%;"></span>
       </span>
-      <span class="t0-gap-pct">${pctInfo.label}</span>
     </span>
   `;
 };
@@ -838,7 +845,7 @@ const resultRow = (
     ? String(rank)
     : "";
   const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
-  const pctInfo = behind ? computePctBehind(used, leaderUsed) : null;
+  const pctInfo = computePctBehind(used, leaderUsed);
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
     ? formatFlagLabel(resultStatus, lang)
@@ -902,7 +909,7 @@ const resultCompactRow = (
     ? String(rank)
     : "";
   const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
-  const pctInfo = behind ? computePctBehind(used, leaderUsed) : null;
+  const pctInfo = computePctBehind(used, leaderUsed);
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
     ? formatFlagLabel(resultStatus, lang)

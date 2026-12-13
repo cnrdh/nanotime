@@ -1222,16 +1222,60 @@ t0-header {
   background: var(--accent);
 }
 
+.t0-debug-table {
+  table-layout: fixed;
+  min-width: 58rem;
+}
+
+.t0-debug-col-clock {
+  width: 10.25rem;
+}
+
+.t0-debug-col-phase {
+  width: 7.5rem;
+}
+
+.t0-debug-col-station {
+  width: 9.5rem;
+}
+
+.t0-debug-col-chip {
+  width: 5.75rem;
+}
+
+.t0-debug-col-details {
+  width: auto;
+}
+
+.t0-debug-col-delta {
+  width: 7rem;
+}
+
+.t0-debug-table .t0-col-nowrap {
+  width: auto;
+}
+
+.t0-debug-cell-clip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .t0-debug-table tbody tr.t0-debug-row {
   cursor: default;
 }
 
 .t0-debug-table tbody tr.t0-debug-row td {
   vertical-align: top;
+  transition: none;
 }
 
 .t0-debug-table tbody tr.t0-debug-row:hover td {
   background: var(--card);
+}
+
+t0-debug-details {
+  display: block;
+  min-width: 0;
 }
 
 .t0-debug-details {
@@ -1323,11 +1367,12 @@ t0-header {
 }
 
 .t0-gap-track {
-  display: block;
-  width: 2.75rem;
-  height: 3px;
+  display: grid;
+  justify-items: end;
+  width: 3.25rem;
+  height: 4px;
   border-radius: 999px;
-  background: var(--border);
+  background: color-mix(in oklch, var(--border) 70%, transparent);
   overflow: hidden;
 }
 
@@ -1336,19 +1381,18 @@ t0-header {
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, #0369a1 0%, #047857 100%);
-  opacity: 0.8;
+  opacity: 0.85;
 }
 
 .dark .t0-gap-fill {
   background: linear-gradient(90deg, #00bfff 0%, #00ff7f 100%);
-  opacity: 0.72;
+  opacity: 0.78;
 }
 
 .t0-gap-pct {
   font-size: 0.68rem;
   line-height: 1;
   color: var(--muted-foreground);
-  min-width: 4.5ch;
   text-align: right;
 }
 
