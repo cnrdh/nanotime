@@ -61,11 +61,7 @@ export class N0App extends LitElement {
     const initialUrl = new URL(document.URL);
     const initialMatch = findRoute(initialUrl);
     if (initialMatch?.element === "t0-race" && initialMatch.params.id) {
-      const tab = initialMatch.params.tab;
-      prefetchRaceData(
-        initialMatch.params.id,
-        !tab || tab === "results" || tab === "debug",
-      );
+      prefetchRaceData(initialMatch.params.id, false);
     }
 
     await Promise.all([

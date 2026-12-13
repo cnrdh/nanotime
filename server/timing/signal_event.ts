@@ -118,7 +118,8 @@ export const synthesizeEmitTagLine = (
   timeZone: string,
 ): string => {
   const { clock, serverTs } = formatClockAndServerTs(sig.ns, timeZone);
-  const id = sig.id ? String(sig.id) : String(sig.seq);
+  const rawId = sig.id ? String(sig.id) : "";
+  const id = /^\d+$/.test(rawId) ? rawId : String(sig.seq);
   const code = sig.code ?? 0;
   return `!${id}\tY${sig.timer}\tBM\tE${clock}\tN${sig.tag}\tC${code}\tM${sig.seq}\tz${serverTs}`;
 };
@@ -128,7 +129,8 @@ export const synthesizeEmitGateLine = (
   timeZone: string,
 ): string => {
   const { clock, serverTs } = formatClockAndServerTs(sig.ns, timeZone);
-  const id = sig.id ? String(sig.id) : String(sig.seq);
+  const rawId = sig.id ? String(sig.id) : "";
+  const id = /^\d+$/.test(rawId) ? rawId : String(sig.seq);
   return `!${id}\tY${sig.timer}\tBP\tF${sig.prefix[0]}-${sig.prefix[1]} ${clock}\tC${sig.code}\tM${sig.seq}\tz${serverTs}`;
 };
 

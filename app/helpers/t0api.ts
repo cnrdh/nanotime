@@ -152,10 +152,10 @@ interface RacePrefetchEntry {
 const racePrefetch = new Map<string, RacePrefetchEntry>();
 
 /**
- * Kick off parallel fetches for meta.json + startlist.ndjson (+ times.ndjson)
- * so race page loads don't waterfall across locale -> meta -> startlist -> times.
+ * Kick off parallel fetches for meta.json + startlist.ndjson so race page
+ * loads don't waterfall across locale -> meta -> startlist.
  */
-export const prefetchRaceData = (id: string, includeTimes = true) => {
+export const prefetchRaceData = (id: string, includeTimes = false) => {
   if (!id) return;
   const now = Date.now();
   const existing = racePrefetch.get(id);

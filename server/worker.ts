@@ -358,18 +358,13 @@ export default {
           /^\/race\/([a-zA-Z0-9_-]+)(?:\/([a-zA-Z0-9_-]+))?\/?$/,
         );
         if (raceMatch) {
-          const [, raceId, tab] = raceMatch;
+          const [, raceId] = raceMatch;
           const headers = new Headers(assetRes.headers);
           const base = `https://r2.nanotime.app/v0/race/${raceId}`;
           const preloads = [
             `<${base}/meta.json>; rel=preload; as=fetch; crossorigin=anonymous`,
             `<${base}/startlist.ndjson>; rel=preload; as=fetch; crossorigin=anonymous`,
           ];
-          if (!tab || tab === "results" || tab === "debug") {
-            preloads.push(
-              `<${base}/times.ndjson>; rel=preload; as=fetch; crossorigin=anonymous`,
-            );
-          }
           for (const link of preloads) {
             headers.append("Link", link);
           }

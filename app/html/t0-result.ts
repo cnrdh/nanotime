@@ -12,19 +12,10 @@ import {
   T0RaceContext,
 } from "./context.ts";
 import {
-  apiUrl,
-  byCat,
   byGroup,
-  byGroupAndCatFastestFirst,
-  consumePrefetchedTimes,
   getNdjson,
-  getX,
-  getXNdjson,
 } from "../helpers/t0api.ts";
-import {
-  type ChunkManifestResponse,
-  inferRacePhase,
-} from "../timing/race_machine.ts";
+import type { ClientAthleteTimeEntry } from "../timing/race_machine.ts";
 import { formatDurationHhMmSs } from "../helpers/duration.ts";
 import { isSectionActiveNow } from "../helpers/active.ts";
 import { t } from "../helpers/language.ts";
@@ -103,56 +94,60 @@ export class T0Result extends LitElement {
   }
 
   #lastFiltersRef: unknown = null;
-
-  #refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  #lastChunkSeq = 0;
+  #lastMachineVersion = -1;
   #loadedRaceId = "";
-
-  #isLiveRace(): boolean {
-    if (!this.race?.active?.from) return false;
-    return inferRacePhase(this.race as Race) === "live";
-  }
-
-  #scheduleRefresh() {
-    if (this.#refreshTimer !== null) return;
-    if (!this.#isLiveRace()) return;
-    this.#refreshTimer = setTimeout(async () => {
-      this.#refreshTimer = null;
-      if (!this.race?.id || !this.#isLiveRace()) return;
-      if (typeof document !== "undefined" && document.hidden) {
-        this.#scheduleRefresh();
-        return;
-      }
-      try {
-        const res = await fetch(
-          apiUrl(`/race/${this.race.id}/chunks?after=${this.#lastChunkSeq}`),
-        );
-        if (res.ok) {
-          const data = (await res.json()) as ChunkManifestResponse;
-          if (data.chunks.length > 0) {
-            this.#lastChunkSeq = data.chunks[data.chunks.length - 1].seq;
-            await this.getTimes();
-          }
-          if (data.status !== "live") return;
-        }
-      } catch {
-        // retry on next tick
-      }
-      this.#scheduleRefresh();
-    }, 5000);
-  }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    if (this.#refreshTimer !== null) {
-      clearTimeout(this.#refreshTimer);
-      this.#refreshTimer = null;
-    }
     this.#loadedRaceId = "";
-    this.#lastChunkSeq = 0;
+    this.#lastMachineVersion = -1;
+  }
+
+  #syncFromMachine() {
+    const machine = this.race?.machine;
+    if (!machine) return;
+    const athletes = [...machine.getAthletes()];
+    const timesById = machine.getResults();
+    this.#applyTimesMap(athletes, timesById);
+  }
+
+  #applyTimesMap(
+    athletes: Starter[],
+    timesById: Map<string, TimeEntry | ClientAthleteTimeEntry>,
+  ) {
+    const results: ResultRow[] = athletes.map((a) => {
+      const entry = timesById.get(a.id);
+      return {
+        ...a,
+        used: entry?.used ? Temporal.Duration.from(entry.used) : null,
+        clockTime: entry?.finish ?? null,
+        resultStatus: a.status ?? entry?.status ?? null,
+        passes: entry?.passes ?? [],
+      };
+    });
+    this.times = results;
+
+    this.groups = new Map(
+      [...byGroup(athletes)].map(([g, c]) => [
+        g,
+        new Set(c.map(({ cat }) => cat)),
+      ]),
+    );
+    this.#recomputeView(false);
   }
 
   override willUpdate(_p: PropertyValues<this>) {
+    const machine = this.race?.machine;
+    if (machine) {
+      const ver = this.race.machineVersion ?? machine.version;
+      if (this.#loadedRaceId !== this.race.id || this.#lastMachineVersion !== ver) {
+        this.#loadedRaceId = this.race.id ?? "";
+        this.#lastMachineVersion = ver;
+        this.#syncFromMachine();
+        this.#lastFiltersRef = this.race?.filters ?? null;
+        return;
+      }
+    }
     if (this.race?.filters && this.race.filters !== this.#lastFiltersRef) {
       this.#lastFiltersRef = this.race.filters;
       if (this.times.length > 0) {
@@ -162,14 +157,9 @@ export class T0Result extends LitElement {
   }
 
   override updated(_p: PropertyValues<this>) {
-    if (this.race?.id && this.#loadedRaceId !== this.race.id) {
+    if (!this.race?.machine && this.race?.id && this.#loadedRaceId !== this.race.id) {
       this.#loadedRaceId = this.race.id;
-      this.#lastChunkSeq = Math.max(
-        0,
-        ...(this.race.signalChunks ?? []).map((c) => c.seq),
-      );
-      this.getTimes(0, true);
-      this.#scheduleRefresh();
+      void this.getTimes();
     }
   }
 
@@ -287,14 +277,11 @@ export class T0Result extends LitElement {
     this.#recomputeView();
   }
 
-  async getTimes(retryAttempt = 0, usePrefetch = false) {
+  async getTimes(retryAttempt = 0) {
     const { id, athletes = [] } = this.race;
     if (!id) return;
 
-    const times = await (
-      (usePrefetch ? consumePrefetchedTimes<TimeEntry>(id) : undefined) ??
-      getNdjson<TimeEntry>(["times", id].join("/"))
-    );
+    const times = await getNdjson<TimeEntry>(["times", id].join("/"));
     if (times.length === 0 && athletes.length > 0) {
       if (retryAttempt < 3) {
         setTimeout(() => this.getTimes(retryAttempt + 1), 800 * (retryAttempt + 1));
@@ -305,25 +292,8 @@ export class T0Result extends LitElement {
     const timesById = new Map<string, TimeEntry>(
       times.map((t) => [t.id ?? t.athlete, t]),
     );
-    const results: ResultRow[] = athletes.map((a) => {
-      const entry = timesById.get(a.id);
-      return {
-        ...a,
-        used: entry?.used ? Temporal.Duration.from(entry.used) : null,
-        clockTime: entry?.finish ?? null,
-        resultStatus: a.status ?? entry?.status ?? null,
-        passes: entry?.passes ?? [],
-      };
-    });
-    this.times = results;
-
-    this.groups = new Map(
-      [...byGroup(athletes)].map(([g, c]) => [
-        g,
-        new Set(c.map(({ cat }) => cat)),
-      ]),
-    );
-    this.#recomputeView();
+    this.#applyTimesMap(athletes, timesById);
+    this.requestUpdate();
   }
 
   override render() {

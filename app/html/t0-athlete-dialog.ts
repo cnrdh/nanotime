@@ -392,6 +392,15 @@ export class T0AthleteDialog extends LitElement {
     }
 
     if (race.id && athlete.id) {
+      const machine = race.machine;
+      if (machine?.hydrated) {
+        const allRows = [...machine.getResults().values()] as AthleteTimesResponse[];
+        const merged = (machine.getAthleteResult(athlete.id) ?? null) as AthleteTimesResponse | null;
+        this.#timesData = merged;
+        this.#computeAllStats(race, athlete, allRows, merged);
+        this.#loading = false;
+        return;
+      }
       try {
         const [singleRows, allRows] = await Promise.all([
           getNdjson<AthleteTimesResponse>(`times/${race.id}/${athlete.id}`),

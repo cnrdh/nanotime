@@ -1,10 +1,16 @@
 import {
+  apiUrl,
   consumePrefetchedRace,
   consumePrefetchedStartlist,
+  fetchT0,
   getStartlist,
   getX,
-  prefetchRaceData,
 } from "../helpers/t0api.ts";
+import {
+  type ChunkManifestResponse,
+  type RaceMachineFetchers,
+  RaceStateMachine,
+} from "../timing/race_machine.ts";
 import {
   context,
   raceContext,
@@ -18,7 +24,7 @@ import { t0Icon } from "./icon.ts";
 import { html, LitElement } from "lit";
 import { consume, provide } from "@lit/context";
 import { customElement, query, state } from "lit/decorators.js";
-import type { Starter } from "t0/server/types.ts";
+import type { Race, Starter } from "t0/server/types.ts";
 import type { T0AthleteDialog } from "./t0-athlete-dialog.ts";
 
 export const racePhaseTab = (
@@ -99,6 +105,9 @@ export class T0Race extends LitElement {
 
   @query("#t0-race-info-dialog")
   accessor #infoDialog!: HTMLDialogElement;
+
+  #machine: RaceStateMachine | null = null;
+  #unsubscribeMachine: (() => void) | null = null;
 
   #filters: RaceFilterState = {
     query: "",
@@ -197,24 +206,30 @@ export class T0Race extends LitElement {
     const id = this.getAttribute("id");
     try {
       if (id) {
-        if (this.activeTab === "results" || this.activeTab === "debug") {
-          prefetchRaceData(id, true);
-        }
         const [meta, athletes] = await Promise.all([
-          consumePrefetchedRace(id) ?? getX("race", id),
+          consumePrefetchedRace(id) ?? getX<Race>("race", id),
           consumePrefetchedStartlist(id) ?? getStartlist(id),
         ]);
         if (meta) {
-          const athleteById = new Map<string, Starter>(
-            athletes.map((a) => [a.id, a]),
-          );
-          const raceObj: T0RaceContext = {
-            ...meta,
-            athletes,
-            athleteById,
-            filters: this.#filters,
-            updateFilters: this.#updateFilters,
+          const machine = new RaceStateMachine(meta as Race, athletes);
+          this.#machine = machine;
+
+          const buildContext = (): T0RaceContext => {
+            const liveAthletes = [...machine.getAthletes()];
+            return {
+              ...meta,
+              athletes: liveAthletes,
+              athleteById: new Map<string, Starter>(
+                liveAthletes.map((a) => [a.id, a]),
+              ),
+              filters: this.#filters,
+              updateFilters: this.#updateFilters,
+              machine,
+              machineVersion: machine.version,
+            };
           };
+
+          const raceObj = buildContext();
           this.race = raceObj;
           if (
             isFutureRace(raceObj) &&
@@ -222,6 +237,40 @@ export class T0Race extends LitElement {
           ) {
             this.activeTab = "startlist";
           }
+
+          this.#unsubscribeMachine = machine.subscribe(() => {
+            this.race = buildContext();
+          });
+
+          const fetchers: RaceMachineFetchers = {
+            fetchChunkManifest: async (raceId, afterSeq, signal) => {
+              const res = await fetch(
+                apiUrl(`/race/${raceId}/chunks?after=${afterSeq}`),
+                { signal },
+              );
+              if (!res.ok) return null;
+              return (await res.json()) as ChunkManifestResponse;
+            },
+            fetchSignalChunkNdjson: async (raceId, name, signal) => {
+              const res = await fetchT0(`/race/${raceId}/signal/${name}`, {
+                signal,
+              });
+              if (!res.ok) return null;
+              return await res.text();
+            },
+            fetchLegacyLiveSnapshot: async (raceId, signal) => {
+              const res = await fetchT0(`/live/${raceId}/snapshot`, { signal });
+              if (!res.ok) return null;
+              return await res.text();
+            },
+            fetchLegacyTimesSnapshot: async (raceId, signal) => {
+              const res = await fetchT0(`/times/${raceId}`, { signal });
+              if (!res.ok) return null;
+              return await res.text();
+            },
+          };
+
+          machine.start(fetchers);
         } else {
           this.#notFound = true;
         }
@@ -391,6 +440,10 @@ export class T0Race extends LitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.#unsubscribeMachine?.();
+    this.#unsubscribeMachine = null;
+    this.#machine?.stop();
+    this.#machine = null;
     this.removeEventListener("t0-open-athlete", this.#handleOpenAthlete);
     this.removeEventListener("t0-navigate-filter", this.#handleNavigateFilter);
   }

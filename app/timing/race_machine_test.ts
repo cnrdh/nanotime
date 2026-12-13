@@ -1,0 +1,291 @@
+import "../../server/helpers/temporal_polyfill.ts";
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { InMemoryStorage } from "../../server/storage/memory.ts";
+import { buildRaceTimesNdjson } from "../../server/storage/r2_snapshots.ts";
+import { buildRaceDualChunks } from "../../server/storage/signal_chunks.ts";
+import type { Race, Starter } from "../../server/types.ts";
+import { RaceStateMachine } from "./race_machine.ts";
+
+const zdtNs = (iso: string): bigint =>
+  Temporal.ZonedDateTime.from(iso).epochNanoseconds;
+
+const makeRace = (): Race => ({
+  id: "race-c2-test",
+  name: "Adventsrennet Test",
+  active: {
+    from: "2026-12-12T11:00:00+01:00[Europe/Oslo]" as unknown as Temporal.ZonedDateTime,
+    until: "2026-12-12T15:00:00+01:00[Europe/Oslo]" as unknown as Temporal.ZonedDateTime,
+    timeZone: "Europe/Oslo",
+  },
+  timers: [
+    { id: "876300011", serial: 876300011, name: "Passering", role: "pass" },
+    { id: "876200564", serial: 876200564, name: "Mål", role: "finish" },
+  ] as Race["timers"],
+  groups: [
+    {
+      name: "5 km",
+      timers: [
+        { id: "pass-1", name: "2.5 km", role: "pass", ids: ["876300011"], km: 2.5 },
+        { id: "finish", name: "Mål", role: "finish", ids: ["876200564"], km: 5 },
+      ],
+    },
+  ] as Race["groups"],
+  classes: [],
+  courses: [],
+  orgs: [],
+  starts: [],
+  updated: "2026-12-12T12:00:00Z",
+} as unknown as Race);
+
+const makeStarters = (): Starter[] => [
+  {
+    id: "ath-1",
+    bib: 15,
+    gn: "Martine",
+    fn: "Nitteberg",
+    cat: "J 16 år",
+    group: "5 km",
+    club: "Senja Ski",
+    tags: ["4383071"],
+    startplanned: "11:07:30",
+    start: zdtNs("2026-12-12T11:07:29.952+01:00[Europe/Oslo]"),
+  },
+  {
+    id: "ath-2",
+    bib: 16,
+    gn: "Ola",
+    fn: "Nordmann",
+    cat: "G 16 år",
+    group: "5 km",
+    club: "Kvaløysletta",
+    tags: ["4000002"],
+    startplanned: "11:08:00",
+  },
+  {
+    id: "ath-3",
+    bib: 17,
+    gn: "Kari",
+    fn: "Hansen",
+    cat: "J 16 år",
+    group: "5 km",
+    club: "Tromsø",
+    tags: [],
+    startplanned: "11:08:30",
+  },
+];
+
+describe("RaceStateMachine C2 unified results & event replay", () => {
+  it("matches server buildRaceTimesNdjson 100% when replaying signal/*.ndjson chunks", async () => {
+    const storage = new InMemoryStorage();
+    const race = makeRace();
+    const starters = makeStarters();
+
+    await storage.saveRace(race);
+    for (const s of starters) {
+      await storage.saveRaceAthlete(race.id, s);
+    }
+
+    // Pre-start warmup read (must be ignored), split pass, and finish pass for ath-1
+    await storage.saveRaceTagSignal({
+      raceId: race.id,
+      tag: "4383071",
+      timer: "876300011",
+      seq: 1n,
+      ns: zdtNs("2026-12-12T11:02:00.000+01:00[Europe/Oslo]"),
+      id: "pre-1",
+      code: 70,
+    });
+    await storage.saveRaceTagSignal({
+      raceId: race.id,
+      tag: "4383071",
+      timer: "876300011",
+      seq: 2n,
+      ns: zdtNs("2026-12-12T11:16:30.123+01:00[Europe/Oslo]"),
+      id: "split-1",
+      code: 70,
+    });
+    await storage.saveRaceTagSignal({
+      raceId: race.id,
+      tag: "4383071",
+      timer: "876200564",
+      seq: 3n,
+      ns: zdtNs("2026-12-12T11:25:42.049+01:00[Europe/Oslo]"),
+      id: "fin-1",
+      code: 248,
+    });
+
+    // Server precomputed times.ndjson
+    const serverNdjson = await buildRaceTimesNdjson(race, storage);
+    const serverRows = new Map(
+      serverNdjson
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as Record<string, unknown>)
+        .map((r) => [String(r.id), r]),
+    );
+
+    // Client RaceStateMachine replaying built signal/*.ndjson chunks
+    const chunks = await buildRaceDualChunks(race, storage);
+    assert.ok(chunks.length >= 1);
+
+    const machine = new RaceStateMachine(race, starters);
+    for (const c of chunks) {
+      machine.applySignalNdjson(c.signalBody);
+    }
+
+    const clientResults = machine.getResults();
+    assert.equal(clientResults.size, serverRows.size);
+
+    for (const [id, srv] of serverRows) {
+      const cli = clientResults.get(id);
+      assert.ok(cli, `Missing client result for ${id}`);
+      assert.equal(cli.status, srv.status);
+      assert.equal(cli.start, srv.start);
+      assert.equal(cli.finish, srv.finish);
+      assert.equal(cli.used, srv.used);
+      assert.equal(cli.passes.length, (srv.passes as unknown[]).length);
+      for (let i = 0; i < cli.passes.length; i++) {
+        const sp = (srv.passes as Record<string, unknown>[])[i];
+        const cp = cli.passes[i];
+        assert.equal(cp.elapsed, sp.elapsed);
+        assert.equal(cp.pass?.ns, (sp.pass as { ns?: string } | undefined)?.ns);
+      }
+    }
+
+    // All 3 raw signals (including pre-start warmup) are visible in ath-1's audit list
+    assert.equal(machine.getAthleteResult("ath-1")?.allSignals.length, 3);
+  });
+
+  it("handles camera pass, retroactive chip link, start override, flag, and void events live", () => {
+    const race = makeRace();
+    const starters = makeStarters();
+    const machine = new RaceStateMachine(race, starters);
+
+    // Unlinked chip 4999999 crosses finish before operator links it to ath-3
+    const chipPassNs = zdtNs("2026-12-12T11:28:30.500+01:00[Europe/Oslo]").toString();
+    machine.applySignalEvents([
+      {
+        v: 1,
+        id: "emit:876200564:99",
+        ns: chipPassNs,
+        at: "2026-12-12T10:28:30Z",
+        by: "emit:876200564",
+        src: "emit",
+        op: "pass",
+        timer: "876200564",
+        tag: "4999999",
+        seq: 99,
+      },
+    ]);
+    assert.equal(machine.getAthleteResult("ath-3")?.finish, null);
+
+    // Operator retroactively links chip 4999999 to ath-3
+    machine.ingestLocalEvents([
+      {
+        v: 1,
+        id: "op-tag-1",
+        ns: zdtNs("2026-12-12T11:30:00.000+01:00[Europe/Oslo]").toString(),
+        at: "2026-12-12T10:30:00Z",
+        by: "admin@nanotime.app",
+        src: "manual",
+        op: "tag",
+        athleteId: "ath-3",
+        add: ["4999999"],
+        note: "Spare chip",
+      },
+    ]);
+
+    const ath3AfterTag = machine.getAthleteResult("ath-3");
+    assert.equal(ath3AfterTag?.used, "PT20M0.5S");
+    assert.equal(machine.events.length, 1);
+    assert.equal(machine.events[0].athlete.id, "ath-3");
+
+    // Operator records camera finish for ath-2 (no timer serial, only station: "finish")
+    machine.ingestLocalEvents([
+      {
+        v: 1,
+        id: "cam-fin-2",
+        ns: zdtNs("2026-12-12T11:23:00.250+01:00[Europe/Oslo]").toString(),
+        at: "2026-12-12T10:23:05Z",
+        by: "camera@nanotime.app",
+        src: "camera",
+        op: "pass",
+        athleteId: "ath-2",
+        station: "finish",
+        note: "Photo finish",
+      },
+    ]);
+    assert.equal(machine.getAthleteResult("ath-2")?.used, "PT15M0.25S");
+
+    // Operator overrides start time for ath-2 (+5s later) -> elapsed shrinks by 5s
+    machine.ingestLocalEvents([
+      {
+        v: 1,
+        id: "op-start-2",
+        ns: zdtNs("2026-12-12T11:08:05.000+01:00[Europe/Oslo]").toString(),
+        at: "2026-12-12T10:24:00Z",
+        by: "admin@nanotime.app",
+        src: "manual",
+        op: "start",
+        athleteId: "ath-2",
+      },
+    ]);
+    assert.equal(machine.getAthleteResult("ath-2")?.used, "PT14M55.25S");
+
+    // Operator voids the camera finish -> finish cleared, audit keeps voided signal
+    machine.ingestLocalEvents([
+      {
+        v: 1,
+        id: "op-void-2",
+        ns: zdtNs("2026-12-12T11:25:00.000+01:00[Europe/Oslo]").toString(),
+        at: "2026-12-12T10:25:00Z",
+        by: "admin@nanotime.app",
+        src: "manual",
+        op: "void",
+        target: "cam-fin-2",
+        note: "Wrong bib",
+      },
+    ]);
+    const ath2Voided = machine.getAthleteResult("ath-2");
+    assert.equal(ath2Voided?.finish, null);
+    assert.equal(ath2Voided?.used, null);
+    assert.equal(ath2Voided?.allSignals.find((s) => s.eventId === "cam-fin-2")?.voided, true);
+
+    // Operator sets DNS flag on ath-2
+    machine.ingestLocalEvents([
+      {
+        v: 1,
+        id: "op-flag-2",
+        ns: zdtNs("2026-12-12T11:26:00.000+01:00[Europe/Oslo]").toString(),
+        at: "2026-12-12T10:26:00Z",
+        by: "admin@nanotime.app",
+        src: "manual",
+        op: "flag",
+        athleteId: "ath-2",
+        status: "DNS",
+      },
+    ]);
+    assert.equal(machine.getAthlete("ath-2")?.status, "DNS");
+    assert.equal(machine.getAthleteResult("ath-2")?.status, "DNS");
+  });
+
+  it("supports legacy precomputed times.ndjson fallback for races without signal chunks", () => {
+    const race = makeRace();
+    const starters = makeStarters();
+    const machine = new RaceStateMachine(race, starters);
+
+    const legacyLine = JSON.stringify({
+      id: "ath-2",
+      athlete: "ath-2",
+      status: null,
+      start: "2026-12-12T11:08:00+01:00[Europe/Oslo]",
+      finish: "2026-12-12T11:22:10.5+01:00[Europe/Oslo]",
+      used: "PT14M10.5S",
+      passes: [],
+    });
+    const loaded = machine.applyLegacyTimesNdjson(legacyLine + "\n");
+    assert.equal(loaded, 1);
+    assert.equal(machine.getAthleteResult("ath-2")?.used, "PT14M10.5S");
+  });
+});

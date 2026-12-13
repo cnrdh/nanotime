@@ -1,5 +1,6 @@
 import { createContext } from "@lit/context";
 import type { Race, Starter } from "t0/server/types.ts";
+import type { RaceStateMachine } from "../timing/race_machine.ts";
 
 export interface AuthUser {
   sub: string;
@@ -38,6 +39,8 @@ export interface T0RaceContext extends Partial<Race> {
   athleteById?: Map<string, Starter>;
   filters?: RaceFilterState;
   updateFilters?: (patch: Partial<RaceFilterState>) => void;
+  machine?: RaceStateMachine;
+  machineVersion?: number;
 }
 export const context = createContext<T0AppContext>(Symbol.for("t0-app"));
 export const raceContext = createContext<T0RaceContext>(Symbol.for("t0-race"));

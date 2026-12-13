@@ -194,7 +194,9 @@ export class T0Live extends LitElement {
     this.#src = null;
     this.#machineUnsub?.();
     this.#machineUnsub = null;
-    this.#machine?.stop();
+    if (this.#machine && this.#machine !== this.race?.machine) {
+      this.#machine.stop();
+    }
     this.#machine = null;
     this.#machineCursor = 0;
     if (this.#burstTimer !== null) {
@@ -307,15 +309,27 @@ export class T0Live extends LitElement {
     this.#renderCount = 0;
 
     if (this.#mode === "live") {
-      const machine = new RaceStateMachine(
+      const shared = this.race?.machine;
+      const machine = shared ?? new RaceStateMachine(
         this.race as Race,
         this.race.athletes ?? [],
       );
       this.#machine = machine;
       this.#machineCursor = 0;
-      this.#machineUnsub = machine.subscribe(() => {
+
+      const syncFromMachine = () => {
         this.#connected = machine.connected;
         const events = machine.events;
+        // If a retroactive void/tag/start rebuilt machine.events, reset cursor cleanly
+        if (events.length < this.#machineCursor) {
+          this.#received.clear();
+          this.#messages = new Map();
+          this.#messagesByGroup = new Map();
+          this.#catRanksCache.clear();
+          this.#groupRanksCache.clear();
+          this.#total = 0;
+          this.#machineCursor = 0;
+        }
         let added = 0;
         while (this.#machineCursor < events.length) {
           const ev = events[this.#machineCursor++];
@@ -334,8 +348,57 @@ export class T0Live extends LitElement {
         if (added > 0 || machine.hydrated) {
           this.#scheduleFlush();
         }
-      });
-      machine.start(this.#createMachineFetchers());
+      };
+
+      this.#machineUnsub = machine.subscribe(syncFromMachine);
+      if (shared) {
+        syncFromMachine();
+      } else {
+        machine.start(this.#createMachineFetchers());
+      }
+      return;
+    }
+
+    // Local replay directly from shared RaceStateMachine (0 Worker SSE connections!)
+    const sharedForSim = this.race?.machine;
+    if (sharedForSim) {
+      const beginLocalReplay = () => {
+        if (sharedForSim.events.length === 0) {
+          this.#replayDone = true;
+          this.#connected = false;
+          this.#scheduleFlush();
+          return;
+        }
+        const snapshot = [...sharedForSim.events];
+        this.#connected = true;
+        let idx = 0;
+        const step = () => {
+          if (idx >= snapshot.length) {
+            this.#replayDone = true;
+            this.#connected = false;
+            this.#burstTimer = null;
+            this.#scheduleFlush();
+            return;
+          }
+          const ev = snapshot[idx++];
+          this.#ingestPayload(ev as unknown as Record<string, unknown>, ev.eventId);
+          this.#scheduleFlush();
+          this.#burstTimer = setTimeout(step, 250);
+        };
+        step();
+      };
+
+      if (sharedForSim.hydrated) {
+        beginLocalReplay();
+      } else {
+        this.#machine = sharedForSim;
+        this.#machineUnsub = sharedForSim.subscribe(() => {
+          if (!sharedForSim.hydrated) return;
+          this.#machineUnsub?.();
+          this.#machineUnsub = null;
+          beginLocalReplay();
+        });
+      }
       return;
     }
 
