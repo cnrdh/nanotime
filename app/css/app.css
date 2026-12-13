@@ -1324,14 +1324,62 @@ t0-debug-details {
   user-select: all;
 }
 
+.t0-compact-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.t0-compact-table .t0-col-nowrap {
+  width: auto;
+}
+
+.t0-compact-col-rank {
+  width: 3rem;
+}
+
+.t0-compact-col-bib {
+  width: 3.25rem;
+}
+
+.t0-compact-col-name {
+  width: auto;
+}
+
+.t0-compact-col-club {
+  width: 32%;
+}
+
+.t0-compact-col-time {
+  width: 6.25rem;
+}
+
+.t0-compact-col-behind {
+  width: 6.25rem;
+}
+
+.t0-compact-col-gap {
+  width: 4.5rem;
+}
+
+.t0-compact-col-start {
+  width: 9.5rem;
+}
+
+.t0-compact-table .t0-col-grow,
+.t0-compact-club {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .t0-compact-name {
   display: inline-grid;
   grid-auto-flow: column;
-  grid-template-columns: minmax(0, max-content);
-  grid-auto-columns: max-content;
+  grid-auto-columns: auto;
   justify-content: start;
   align-items: baseline;
   gap: 0.35rem;
+  max-width: 100%;
   min-width: 0;
 }
 
@@ -1582,8 +1630,18 @@ t0-debug-details {
     padding: 0.32rem 0.45rem;
   }
   .t0-compact-club,
-  .t0-compact-gap {
+  .t0-compact-gap,
+  .t0-compact-col-club,
+  .t0-compact-col-gap {
     display: none;
+    width: 0;
+  }
+  .t0-compact-col-time,
+  .t0-compact-col-behind {
+    width: 5.25rem;
+  }
+  .t0-compact-col-start {
+    width: 8rem;
   }
   .t0-facet-bar .t0-chip-group {
     justify-self: start !important;

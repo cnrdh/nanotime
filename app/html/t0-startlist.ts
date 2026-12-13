@@ -440,6 +440,12 @@ export class T0Startlist extends LitElement {
               ? html`
                 <div class="t0-table-wrap">
                   <table class="t0-table t0-compact-table">
+                    <colgroup>
+                      <col class="t0-compact-col-bib" />
+                      <col class="t0-compact-col-name" />
+                      <col class="t0-compact-col-club" />
+                      <col class="t0-compact-col-start" />
+                    </colgroup>
                     <tbody>
                       ${athletes.map((m, i) =>
                         startlistCompactRow(

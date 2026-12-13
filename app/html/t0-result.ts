@@ -649,6 +649,14 @@ export class T0Result extends LitElement {
                 ? html`
                   <div class="t0-table-wrap">
                     <table class="t0-table t0-compact-table">
+                      <colgroup>
+                        <col class="t0-compact-col-rank" />
+                        <col class="t0-compact-col-name" />
+                        <col class="t0-compact-col-club" />
+                        <col class="t0-compact-col-time" />
+                        <col class="t0-compact-col-behind" />
+                        <col class="t0-compact-col-gap" />
+                      </colgroup>
                       <tbody>
                         ${(() => {
                           const isFinishView = !this.#selectedStation ||
