@@ -17,7 +17,13 @@ import {
   getNdjson,
 } from "../helpers/t0api.ts";
 import type { ClientAthleteTimeEntry } from "../timing/race_machine.ts";
-import { formatDurationHhMmSs } from "../helpers/duration.ts";
+import {
+  decimalsForResolutionMs,
+  formatDurationAtResolution,
+  formatDurationHhMmSs,
+  raceResolutionMs,
+  truncateMsToResolution,
+} from "../helpers/duration.ts";
 import { isSectionActiveNow } from "../helpers/active.ts";
 import { t } from "../helpers/language.ts";
 import { t0Icon } from "./icon.ts";
@@ -230,8 +236,9 @@ export class T0Result extends LitElement {
         withSelectedTime as unknown as Starter[],
       ) as Map<string, ResultRow[]>;
     }
+    const resolutionMs = raceResolutionMs(this.race);
     for (const list of this.#results.values()) {
-      let prevTenths: number | null = null;
+      let prevBucket: number | null = null;
       let prevRank = 0;
       for (let idx = 0; idx < list.length; idx++) {
         const row = list[idx];
@@ -239,14 +246,15 @@ export class T0Result extends LitElement {
           row.rank = null;
           continue;
         }
-        const tenths = Math.floor(
-          row.used.total({ unit: "milliseconds" }) / 100,
+        const bucket = truncateMsToResolution(
+          row.used.total({ unit: "milliseconds" }),
+          resolutionMs,
         );
-        const rank = prevTenths !== null && tenths === prevTenths
+        const rank = prevBucket !== null && bucket === prevBucket
           ? prevRank
           : idx + 1;
         row.rank = rank;
-        prevTenths = tenths;
+        prevBucket = bucket;
         prevRank = rank;
       }
     }
@@ -658,6 +666,7 @@ export class T0Result extends LitElement {
                       </colgroup>
                       <tbody>
                         ${(() => {
+                          const resolutionMs = raceResolutionMs(this.race);
                           const isFinishView = !this.#selectedStation ||
                             this.#selectedStation.toLowerCase() === "mål" ||
                             this.#selectedStation.toLowerCase() === "finish";
@@ -669,6 +678,7 @@ export class T0Result extends LitElement {
                               this.#groupBy === "group",
                               isFinishView,
                               resolveResultKm(this.race, m.group, this.#selectedStation),
+                              resolutionMs,
                             )
                           );
                         })()}
@@ -679,6 +689,7 @@ export class T0Result extends LitElement {
                 : html`
                   <div class="t0-athlete-list text-sm sm:text-base">
                     ${(() => {
+                      const resolutionMs = raceResolutionMs(this.race);
                       const isFinishView = !this.#selectedStation ||
                         this.#selectedStation.toLowerCase() === "mål" ||
                         this.#selectedStation.toLowerCase() === "finish";
@@ -690,6 +701,7 @@ export class T0Result extends LitElement {
                           this.#groupBy === "group",
                           isFinishView,
                           resolveResultKm(this.race, m.group, this.#selectedStation),
+                          resolutionMs,
                         )
                       );
                     })()}
@@ -753,13 +765,18 @@ const openAthlete = (e: Event, athlete: Starter, rank: number | null = null) => 
 const formatBehind = (
   used: Temporal.Duration | null,
   leaderUsed: Temporal.Duration | null,
+  resolutionMs: number,
 ): string | null => {
   if (!used || !leaderUsed) return null;
-  const diffMs = Math.floor(used.total({ unit: "milliseconds" }) / 100) * 100 -
-    Math.floor(leaderUsed.total({ unit: "milliseconds" }) / 100) * 100;
+  const diffMs =
+    truncateMsToResolution(used.total({ unit: "milliseconds" }), resolutionMs) -
+    truncateMsToResolution(
+      leaderUsed.total({ unit: "milliseconds" }),
+      resolutionMs,
+    );
   if (diffMs <= 0) return null;
   const dur = Temporal.Duration.from({ milliseconds: diffMs });
-  return `+${formatDurationHhMmSs(dur, 1)}`;
+  return `+${formatDurationHhMmSs(dur, decimalsForResolutionMs(resolutionMs))}`;
 };
 
 const formatClockTooltip = (zdtStr?: string | null): string => {
@@ -863,6 +880,7 @@ const resultRow = (
   showCat = false,
   showMedals = true,
   km: number | null = null,
+  resolutionMs = 100,
 ) => {
   const {
     bib,
@@ -886,7 +904,9 @@ const resultRow = (
     : rank !== null
     ? String(rank)
     : "";
-  const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
+  const behind = rank && rank > 1
+    ? formatBehind(used, leaderUsed, resolutionMs)
+    : null;
   const pctInfo = computePctBehind(used, leaderUsed);
   const speedPace = formatSpeedPace(used, km, lang);
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
@@ -921,7 +941,7 @@ const resultRow = (
         title="${clockTip}"
         style="display: grid; justify-items: end; gap: 0.08rem; font-variant-numeric: tabular-nums;"
       >
-        <span class="${behind ? "text-xs sm:text-sm t0-result-time-sub" : "text-sm sm:text-base font-medium"}">${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}</span>
+        <span class="${behind ? "text-xs sm:text-sm t0-result-time-sub" : "text-sm sm:text-base font-medium"}">${used ? formatDurationAtResolution(used, resolutionMs) : flagLabel ?? ""}</span>
         ${behind
           ? html`<span class="text-sm sm:text-base t0-result-behind">${behind}</span>`
           : null}
@@ -938,6 +958,7 @@ const resultCompactRow = (
   showCat = false,
   showMedals = true,
   km: number | null = null,
+  resolutionMs = 100,
 ) => {
   const { bib, gn, fn, club, team, country, cat, used, clockTime, resultStatus } =
     row;
@@ -951,7 +972,9 @@ const resultCompactRow = (
     : rank !== null
     ? String(rank)
     : "";
-  const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
+  const behind = rank && rank > 1
+    ? formatBehind(used, leaderUsed, resolutionMs)
+    : null;
   const pctInfo = computePctBehind(used, leaderUsed);
   const speedPace = formatSpeedPace(used, km, lang);
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
@@ -995,7 +1018,7 @@ const resultCompactRow = (
         title="${timeTip}"
         style="font-variant-numeric: tabular-nums;"
       >
-        ${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}
+        ${used ? formatDurationAtResolution(used, resolutionMs) : flagLabel ?? ""}
       </td>
     </tr>
   `;

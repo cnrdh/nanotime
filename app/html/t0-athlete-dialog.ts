@@ -5,7 +5,12 @@ import type { Starter } from "t0/server/types.ts";
 import type { T0RaceContext } from "./context.ts";
 import { getNdjson } from "../helpers/t0api.ts";
 import { countryName, iocFlag } from "../helpers/country.ts";
-import { formatDurationHhMmSs } from "../helpers/duration.ts";
+import {
+  formatDurationAtResolution,
+  formatMsAtResolution,
+  raceResolutionMs,
+  truncateMsToResolution,
+} from "../helpers/duration.ts";
 import { t } from "../helpers/language.ts";
 import { racePhaseTab } from "./t0-race.ts";
 
@@ -99,19 +104,6 @@ const toMs = (iso?: string | null): number | null => {
   }
 };
 
-const fmtMs = (ms: number | null): string => {
-  if (ms === null || !Number.isFinite(ms) || ms < 0) return "—";
-  const roundedTenths = Math.floor(ms / 100);
-  const tenths = roundedTenths % 10;
-  const totalSec = Math.floor(roundedTenths / 10);
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  const mm = String(m).padStart(2, "0");
-  const ss = String(s).padStart(2, "0");
-  return h > 0 ? `${h}:${mm}:${ss}.${tenths}` : `${mm}:${ss}.${tenths}`;
-};
-
 const fmtSpeedPace = (
   km: number | null,
   ms: number | null,
@@ -203,15 +195,19 @@ const fmtRankSummary = (s: RankStanding): string => {
 const computeStanding = (
   entries: { id: string; ms: number }[],
   targetId: string,
+  resolutionMs: number,
 ): RankStanding | null => {
   if (entries.length === 0) return null;
   const sorted = [...entries].sort((a, b) => a.ms - b.ms);
   const idx = sorted.findIndex((e) => e.id === targetId);
   if (idx < 0) return null;
-  const targetMs = sorted[idx].ms;
-  // Competition ranking (1, 1, 3) for ties
+  const targetTrunc = truncateMsToResolution(sorted[idx].ms, resolutionMs);
+  // Competition ranking (1, 1, 3) for ties at the race's public resolution
   let rank = idx + 1;
-  while (rank > 1 && sorted[rank - 2].ms === targetMs) {
+  while (
+    rank > 1 &&
+    truncateMsToResolution(sorted[rank - 2].ms, resolutionMs) === targetTrunc
+  ) {
     rank--;
   }
   return { rank, total: sorted.length };
@@ -287,11 +283,20 @@ export class T0AthleteDialog extends LitElement {
         .map((r) => ({ id: r.id, ms: toMs(r.used) }))
         .filter((r): r is { id: string; ms: number } => r.ms !== null);
 
-    const totalFin = computeStanding(toFinishList(groupRows), athlete.id);
+    const resolutionMs = raceResolutionMs(race);
+    const totalFin = computeStanding(
+      toFinishList(groupRows),
+      athlete.id,
+      resolutionMs,
+    );
     const genderFin = sameGenderIds.size > 0
-      ? computeStanding(toFinishList(genderRows), athlete.id)
+      ? computeStanding(toFinishList(genderRows), athlete.id, resolutionMs)
       : null;
-    const classFin = computeStanding(toFinishList(classRows), athlete.id);
+    const classFin = computeStanding(
+      toFinishList(classRows),
+      athlete.id,
+      resolutionMs,
+    );
 
     this.#rankTotal = totalFin
       ? { rank: totalFin.rank, total: sameGroupIds.size }
@@ -363,12 +368,24 @@ export class T0AthleteDialog extends LitElement {
         cumMs,
         cumIso: p.elapsed,
         legMs,
-        rankTotal: computeStanding(collectCum(groupRows), athlete.id),
+        rankTotal: computeStanding(
+          collectCum(groupRows),
+          athlete.id,
+          resolutionMs,
+        ),
         rankGender: sameGenderIds.size > 0
-          ? computeStanding(collectCum(genderRows), athlete.id)
+          ? computeStanding(collectCum(genderRows), athlete.id, resolutionMs)
           : null,
-        rankClass: computeStanding(collectCum(classRows), athlete.id),
-        legRankClass: computeStanding(collectLeg(classRows), athlete.id),
+        rankClass: computeStanding(
+          collectCum(classRows),
+          athlete.id,
+          resolutionMs,
+        ),
+        legRankClass: computeStanding(
+          collectLeg(classRows),
+          athlete.id,
+          resolutionMs,
+        ),
       });
     }
 
@@ -460,8 +477,9 @@ export class T0AthleteDialog extends LitElement {
     const allSignals = td?.allSignals ?? [];
     const status = ath?.status ?? td?.status ?? "";
     const explicitFlags = new Set(["DNS", "DNF", "DSQ", "LPD", "COM"]);
+    const resolutionMs = raceResolutionMs(this.#race);
     const displayResult = td?.used
-      ? formatDurationHhMmSs(td.used, 1)
+      ? formatDurationAtResolution(td.used, resolutionMs)
       : explicitFlags.has(status)
       ? (status === "COM" ? t("common.completed", lang) : status)
       : "";
@@ -717,7 +735,7 @@ export class T0AthleteDialog extends LitElement {
 
                             <div style="display: grid; justify-items: end; gap: 0.1rem;">
                               <span class="mono text-sm sm:text-base font-medium" style="font-variant-numeric: tabular-nums;">
-                                ${row.cumIso ? formatDurationHhMmSs(row.cumIso, 1) : "—"}
+                                ${row.cumIso ? formatDurationAtResolution(row.cumIso, resolutionMs) : "—"}
                               </span>
                               ${cumPace
                                 ? html`
@@ -737,7 +755,7 @@ export class T0AthleteDialog extends LitElement {
                                 style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.35rem;"
                               >
                                 <span class="mono text-sm sm:text-base" style="font-variant-numeric: tabular-nums;">
-                                  ${fmtMs(row.legMs)}
+                                  ${formatMsAtResolution(row.legMs, resolutionMs)}
                                 </span>
                                 ${row.legRankClass
                                   ? html`
