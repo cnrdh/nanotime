@@ -109,6 +109,8 @@ export class T0Race extends LitElement {
 
   #machine: RaceStateMachine | null = null;
   #unsubscribeMachine: (() => void) | null = null;
+  #savedDocumentTitle: string | null = null;
+  #printMql: MediaQueryList | null = null;
 
   #filters: RaceFilterState = {
     query: "",
@@ -201,10 +203,43 @@ export class T0Race extends LitElement {
     this.#selectTab(detail.tab ?? racePhaseTab(this.race));
   };
 
+  #handleBeforePrint = () => {
+    if (!this.race?.name || typeof document === "undefined") return;
+    if (this.#savedDocumentTitle === null) {
+      this.#savedDocumentTitle = document.title;
+    }
+    const lang = this.context?.lang ?? this.lang ?? "nb";
+    const isFuture = isFutureRace(this.race);
+    const activeTab: PrintTab =
+      isFuture && (this.activeTab === "results" || this.activeTab === "live")
+        ? "startlist"
+        : this.activeTab;
+    const filename = formatPrintFilename(this.race, activeTab, lang);
+    if (filename) document.title = filename;
+  };
+
+  #handleAfterPrint = () => {
+    if (this.#savedDocumentTitle !== null && typeof document !== "undefined") {
+      document.title = this.#savedDocumentTitle;
+      this.#savedDocumentTitle = null;
+    }
+  };
+
+  #handlePrintMediaChange = (e: MediaQueryListEvent) => {
+    if (e.matches) this.#handleBeforePrint();
+    else this.#handleAfterPrint();
+  };
+
   override async connectedCallback() {
     super.connectedCallback();
     this.addEventListener("t0-open-athlete", this.#handleOpenAthlete);
     this.addEventListener("t0-navigate-filter", this.#handleNavigateFilter);
+    globalThis.addEventListener?.("beforeprint", this.#handleBeforePrint);
+    globalThis.addEventListener?.("afterprint", this.#handleAfterPrint);
+    if (typeof globalThis.matchMedia === "function") {
+      this.#printMql = globalThis.matchMedia("print");
+      this.#printMql.addEventListener?.("change", this.#handlePrintMediaChange);
+    }
 
     this.#readFiltersFromUrl();
 
@@ -465,6 +500,11 @@ export class T0Race extends LitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.#handleAfterPrint();
+    globalThis.removeEventListener?.("beforeprint", this.#handleBeforePrint);
+    globalThis.removeEventListener?.("afterprint", this.#handleAfterPrint);
+    this.#printMql?.removeEventListener?.("change", this.#handlePrintMediaChange);
+    this.#printMql = null;
     this.#unsubscribeMachine?.();
     this.#unsubscribeMachine = null;
     this.#machine?.stop();
@@ -542,6 +582,19 @@ const printDocTitle = (activeTab: PrintTab, lang: string): string =>
     : activeTab === "debug"
     ? t("nav.debug", lang)
     : t("nav.results", lang);
+
+const sanitizeFilenamePart = (s: string): string =>
+  s.toLowerCase().replace(/\s+/g, "").replace(/[\\/:*?"<>|]+/g, "");
+
+const formatPrintFilename = (
+  race: T0RaceContext,
+  activeTab: PrintTab,
+  lang: string,
+): string => {
+  const raceSlug = sanitizeFilenamePart(race?.name ?? "");
+  const what = sanitizeFilenamePart(printDocTitle(activeTab, lang));
+  return [raceSlug, "nanotime", what].filter(Boolean).join("_");
+};
 
 const racePrintHeader = ({
   race,
