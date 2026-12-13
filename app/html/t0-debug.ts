@@ -48,6 +48,11 @@ const describeGatePort = (port: [number, number]): string => {
   return `${gateKind} ${stateText} (${g}-${s})`;
 };
 
+const shouldExpandByDefault = (row: DebugRowItem): boolean =>
+  row.phase === "unknown-chip" ||
+  row.phase === "pre-start" ||
+  (row.phase === "gate" && !row.athlete);
+
 const formatDelta = (deltaMs: number | null, used: string | null): string => {
   if (used) return formatDurationHhMmSs(used, 1);
   if (deltaMs === null || !Number.isFinite(deltaMs)) return "";
@@ -337,8 +342,7 @@ export class T0Debug extends LitElement {
     );
     for (const r of rows) {
       this.#seenIds.add(r.id);
-      // All debug rows are expanded by default -> preload raw Emit chunks (deduped per chunk)
-      if (r.rawRef) {
+      if (shouldExpandByDefault(r) && r.rawRef) {
         this.#ensureRawChunkLoaded(r.rawRef);
       }
     }
@@ -701,7 +705,7 @@ export class T0Debug extends LitElement {
                     <td class="t0-col-grow">
                       <details
                         class="t0-debug-details"
-                        open
+                        ?open="${shouldExpandByDefault(row)}"
                         @toggle="${(e: Event) => {
                           if (
                             (e.currentTarget as HTMLDetailsElement).open &&
