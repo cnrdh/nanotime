@@ -368,8 +368,8 @@ export class T0Debug extends LitElement {
                 <th>${t("debug.colClock", lang)}</th>
                 <th>${t("debug.colPhase", lang)}</th>
                 <th>${t("debug.colStation", lang)}</th>
-                <th>${t("debug.colChip", lang)}</th>
-                <th class="t0-col-grow">${t("debug.colAthlete", lang)}</th>
+                <th class="t0-col-num">${t("debug.colChip", lang)}</th>
+                <th class="t0-col-grow">${t("athlete.details", lang)}</th>
                 <th class="t0-col-num">Δ ${t("debug.colDelta", lang)}</th>
               </tr>
             </thead>
@@ -400,34 +400,33 @@ export class T0Debug extends LitElement {
                     <td class="t0-col-nowrap text-muted-foreground">
                       ${payload.station.name} (${payload.PostCode})
                     </td>
-                    <td class="t0-col-nowrap">${payload.TransponderNumber ?? "—"}</td>
+                    <td class="t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
+                      ${payload.TransponderNumber ?? "—"}
+                    </td>
                     <td class="t0-col-grow">
-                      ${ath
+                      <div>
+                        ${ath
+                          ? html`
+                            ${ath.gn} ${ath.fn}
+                            ${ath.bib !== undefined
+                              ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${ath.bib}">${ath.bib}</span>`
+                              : null}
+                            <span class="text-muted-foreground">(${ath.cat})</span>
+                          `
+                          : html`<span class="text-muted-foreground">${t("debug.unlinked", lang)}</span>`}
+                      </div>
+                      ${expanded
                         ? html`
-                          ${ath.gn} ${ath.fn}
-                          ${ath.bib !== undefined
-                            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${ath.bib}">${ath.bib}</span>`
-                            : null}
-                          <span class="text-muted-foreground">(${ath.cat})</span>
+                          <div class="t0-debug-raw-inline text-muted-foreground">
+                            <code>${payload.OriginalMessage}</code>
+                          </div>
                         `
-                        : html`<span class="text-muted-foreground">${t("debug.unlinked", lang)}</span>`}
+                        : null}
                     </td>
                     <td class="t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
                       ${formatDelta(payload.deltaMs, payload.used)}
                     </td>
                   </tr>
-                  ${expanded
-                    ? html`
-                      <tr class="t0-debug-raw-row">
-                        <td colspan="6">
-                          <div class="t0-debug-raw text-muted-foreground">
-                            <span class="t0-debug-raw-label">${t("debug.colRaw", lang)}:</span>
-                            <code>${payload.OriginalMessage}</code>
-                          </div>
-                        </td>
-                      </tr>
-                    `
-                    : null}
                 `;
               })}
             </tbody>

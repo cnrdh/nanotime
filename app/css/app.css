@@ -1223,24 +1223,15 @@ t0-header {
 }
 
 .t0-table tbody tr.t0-row-expanded td {
-  border-bottom-color: transparent;
+  vertical-align: top;
 }
 
-.t0-table tbody tr.t0-row-expanded td:first-child {
-  border-bottom-left-radius: 0;
-}
-
-.t0-table tbody tr.t0-row-expanded td:last-child {
-  border-bottom-right-radius: 0;
-}
-
-.t0-table tbody tr.t0-debug-raw-row td {
-  padding: 0;
-  background: var(--background);
-  border: 1px solid var(--border);
+.t0-debug-raw-inline {
+  margin-top: 0.35rem;
+  padding-top: 0.35rem;
   border-top: 1px dashed var(--border);
-  border-bottom-left-radius: var(--radius);
-  border-bottom-right-radius: var(--radius);
+  font-size: 0.72rem;
+  word-break: break-all;
 }
 
 .t0-compact-name {
