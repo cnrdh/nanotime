@@ -361,6 +361,71 @@ t0-topbar-actions {
   background: var(--secondary);
 }
 
+.t0-signin-dialog {
+  width: min(22rem, calc(100vw - 2rem));
+}
+
+.t0-signin-card {
+  display: grid;
+  gap: 1.15rem;
+  padding: 1.35rem 1.4rem 1.5rem;
+}
+
+.t0-signin-header {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.t0-signin-brand {
+  font-size: 1.2rem;
+  font-weight: 750;
+  letter-spacing: -0.04em;
+}
+
+.t0-signin-title {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.t0-signin-providers {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.t0-signin-provider {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: center;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 2.75rem;
+  padding: 0.6rem 1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.t0-signin-provider:hover {
+  background: var(--secondary);
+  border-color: var(--ring);
+}
+
+.t0-signin-provider:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
 .t0-icon-btn {
   display: grid;
   place-items: center;

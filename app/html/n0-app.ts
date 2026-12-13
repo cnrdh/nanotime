@@ -87,6 +87,7 @@ export class N0App extends LitElement {
     this.addEventListener("click", this.handleInject);
     globalThis.addEventListener("popstate", this.handlePopState);
     globalThis.addEventListener("languagechange", this.handleLanguageChange);
+    globalThis.addEventListener("message", this.handleAuthMessage);
     void this.#loadAuth();
   }
 
@@ -96,7 +97,15 @@ export class N0App extends LitElement {
     this.removeEventListener("click", this.handleInject);
     globalThis.removeEventListener("popstate", this.handlePopState);
     globalThis.removeEventListener("languagechange", this.handleLanguageChange);
+    globalThis.removeEventListener("message", this.handleAuthMessage);
   }
+
+  handleAuthMessage = (e: MessageEvent) => {
+    if (e.origin !== globalThis.location?.origin) return;
+    if (e.data?.type === "t0-auth-done") {
+      void this.#loadAuth();
+    }
+  };
 
   async #loadAuth() {
     try {

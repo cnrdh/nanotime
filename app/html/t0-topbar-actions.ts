@@ -1,5 +1,5 @@
 import { html, LitElement } from "lit";
-import { customElement, state } from "lit/decorators.js";
+import { customElement, query, state } from "lit/decorators.js";
 import { consume } from "@lit/context";
 import { context, type T0AppContext } from "./context.ts";
 import { T0LangEvent } from "./events.ts";
@@ -15,11 +15,25 @@ const initialsFor = (name?: string, email?: string): string => {
   return src.slice(0, 2).toUpperCase();
 };
 
+const googleLogoSvg = () =>
+  html`<svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true">
+    <path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11a9.4 9.4 0 0 1-4.1 6.2v5.2h6.7c3.9-3.6 6-8.9 6-15.1Z"></path>
+    <path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.5-4.9l-6.7-5.2c-1.8 1.2-4.1 1.9-6.8 1.9-5.3 0-9.8-3.6-11.4-8.4H5.7v5.4A20.4 20.4 0 0 0 24 44Z"></path>
+    <path fill="#FBBC05" d="M12.6 27.4a12.2 12.2 0 0 1 0-7.8v-5.4H5.7a20.3 20.3 0 0 0 0 18.6l6.9-5.4Z"></path>
+    <path fill="#EA4335" d="M24 11.2c3 0 5.7 1 7.8 3l5.8-5.8A19.6 19.6 0 0 0 24 3a20.4 20.4 0 0 0-18.3 11.2l6.9 5.4c1.6-4.8 6.1-8.4 11.4-8.4Z"></path>
+  </svg>`;
+
 @customElement("t0-topbar-actions")
 export class T0TopbarActions extends LitElement {
   @consume({ context, subscribe: true })
   @state()
   accessor context!: T0AppContext;
+
+  @state()
+  accessor #signInOpen = false;
+
+  @query("dialog.t0-signin-dialog")
+  accessor #signInDialog!: HTMLDialogElement;
 
   override createRenderRoot() {
     return this;
@@ -32,6 +46,9 @@ export class T0TopbarActions extends LitElement {
     const select = this.querySelector<HTMLSelectElement>("select.t0-lang-select");
     if (select && select.value !== lang) {
       select.value = lang;
+    }
+    if (this.context?.auth?.user && this.#signInOpen) {
+      this.#closeSignIn();
     }
   }
 
@@ -50,6 +67,55 @@ export class T0TopbarActions extends LitElement {
     );
   }
 
+  async #openSignIn() {
+    this.#signInOpen = true;
+    await this.updateComplete;
+    if (this.#signInDialog && !this.#signInDialog.open) {
+      this.#signInDialog.showModal();
+    }
+  }
+
+  #closeSignIn() {
+    if (this.#signInDialog?.open) {
+      this.#signInDialog.close();
+    }
+    this.#signInOpen = false;
+  }
+
+  #onSignInBackdropClick = (e: MouseEvent) => {
+    if (e.target === this.#signInDialog) {
+      this.#closeSignIn();
+    }
+  };
+
+  #onGoogleSignIn = (e: MouseEvent) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    const returnTo = encodeURIComponent(
+      `${globalThis.location?.pathname ?? "/"}${globalThis.location?.search ?? ""}`,
+    );
+    const width = 500;
+    const height = 640;
+    const left = Math.max(
+      0,
+      Math.round((globalThis.screenX ?? 0) + ((globalThis.outerWidth ?? width) - width) / 2),
+    );
+    const top = Math.max(
+      0,
+      Math.round((globalThis.screenY ?? 0) + ((globalThis.outerHeight ?? height) - height) / 2),
+    );
+    const popup = globalThis.open(
+      `/api/auth/google?popup=1&returnTo=${returnTo}`,
+      "nanotime-auth",
+      `popup=yes,width=${width},height=${height},left=${left},top=${top}`,
+    );
+    if (popup) {
+      e.preventDefault();
+      popup.focus();
+    }
+  };
+
   override render() {
     const lang = this.context?.lang ??
       document.querySelector("n0-app")?.getAttribute("lang") ??
@@ -57,6 +123,10 @@ export class T0TopbarActions extends LitElement {
     const activeLabel = SUPPORTED_LANGUAGES.find((l) => l.code === lang)?.label ?? lang;
     const auth = this.context?.auth;
     const user = auth?.user ?? null;
+    const isNo = lang === "nb" || lang === "nn";
+    const signInTitle = isNo ? "Logg inn" : "Sign in";
+    const signInWithGoogle = isNo ? "Logg inn med Google" : "Sign in with Google";
+    const signOutLabel = isNo ? "Logg ut" : "Sign out";
     const returnTo = encodeURIComponent(
       `${globalThis.location?.pathname ?? "/"}${globalThis.location?.search ?? ""}`,
     );
@@ -117,23 +187,65 @@ export class T0TopbarActions extends LitElement {
                     @click="${() => this.#onLogout()}"
                   >
                     ${t0Icon("logout", { style: "font-size: 0.95rem;" })}
-                    <span>${lang === "nb" ? "Logg ut" : "Sign out"}</span>
+                    <span>${signOutLabel}</span>
                   </button>
                 </div>
               </details>
             `
             : html`
-              <a
-                href="/api/auth/google?returnTo=${returnTo}"
+              <button
+                type="button"
                 class="t0-icon-btn"
-                aria-label="${lang === "nb" ? "Logg inn med Google" : "Sign in with Google"}"
-                title="${lang === "nb" ? "Logg inn med Google" : "Sign in with Google"}"
+                aria-label="${signInTitle}"
+                title="${signInTitle}"
+                aria-haspopup="dialog"
+                @click="${() => this.#openSignIn()}"
               >
                 ${t0Icon("user", { style: "font-size: 1.125rem;" })}
-              </a>
+              </button>
             `}
         </div>
       </div>
+
+      <dialog
+        class="t0-dialog t0-signin-dialog"
+        aria-labelledby="t0-signin-title"
+        @click="${this.#onSignInBackdropClick}"
+        @close="${() => {
+          this.#signInOpen = false;
+        }}"
+      >
+        ${this.#signInOpen
+          ? html`
+            <div class="t0-signin-card">
+              <header class="t0-signin-header">
+                <span class="t0-title-gradient t0-logo-wordmark t0-signin-brand">nanotime</span>
+                <button
+                  type="button"
+                  class="t0-clear-btn"
+                  aria-label="${t("common.close", lang)}"
+                  @click="${() => this.#closeSignIn()}"
+                >
+                  ×
+                </button>
+              </header>
+
+              <h2 id="t0-signin-title" class="t0-signin-title">${signInTitle}</h2>
+
+              <div class="t0-signin-providers">
+                <a
+                  href="/api/auth/google?returnTo=${returnTo}"
+                  class="t0-signin-provider"
+                  @click="${this.#onGoogleSignIn}"
+                >
+                  ${googleLogoSvg()}
+                  <span>${signInWithGoogle}</span>
+                </a>
+              </div>
+            </div>
+          `
+          : null}
+      </dialog>
     `;
   }
 }

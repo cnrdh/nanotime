@@ -168,8 +168,26 @@ interface OAuthStatePayload {
   state: string;
   codeVerifier: string;
   returnTo: string;
+  popup?: boolean;
   exp: number;
 }
+
+const popupCloseHtml = (returnTo: string, error?: string): string => {
+  const payload = error
+    ? JSON.stringify({ type: "t0-auth-error", error })
+    : JSON.stringify({ type: "t0-auth-done" });
+  const fallback = JSON.stringify(
+    error ? `/?auth_error=${encodeURIComponent(error)}` : returnTo,
+  );
+  return `<!doctype html><meta charset="utf-8"><title>nanotime</title><script>
+if (window.opener && !window.opener.closed) {
+  try { window.opener.postMessage(${payload}, location.origin); } catch {}
+  window.close();
+} else {
+  location.replace(${fallback});
+}
+</script>`;
+};
 
 export const readSessionUser = async (
   c: Context,
@@ -238,6 +256,7 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
     const codeVerifier = randomToken(48);
     const codeChallenge = await sha256Base64Url(codeVerifier);
     const returnTo = safeReturnTo(c.req.query("returnTo"));
+    const popup = c.req.query("popup") === "1";
     const redirectUri = config.redirectUri?.trim() ||
       `${getRequestOrigin(c)}/api/auth/google/callback`;
 
@@ -246,6 +265,7 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
         state,
         codeVerifier,
         returnTo,
+        ...(popup ? { popup: true } : {}),
         exp: Date.now() + OAUTH_TTL_SEC * 1000,
       } satisfies OAuthStatePayload,
       getSigningSecret(config),
@@ -365,6 +385,9 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
       maxAge: SESSION_TTL_SEC,
     });
 
+    if (saved.popup) {
+      return c.html(popupCloseHtml(saved.returnTo));
+    }
     return c.redirect(saved.returnTo);
   });
 
