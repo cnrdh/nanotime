@@ -1226,7 +1226,7 @@ t0-header {
 /* Debug table grid & click-to-expand raw row */
 .t0-debug-grid {
   display: grid;
-  grid-template-columns: minmax(18ch, auto) 11ch minmax(12ch, auto) 9ch minmax(14ch, 1fr) 10ch;
+  grid-template-columns: 17ch 12ch 15ch 8ch minmax(14ch, 1fr) 10ch;
   gap: 0.75rem;
   align-items: center;
 }

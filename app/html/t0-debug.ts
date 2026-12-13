@@ -402,7 +402,11 @@ export class T0Debug extends LitElement {
                   <span style="font-weight: 600; white-space: nowrap; ${phaseBadgeStyle(payload.debugPhase)}">
                     ${payload.debugPhase}
                   </span>
-                  <span class="text-muted-foreground" style="white-space: nowrap;">
+                  <span
+                    class="text-muted-foreground"
+                    title="${payload.station.name} (${payload.PostCode})"
+                    style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+                  >
                     ${payload.station.name} (${payload.PostCode})
                   </span>
                   <span style="white-space: nowrap;">${payload.TransponderNumber ?? "—"}</span>

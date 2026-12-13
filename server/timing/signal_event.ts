@@ -20,7 +20,7 @@ export interface SignalEventBase {
   ns: string;
   /** ISO-8601 UTC timestamp when this event was recorded/entered. */
   at: string;
-  /** Attribution / blame: e.g. `"emit:876200564"` or operator email `"che@..."`. */
+  /** Attribution / blame: e.g. `"emit:876200564"` or operator email `"operator@example.com"`. */
   by: string;
   /** Signal source category. */
   src: SignalSource;
