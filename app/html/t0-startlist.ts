@@ -535,7 +535,7 @@ const formatGateDiff = (
     if (diffMs > 43_200_000) diffMs -= 86_400_000;
     if (diffMs < -43_200_000) diffMs += 86_400_000;
     const sign = diffMs >= 0 ? "+" : "-";
-    const absSec = (Math.abs(diffMs) / 1000).toFixed(2);
+    const absSec = (Math.abs(diffMs) / 1000).toFixed(3);
     return {
       diff: `${sign}${absSec}s`,
       gateClock: actualPt.toString({ fractionalSecondDigits: 3 }),
@@ -581,9 +581,7 @@ const startlistRow = (
       </span>
     `;
 
-  const startTip = gate
-    ? `${t("athlete.startTime", lang)}: ${gate.gateClock} (${gate.diff})`
-    : "";
+  const startTip = gate ? gate.diff : "";
 
   return html`
     <div
@@ -627,9 +625,7 @@ const startlistCompactRow = (
     starter;
   const hh_mm_ss = formatStartClock(startplanned, start, timeZone);
   const gate = formatGateDiff(startplanned, start, timeZone);
-  const startTip = gate
-    ? `${t("athlete.startTime", lang)}: ${gate.gateClock} (${gate.diff})`
-    : "";
+  const startTip = gate ? gate.diff : "";
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const metaText = groupBy === "club"
     ? [cat, group].filter(Boolean).join(" · ")
