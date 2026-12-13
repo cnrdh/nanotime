@@ -13,13 +13,13 @@ const headerHtml = (size = "sm") => {
   const tracking = isLg ? "-1.5px" : "-1px";
   const weight = isLg ? "750" : "750";
 
-  return `<header>
-<nav>
+  return `<header style="display: grid; align-items: center;">
+<nav style="display: grid; align-items: center;">
   <a
     href="/"
-    style="display: inline-grid; align-items: center; font-size: ${fontSize}; font-weight: ${weight}; letter-spacing: ${tracking}; text-decoration: none; line-height: 1;"
+    style="display: grid; align-items: center; font-size: ${fontSize}; font-weight: ${weight}; letter-spacing: ${tracking}; text-decoration: none; line-height: 1;"
   >
-    <span class="t0-title-gradient">nanotime</span>
+    <span class="t0-title-gradient t0-logo-wordmark">nanotime</span>
   </a>
 </nav>
 </header>`;

@@ -9,13 +9,13 @@ export type IconName =
   | "external-link"
   | "flag"
   | "history"
+  | "info-circle"
   | "list"
   | "logout"
   | "route"
   | "search"
   | "trophy"
   | "user"
-  | "user-circle"
   | "users"
   | "world";
 

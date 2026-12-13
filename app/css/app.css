@@ -174,6 +174,50 @@ t0-topbar-actions {
   align-items: center;
 }
 
+.t0-logo-wordmark {
+  display: block;
+  line-height: 1;
+  text-box: trim-both cap alphabetic;
+}
+
+.t0-race-title-btn {
+  display: inline-grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  justify-self: start;
+  gap: 0.4rem;
+  padding: 0.15rem 0.25rem;
+  margin-inline-start: -0.25rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--foreground);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.t0-race-title-btn:hover {
+  background: var(--secondary);
+}
+
+.t0-race-title-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.t0-race-info-icon {
+  color: var(--muted-foreground);
+  font-size: 1rem;
+  opacity: 0.8;
+  transition: color 140ms ease, opacity 140ms ease;
+}
+
+.t0-race-title-btn:hover .t0-race-info-icon {
+  color: var(--foreground);
+  opacity: 1;
+}
+
 .t0-topbar-actions {
   display: inline-grid;
   grid-auto-flow: column;
@@ -195,7 +239,7 @@ t0-topbar-actions {
   height: 1em;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
   vertical-align: -0.125em;
@@ -221,15 +265,6 @@ t0-topbar-actions {
   grid-auto-flow: column;
   align-items: center;
   height: 2rem;
-  gap: 0.375rem;
-  margin-inline-start: 0.125rem;
-}
-
-.t0-topbar-auth::before {
-  content: "";
-  width: 1px;
-  height: 1.125rem;
-  background: var(--border);
 }
 
 .t0-user-menu {

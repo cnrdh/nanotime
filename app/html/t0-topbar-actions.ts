@@ -124,7 +124,7 @@ export class T0TopbarActions extends LitElement {
                 aria-label="${lang === "nb" ? "Logg inn med Google" : "Sign in with Google"}"
                 title="${lang === "nb" ? "Logg inn med Google" : "Sign in with Google"}"
               >
-                ${t0Icon("user-circle", { style: "font-size: 1.125rem;" })}
+                ${t0Icon("user", { style: "font-size: 1.125rem;" })}
               </a>
             `}
         </div>

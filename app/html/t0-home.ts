@@ -543,7 +543,7 @@ const raceRow = ({ race, lang }: { race: Race; lang: string }) => {
           : null}
       </div>
 
-      <div class="t0-date-col mono" title="${longDate}">
+      <div class="t0-date-col" title="${longDate}">
         <span class="t0-date-long text-xs sm:text-sm" style="color: var(--muted-foreground); font-variant-numeric: tabular-nums;">
           ${desktopDate}
         </span>

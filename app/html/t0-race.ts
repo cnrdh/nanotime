@@ -91,8 +91,14 @@ export class T0Race extends LitElement {
   @state()
   accessor #notFound = false;
 
+  @state()
+  accessor #infoOpen = false;
+
   @query("t0-athlete-dialog")
   accessor #athleteDialog!: T0AthleteDialog;
+
+  @query("#t0-race-info-dialog")
+  accessor #infoDialog!: HTMLDialogElement;
 
   #filters: RaceFilterState = {
     query: "",
@@ -234,6 +240,27 @@ export class T0Race extends LitElement {
     this.#syncUrl(tab);
   }
 
+  async #openInfo() {
+    this.#infoOpen = true;
+    await this.updateComplete;
+    if (this.#infoDialog && !this.#infoDialog.open) {
+      this.#infoDialog.showModal();
+    }
+  }
+
+  #closeInfo() {
+    if (this.#infoDialog?.open) {
+      this.#infoDialog.close();
+    }
+    this.#infoOpen = false;
+  }
+
+  #handleInfoBackdropClick = (e: MouseEvent) => {
+    if (e.target === this.#infoDialog) {
+      this.#closeInfo();
+    }
+  };
+
   #handleTabKeydown(e: KeyboardEvent, currentIdx: number) {
     const tabs = nav(
       this.context?.lang ?? this.lang ?? "nb",
@@ -287,7 +314,11 @@ export class T0Race extends LitElement {
     return html`
       <div class="t0-race-shell">
         <main style="display: grid; align-content: start; gap: 0.75rem; padding-top: 1.25rem;">
-          ${raceHeader({ race })}
+          ${raceHeader({
+            race,
+            lang,
+            onOpenInfo: () => this.#openInfo(),
+          })}
           <nav class="t0-tabs" role="tablist">
             ${nav(lang, this.#debugEnabled, isFuture).map(({ key, text, icon }, idx) => {
               const isActive = activeTab === key;
@@ -320,6 +351,40 @@ export class T0Race extends LitElement {
         </main>
 
         <t0-athlete-dialog></t0-athlete-dialog>
+        <dialog
+          id="t0-race-info-dialog"
+          class="t0-dialog"
+          @click="${this.#handleInfoBackdropClick}"
+          @close="${() => {
+            this.#infoOpen = false;
+          }}"
+        >
+          ${this.#infoOpen
+            ? html`
+              <div class="t0-dialog-inner">
+                <header
+                  style="display: grid; grid-template-columns: 1fr auto; align-items: start; gap: 1rem;"
+                >
+                  <h2
+                    class="text-lg sm:text-xl font-bold"
+                    style="margin: 0; letter-spacing: -0.02em; line-height: 1.25;"
+                  >
+                    ${race?.name}
+                  </h2>
+                  <button
+                    type="button"
+                    class="t0-clear-btn"
+                    aria-label="${t("common.close", lang)}"
+                    @click="${() => this.#closeInfo()}"
+                  >
+                    ×
+                  </button>
+                </header>
+                <t0-info></t0-info>
+              </div>
+            `
+            : null}
+        </dialog>
       </div>
     `;
   }
@@ -334,7 +399,15 @@ export class T0Race extends LitElement {
   }
 }
 
-const raceHeader = ({ race }: { race: T0RaceContext }) =>
+const raceHeader = ({
+  race,
+  lang,
+  onOpenInfo,
+}: {
+  race: T0RaceContext;
+  lang: string;
+  onOpenInfo: () => void;
+}) =>
   html`
     <div style="display: grid; gap: 0.35rem;">
       <div
@@ -343,11 +416,20 @@ const raceHeader = ({ race }: { race: T0RaceContext }) =>
         <t0-logo></t0-logo>
         <t0-topbar-actions></t0-topbar-actions>
       </div>
-      <h1
-        class="text-base sm:text-lg font-semibold"
-        style="letter-spacing: -0.015em; line-height: 1.3; margin: 0;"
+      <button
+        type="button"
+        class="t0-race-title-btn"
+        aria-label="${race?.name ?? ""} — ${t("info.raceDetails", lang)}"
+        title="${t("info.raceDetails", lang)}"
+        @click="${onOpenInfo}"
       >
-        ${race?.name}
-      </h1>
+        <h1
+          class="text-base sm:text-lg font-semibold"
+          style="letter-spacing: -0.015em; line-height: 1.3; margin: 0;"
+        >
+          ${race?.name}
+        </h1>
+        ${t0Icon("info-circle", { class: "t0-race-info-icon" })}
+      </button>
     </div>
   `;
