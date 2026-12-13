@@ -1213,11 +1213,11 @@ t0-header {
 
 .t0-debug-table {
   table-layout: fixed;
-  min-width: 68rem;
+  min-width: 66rem;
 }
 
 .t0-debug-col-clock {
-  width: 9.75rem;
+  width: 7.75rem;
 }
 
 .t0-debug-col-phase {

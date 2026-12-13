@@ -193,10 +193,14 @@ const buildDebugRows = (
   const byId = new Map<string, Starter>();
   const byBib = new Map<number, Starter>();
   const byTag = new Map<string, Starter>();
+  const byStartNs = new Map<bigint, Starter>();
 
   for (const a of athletes) {
     byId.set(a.id, a);
     if (a.bib !== undefined) byBib.set(a.bib, a);
+    if (typeof a.start === "bigint" && !byStartNs.has(a.start)) {
+      byStartNs.set(a.start, a);
+    }
     for (const tag of a.tags ?? []) {
       const k = String(tag).trim();
       if (k && !byTag.has(k)) byTag.set(k, a);
@@ -214,7 +218,7 @@ const buildDebugRows = (
 
     if (ev.op === "gate") {
       const st = resolveStationInfo(race, ev.timer);
-      const matchedAth = athletes.find((a) => a.start === nsBig) ?? null;
+      const matchedAth = byStartNs.get(nsBig) ?? null;
       let deltaMs: number | null = null;
       if (matchedAth) {
         const { startNs } = resolveStartNs(race, { ...matchedAth, start: undefined });
@@ -226,7 +230,7 @@ const buildDebugRows = (
         id: ev.id,
         isNew,
         phase: "gate",
-        timeText: `${ev.port[0]}-${ev.port[1]} ${clock}`,
+        timeText: clock,
         serial: ev.timer ?? "",
         code: ev.code !== undefined ? String(ev.code) : "",
         stationName: st.name,
