@@ -287,7 +287,7 @@ export const byGroupAndCatFastestFirst = <
     ff.set(
       k,
       [...arr].sort((a, b) =>
-        Temporal.Duration.compare(a.used ?? "P1D", b.used ?? "P1D")
+        Temporal.Duration.compare(a.used ?? "PT24H", b.used ?? "PT24H")
       ),
     );
   }

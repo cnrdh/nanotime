@@ -288,4 +288,49 @@ describe("R2 per-race snapshots", () => {
     assert.equal(storedEvents.length, 1);
     assert.equal(storedEvents[0].by, "op@nanotime.app");
   });
+
+  it("resolves stale manifest chunk hashes by seq in local fallback and 404s unknown chunk names", async () => {
+    const storage = new InMemoryStorage();
+    await storage.saveRace(sampleRace);
+    await storage.saveRaceAthlete(sampleRace.id, sampleStarter);
+    await storage.saveRaceTagSignal({
+      raceId: sampleRace.id,
+      tag: "555111",
+      timer: "1001",
+      seq: 1n,
+      ns: Temporal.ZonedDateTime.from("2026-12-12T10:15:00+01:00[Europe/Oslo]")
+        .epochNanoseconds,
+      id: "emit:77",
+      code: 248,
+    });
+    // Simulate a pre-migration stored manifest hash that differs from rebuilt hash
+    await storage.appendRaceSignalChunk(sampleRace.id, {
+      name: "000001-111122223333.ndjson",
+      lines: 1,
+      raw: "000001-444455556666.txt",
+    });
+
+    const api = createNanotimeApi(storage);
+    const staleHit = await api.request(
+      `/race/${sampleRace.id}/signal/000001-111122223333.ndjson`,
+    );
+    assert.equal(staleHit.status, 200);
+    assert.equal(staleHit.headers.get("cache-control"), "no-store");
+    assert.ok((await staleHit.text()).includes('"tag":"555111"'));
+
+    const staleRaw = await api.request(
+      `/race/${sampleRace.id}/raw/emit/000001-444455556666.txt`,
+    );
+    assert.equal(staleRaw.status, 200);
+
+    // Unknown or malformed chunk names must return 404 immediately
+    assert.equal(
+      (await api.request(`/race/${sampleRace.id}/signal/000001-deadbeef0000.ndjson`)).status,
+      404,
+    );
+    assert.equal(
+      (await api.request(`/race/${sampleRace.id}/signal/../../etc/passwd`)).status,
+      404,
+    );
+  });
 });

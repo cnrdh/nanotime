@@ -76,19 +76,35 @@ export const createSignalChunkNdjsonHandler = (storage: StorageBackend) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
     const name = c.req.param("name");
+    if (!/^\d{6}-[0-9a-f]{12}\.ndjson$/.test(name)) {
+      throw new HTTPException(404, { message: "Signal chunk not found" });
+    }
     const race = await storage.getRace(raceId);
     if (!race) {
       throw new HTTPException(404, { message: "Race not found" });
     }
 
+    const storedChunks = await storage.listRaceSignalChunks(raceId, 0);
+    const storedMatch = storedChunks.find((ch) => ch.name === name);
+    // Reject unknown chunk names immediately on seeded races (prevents full rebuild DoS on 404s)
+    if (storedChunks.length > 0 && !storedMatch) {
+      throw new HTTPException(404, { message: "Signal chunk not found" });
+    }
+
     const built = await buildRaceDualChunks(race, storage);
-    const match = built.find((chunk) => chunk.signalName === name);
+    const match = built.find((chunk) => chunk.signalName === name) ??
+      (storedMatch ? built.find((chunk) => chunk.seq === storedMatch.seq) : undefined);
     if (!match) {
       throw new HTTPException(404, { message: "Signal chunk not found" });
     }
 
-    c.header("Content-Type", "application/x-ndjson; charset=utf-8");
-    c.header("Cache-Control", "public, max-age=31536000, immutable");
+    c.header("Content-Type", "text/plain; charset=utf-8");
+    c.header(
+      "Cache-Control",
+      match.signalName === name
+        ? "public, max-age=31536000, immutable"
+        : "no-store",
+    );
     return c.body(match.signalBody);
   };
 };
@@ -101,19 +117,34 @@ export const createRawEmitChunkTextHandler = (storage: StorageBackend) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
     const name = c.req.param("name");
+    if (!/^\d{6}-[0-9a-f]{12}\.txt$/.test(name)) {
+      throw new HTTPException(404, { message: "Raw Emit chunk not found" });
+    }
     const race = await storage.getRace(raceId);
     if (!race) {
       throw new HTTPException(404, { message: "Race not found" });
     }
 
+    const storedChunks = await storage.listRaceSignalChunks(raceId, 0);
+    const storedMatch = storedChunks.find((ch) => ch.raw === name);
+    if (storedChunks.length > 0 && !storedMatch) {
+      throw new HTTPException(404, { message: "Raw Emit chunk not found" });
+    }
+
     const built = await buildRaceDualChunks(race, storage);
-    const match = built.find((chunk) => chunk.rawName === name);
+    const match = built.find((chunk) => chunk.rawName === name) ??
+      (storedMatch ? built.find((chunk) => chunk.seq === storedMatch.seq) : undefined);
     if (!match?.rawBody) {
       throw new HTTPException(404, { message: "Raw Emit chunk not found" });
     }
 
     c.header("Content-Type", "text/plain; charset=utf-8");
-    c.header("Cache-Control", "public, max-age=31536000, immutable");
+    c.header(
+      "Cache-Control",
+      match.rawName === name
+        ? "public, max-age=31536000, immutable"
+        : "no-store",
+    );
     return c.body(match.rawBody);
   };
 };
