@@ -18,6 +18,26 @@ export interface RaceTimingConfig {
   resolutionMs?: number;
 }
 
+export interface RaceFisMetadata {
+  /** Unique FIS competition codex number. */
+  codex?: string;
+  discipline?: string;
+  /** Technique: C (Classic), F (Free), P (Pursuit/Skiathlon), etc. */
+  technique?: string;
+  /** Height Difference (m). */
+  hd?: number;
+  /** Maximum Climb (m). */
+  mc?: number;
+  /** Total Climb (m). */
+  tc?: number;
+  airTemp?: string;
+  snowTemp?: string;
+  td?: string;
+  tdNation?: string;
+  chiefOfResults?: string;
+  official?: boolean;
+}
+
 export interface SignalChunk {
   seq: number;
   name: string;
@@ -51,6 +71,7 @@ export interface Race {
     timeZone: string;
   };
   timing?: RaceTimingConfig;
+  fis?: RaceFisMetadata;
   timers: Timer[];
   events?: RaceGroup[];
   tracks?: Track[];

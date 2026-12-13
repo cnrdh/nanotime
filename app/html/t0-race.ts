@@ -382,6 +382,11 @@ export class T0Race extends LitElement {
     return html`
       <div class="t0-race-shell">
         <main style="display: grid; align-content: start; gap: 0.75rem; padding-top: 1.25rem;">
+          ${racePrintHeader({
+            race,
+            activeTab,
+            lang,
+          })}
           ${raceHeader({
             race,
             lang,
@@ -416,6 +421,7 @@ export class T0Race extends LitElement {
             : activeTab === "debug"
             ? html`<t0-debug></t0-debug>`
             : html`<t0-result></t0-result>`}
+          ${racePrintFooter({ race, activeTab, lang })}
         </main>
 
         <t0-athlete-dialog></t0-athlete-dialog>
@@ -470,6 +476,205 @@ export class T0Race extends LitElement {
     return this;
   }
 }
+
+const formatPrintDate = (race: T0RaceContext, lang: string): string => {
+  try {
+    const raw = race?.active?.from;
+    if (!raw) return "";
+    const zdt = Temporal.ZonedDateTime.from(String(raw));
+    const date = new Date(Number(zdt.epochMilliseconds));
+    return new Intl.DateTimeFormat(lang === "nb" || lang === "nn" ? "nb-NO" : lang, {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      timeZone: race.active.timeZone || "Europe/Oslo",
+    }).format(date);
+  } catch {
+    return String(race?.active?.from ?? "").slice(0, 10);
+  }
+};
+
+const formatPrintTimestamp = (timeZone: string): string => {
+  try {
+    const now = Temporal.Now.zonedDateTimeISO(timeZone || "Europe/Oslo");
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${now.year}-${pad(now.month)}-${pad(now.day)} ${pad(now.hour)}:${pad(now.minute)} (${now.timeZoneId})`;
+  } catch {
+    return new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  }
+};
+
+const computePrintStats = (race: T0RaceContext) => {
+  const athletes = race?.athletes ?? [];
+  const total = athletes.length;
+  const nations = new Set<string>();
+  const classes = new Set<string>();
+  let dns = 0;
+  let dnf = 0;
+  let dsq = 0;
+  let lpd = 0;
+  for (const a of athletes) {
+    if (a.country) nations.add(a.country.toUpperCase());
+    if (a.cat) classes.add(a.cat);
+    if (a.status === "DNS") dns++;
+    else if (a.status === "DNF") dnf++;
+    else if (a.status === "DSQ") dsq++;
+    else if (a.status === "LPD") lpd++;
+  }
+  let ranked = 0;
+  if (race?.machine) {
+    for (const r of race.machine.getResults().values()) {
+      if (r.used && r.status !== "DSQ" && r.status !== "DNF" && r.status !== "DNS") {
+        ranked++;
+      }
+    }
+  }
+  return { total, ranked, dns, dnf, dsq, lpd, nations: nations.size, classes: classes.size };
+};
+
+type PrintTab = "startlist" | "live" | "results" | "debug";
+
+const printDocTitle = (activeTab: PrintTab, lang: string): string =>
+  activeTab === "startlist"
+    ? t("nav.startlist", lang)
+    : activeTab === "live"
+    ? t("nav.live", lang)
+    : activeTab === "debug"
+    ? t("nav.debug", lang)
+    : t("nav.results", lang);
+
+const racePrintHeader = ({
+  race,
+  activeTab,
+  lang,
+}: {
+  race: T0RaceContext;
+  activeTab: PrintTab;
+  lang: string;
+}) => {
+  if (!race?.name) return null;
+  const docTitle = printDocTitle(activeTab, lang);
+  const dateText = formatPrintDate(race, lang);
+  const venue = race.where?.venue?.name ?? "";
+  const orgs = (race.orgs ?? []).map((o) => o.name).filter(Boolean).join(" · ");
+  const fis = race.fis;
+  const stats = computePrintStats(race);
+  const courses = (race.groups ?? [])
+    .map((g) => g.name)
+    .filter(Boolean)
+    .join(", ");
+
+  const filterBits: string[] = [];
+  if (race.filters?.gender === "f") filterBits.push(t("common.women", lang));
+  if (race.filters?.gender === "m") filterBits.push(t("common.men", lang));
+  if (race.filters?.group) filterBits.push(race.filters.group);
+  if (race.filters?.cat) filterBits.push(race.filters.cat);
+  if (race.filters?.query?.trim()) filterBits.push(`"${race.filters.query.trim()}"`);
+
+  const techBits: string[] = [];
+  if (fis?.codex) techBits.push(`FIS Codex ${fis.codex}`);
+  if (fis?.discipline) techBits.push(fis.discipline);
+  if (fis?.technique) techBits.push(fis.technique);
+  if (fis?.hd !== undefined) techBits.push(`HD ${fis.hd}m`);
+  if (fis?.mc !== undefined) techBits.push(`MC ${fis.mc}m`);
+  if (fis?.tc !== undefined) techBits.push(`TC ${fis.tc}m`);
+  if (fis?.airTemp) techBits.push(`Air ${fis.airTemp}`);
+  if (fis?.snowTemp) techBits.push(`Snow ${fis.snowTemp}`);
+
+  const statBits: string[] = [
+    `${t("info.starters", lang)}: ${stats.total}`,
+  ];
+  if (activeTab === "results" || activeTab === "live") {
+    statBits.push(`${t("common.completed", lang)}: ${stats.ranked}`);
+    if (stats.dns > 0) statBits.push(`DNS: ${stats.dns}`);
+    if (stats.dnf > 0) statBits.push(`DNF: ${stats.dnf}`);
+    if (stats.dsq > 0) statBits.push(`DSQ: ${stats.dsq}`);
+    if (stats.lpd > 0) statBits.push(`LPD: ${stats.lpd}`);
+  } else {
+    statBits.push(`${t("info.classes", lang)}: ${stats.classes}`);
+  }
+  if (stats.nations > 1) {
+    statBits.push(`NSA: ${stats.nations}`);
+  }
+
+  return html`
+    <header class="t0-print-only t0-print-header">
+      <div class="t0-print-header-top">
+        <div class="t0-print-title-block">
+          <div class="t0-print-doc-type">
+            ${docTitle}${fis?.official === false ? " · Unofficial" : ""}
+          </div>
+          <h1 class="t0-print-race-name">${race.name}</h1>
+        </div>
+        <div class="t0-print-brand">
+          <span class="t0-print-wordmark">nanotime</span>
+          <span class="t0-print-url mono">nanotime.app/race/${race.id}</span>
+        </div>
+      </div>
+
+      <div class="t0-print-meta-row">
+        ${dateText ? html`<span><strong>${dateText}</strong></span>` : null}
+        ${venue ? html`<span>${venue}</span>` : null}
+        ${orgs ? html`<span>${orgs}</span>` : null}
+        ${courses ? html`<span>${courses}</span>` : null}
+      </div>
+
+      ${techBits.length > 0
+        ? html`<div class="t0-print-tech-row mono">${techBits.join(" · ")}</div>`
+        : null}
+
+      <div class="t0-print-stats-row mono">
+        <span>${statBits.join(" · ")}</span>
+        ${filterBits.length > 0
+          ? html`<span>${t("common.activeFilters", lang)}: ${filterBits.join(" · ")}</span>`
+          : null}
+      </div>
+    </header>
+  `;
+};
+
+const racePrintFooter = ({
+  race,
+  activeTab,
+  lang,
+}: {
+  race: T0RaceContext;
+  activeTab: PrintTab;
+  lang: string;
+}) => {
+  if (!race?.name) return null;
+  const tz = race.active?.timeZone || "Europe/Oslo";
+  const printedAt = formatPrintTimestamp(tz);
+  const fis = race.fis;
+  const showSignatures = activeTab === "results";
+
+  return html`
+    <footer class="t0-print-only t0-print-footer">
+      ${showSignatures
+        ? html`
+          <div class="t0-print-signatures">
+            <div class="t0-print-sig-box">
+              <div class="t0-print-sig-line"></div>
+              <div class="t0-print-sig-label">
+                Technical Delegate (TD)${fis?.td ? `: ${fis.td}${fis.tdNation ? ` (${fis.tdNation})` : ""}` : ""}
+              </div>
+            </div>
+            <div class="t0-print-sig-box">
+              <div class="t0-print-sig-line"></div>
+              <div class="t0-print-sig-label">
+                Chief of Results / Race Secretary${fis?.chiefOfResults ? `: ${fis.chiefOfResults}` : ""}
+              </div>
+            </div>
+          </div>
+        `
+        : null}
+      <div class="t0-print-footer-meta mono">
+        <span>${race.name} · ${printDocTitle(activeTab, lang)}</span>
+        <span>${printedAt} · nanotime.app</span>
+      </div>
+    </footer>
+  `;
+};
 
 const raceHeader = ({
   race,
