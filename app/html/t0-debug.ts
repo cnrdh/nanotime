@@ -30,6 +30,8 @@ interface DebugRowItem {
   phase: DebugPhase;
   timeText: string;
   stationLabel: string;
+  seq: string;
+  eventIdLabel: string;
   chip: string;
   athlete: Starter | null;
   used: string | null;
@@ -38,6 +40,14 @@ interface DebugRowItem {
   rawRef?: string;
   event: RaceSignalEvent;
 }
+
+const shortEventId = (ev: RaceSignalEvent): string => {
+  const m = ev.id.match(/^emit:[^:]+:(\d+)$/);
+  if (m) return m[1];
+  const mLegacy = ev.id.match(/^emit:(\d+)$/);
+  if (mLegacy) return mLegacy[1];
+  return ev.id.length > 10 ? ev.id.slice(-8) : ev.id;
+};
 
 const describeGatePort = (port: [number, number]): string => {
   const [g, s] = port;
@@ -125,10 +135,6 @@ const emitHighlights = (
       if (dVal) parts.push(`D ${dVal}`);
       const oVal = str("O");
       if (oVal && oVal !== "0") parts.push(`O${oVal}`);
-      const seq = str("M");
-      if (seq) parts.push(`M${seq}`);
-      const incId = str("!");
-      if (incId) parts.push(`!${incId}`);
       const wVal = str("W");
       if (wVal) parts.push(`W ${wVal}`);
       const zVal = str("z");
@@ -160,9 +166,6 @@ const emitHighlights = (
 
   // Fallback compact highlights from RaceSignalEvent before raw chunk arrives
   const ev = row.event;
-  if ("seq" in ev && ev.seq) parts.push(`M${ev.seq}`);
-  const emitIdMatch = ev.id.match(/^emit:[^:]+:(\d+)$/);
-  if (emitIdMatch) parts.push(`!${emitIdMatch[1]}`);
   if (ev.src !== "emit") {
     parts.push(`${ev.src} (${ev.op})`);
     if (ev.by) parts.push(ev.by);
@@ -220,6 +223,8 @@ const buildDebugRows = (
         phase: "gate",
         timeText: `${ev.port[0]}-${ev.port[1]} ${clock}`,
         stationLabel,
+        seq: ev.seq ?? "",
+        eventIdLabel: shortEventId(ev),
         chip: "",
         athlete: matchedAth,
         used: null,
@@ -275,6 +280,8 @@ const buildDebugRows = (
         phase,
         timeText: clock,
         stationLabel,
+        seq: ev.seq ?? "",
+        eventIdLabel: shortEventId(ev),
         chip: ev.tag ?? "",
         athlete: ath,
         used,
@@ -299,6 +306,8 @@ const buildDebugRows = (
         phase: "raw",
         timeText: clock,
         stationLabel,
+        seq: ev.seq ?? "",
+        eventIdLabel: shortEventId(ev),
         chip: ev.tag ?? "",
         athlete: ath,
         used: null,
@@ -317,6 +326,8 @@ const buildDebugRows = (
       phase: "raw",
       timeText: clock,
       stationLabel: ev.op,
+      seq: "",
+      eventIdLabel: shortEventId(ev),
       chip: "",
       athlete: ath,
       used: null,
@@ -593,6 +604,8 @@ export class T0Debug extends LitElement {
       const hay = [
         row.phase,
         row.timeText,
+        row.seq,
+        row.eventIdLabel,
         row.chip,
         row.stationLabel,
         row.athlete?.bib,
@@ -881,6 +894,8 @@ export class T0Debug extends LitElement {
               <col class="t0-debug-col-clock" />
               <col class="t0-debug-col-phase" />
               <col class="t0-debug-col-station" />
+              <col class="t0-debug-col-seq" />
+              <col class="t0-debug-col-id" />
               <col class="t0-debug-col-chip" />
               <col class="t0-debug-col-details" />
               <col class="t0-debug-col-delta" />
@@ -890,6 +905,8 @@ export class T0Debug extends LitElement {
                 <th>${t("debug.colClock", lang)}</th>
                 <th>${t("debug.colPhase", lang)}</th>
                 <th>${t("debug.colStation", lang)}</th>
+                <th class="t0-col-num" title="Emit unit sequence (M)">M</th>
+                <th class="t0-col-num" title="Event ID (!)">ID</th>
                 <th class="t0-col-num">${t("debug.colChip", lang)}</th>
                 <th class="t0-col-grow">${t("athlete.details", lang)}</th>
                 <th class="t0-col-num">Δ ${t("debug.colDelta", lang)}</th>
@@ -908,6 +925,12 @@ export class T0Debug extends LitElement {
                     </td>
                     <td class="t0-col-nowrap text-muted-foreground t0-debug-cell-clip" title="${row.stationLabel}">
                       ${row.stationLabel}
+                    </td>
+                    <td class="t0-col-num t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;">
+                      ${row.seq}
+                    </td>
+                    <td class="t0-col-num t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${row.id}">
+                      ${row.eventIdLabel}
                     </td>
                     <td class="t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
                       ${row.chip}

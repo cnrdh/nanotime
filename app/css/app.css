@@ -1213,23 +1213,31 @@ t0-header {
 
 .t0-debug-table {
   table-layout: fixed;
-  min-width: 58rem;
+  min-width: 66rem;
 }
 
 .t0-debug-col-clock {
-  width: 10.25rem;
+  width: 9.75rem;
 }
 
 .t0-debug-col-phase {
-  width: 7.5rem;
+  width: 7.25rem;
 }
 
 .t0-debug-col-station {
-  width: 9.5rem;
+  width: 9rem;
+}
+
+.t0-debug-col-seq {
+  width: 4.25rem;
+}
+
+.t0-debug-col-id {
+  width: 6rem;
 }
 
 .t0-debug-col-chip {
-  width: 5.75rem;
+  width: 5.5rem;
 }
 
 .t0-debug-col-details {
@@ -1237,7 +1245,7 @@ t0-header {
 }
 
 .t0-debug-col-delta {
-  width: 7rem;
+  width: 6.75rem;
 }
 
 .t0-debug-table .t0-col-nowrap {
