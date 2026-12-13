@@ -29,7 +29,9 @@
     "completed": "Lokið",
     "noClub": "Án félags",
     "activeOnCourse": "Virkur í braut núna",
-    "retry": "Reyna aftur"
+    "retry": "Reyna aftur",
+    "podium": "Verðlaunapallur",
+    "top6": "Efstu 6"
   },
   "nav": {
     "results": "Úrslit",

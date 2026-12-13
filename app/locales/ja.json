@@ -29,7 +29,9 @@
     "completed": "完走",
     "noClub": "無所属",
     "activeOnCourse": "現在コース走行中",
-    "retry": "再試行"
+    "retry": "再試行",
+    "podium": "表彰台",
+    "top6": "上位6名"
   },
   "nav": {
     "results": "リザルト",

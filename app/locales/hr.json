@@ -29,7 +29,9 @@
     "completed": "Završeno",
     "noClub": "Bez kluba",
     "activeOnCourse": "Trenutno na stazi",
-    "retry": "Pokušaj ponovno"
+    "retry": "Pokušaj ponovno",
+    "podium": "Postolje",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Rezultati",

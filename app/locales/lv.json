@@ -29,7 +29,9 @@
     "completed": "Pabeigts",
     "noClub": "Bez kluba",
     "activeOnCourse": "Pašlaik trasē",
-    "retry": "Mēģināt vēlreiz"
+    "retry": "Mēģināt vēlreiz",
+    "podium": "Pjedestāls",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Rezultāti",

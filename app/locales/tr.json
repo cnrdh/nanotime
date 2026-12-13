@@ -29,7 +29,9 @@
     "completed": "Tamamlandı",
     "noClub": "Kulüpsüz",
     "activeOnCourse": "Şu an parkurda",
-    "retry": "Tekrar dene"
+    "retry": "Tekrar dene",
+    "podium": "Podyum",
+    "top6": "İlk 6"
   },
   "nav": {
     "results": "Sonuçlar",

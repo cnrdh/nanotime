@@ -29,7 +29,9 @@
     "completed": "Maalissa",
     "noClub": "Ei seuraa",
     "activeOnCourse": "Ladulla nyt",
-    "retry": "Yritä uudelleen"
+    "retry": "Yritä uudelleen",
+    "podium": "Palkintopalli",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Tulokset",

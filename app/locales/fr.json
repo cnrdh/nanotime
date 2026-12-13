@@ -29,7 +29,9 @@
     "completed": "Terminé",
     "noClub": "Sans club",
     "activeOnCourse": "En course actuellement",
-    "retry": "Réessayer"
+    "retry": "Réessayer",
+    "podium": "Podium",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Résultats",

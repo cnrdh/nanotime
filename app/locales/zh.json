@@ -29,7 +29,9 @@
     "completed": "已完赛",
     "noClub": "无俱乐部",
     "activeOnCourse": "当前在赛道上",
-    "retry": "重试"
+    "retry": "重试",
+    "podium": "领奖台",
+    "top6": "前6名"
   },
   "nav": {
     "results": "成绩",

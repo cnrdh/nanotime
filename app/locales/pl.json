@@ -29,7 +29,9 @@
     "completed": "Ukończono",
     "noClub": "Bez klubu",
     "activeOnCourse": "Aktywny na trasie",
-    "retry": "Spróbuj ponownie"
+    "retry": "Spróbuj ponownie",
+    "podium": "Podium",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Wyniki",

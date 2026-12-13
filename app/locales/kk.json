@@ -29,7 +29,9 @@
     "completed": "Аяқтады",
     "noClub": "Клубсыз",
     "activeOnCourse": "Қазір трассада",
-    "retry": "Қайталау"
+    "retry": "Қайталау",
+    "podium": "Тұғыр",
+    "top6": "Үздік 6"
   },
   "nav": {
     "results": "Нәтижелер",

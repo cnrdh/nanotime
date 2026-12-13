@@ -1314,6 +1314,44 @@ t0-header {
   font-weight: 400;
 }
 
+.t0-gap-meter {
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 0.35rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.t0-gap-track {
+  display: block;
+  width: 2.75rem;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.t0-gap-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0369a1 0%, #047857 100%);
+  opacity: 0.8;
+}
+
+.dark .t0-gap-fill {
+  background: linear-gradient(90deg, #00bfff 0%, #00ff7f 100%);
+  opacity: 0.72;
+}
+
+.t0-gap-pct {
+  font-size: 0.68rem;
+  line-height: 1;
+  color: var(--muted-foreground);
+  min-width: 4.5ch;
+  text-align: right;
+}
+
 .t0-debug-raw {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -1511,7 +1549,8 @@ t0-header {
   .t0-compact-table tbody tr.t0-table-row td {
     padding: 0.32rem 0.45rem;
   }
-  .t0-compact-club {
+  .t0-compact-club,
+  .t0-compact-gap {
     display: none;
   }
   .t0-facet-bar .t0-chip-group {

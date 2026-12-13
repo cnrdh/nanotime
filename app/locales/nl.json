@@ -29,7 +29,9 @@
     "completed": "Voltooid",
     "noClub": "Geen club",
     "activeOnCourse": "Nu actief op het parcours",
-    "retry": "Opnieuw proberen"
+    "retry": "Opnieuw proberen",
+    "podium": "Podium",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Uitslagen",

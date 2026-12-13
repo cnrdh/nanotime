@@ -29,7 +29,9 @@
     "completed": "완주",
     "noClub": "무소속",
     "activeOnCourse": "현재 코스 주행 중",
-    "retry": "다시 시도"
+    "retry": "다시 시도",
+    "podium": "시상대",
+    "top6": "상위 6명"
   },
   "nav": {
     "results": "경기 결과",

@@ -29,7 +29,9 @@
     "completed": "הושלם",
     "noClub": "ללא מועדון",
     "activeOnCourse": "פעילים במסלול כעת",
-    "retry": "נסה שוב"
+    "retry": "נסה שוב",
+    "podium": "פודיום",
+    "top6": "טופ 6"
   },
   "nav": {
     "results": "תוצאות",

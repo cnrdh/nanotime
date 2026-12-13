@@ -29,7 +29,9 @@
     "completed": "Lõpetanud",
     "noClub": "Klubita",
     "activeOnCourse": "Praegu rajal",
-    "retry": "Proovi uuesti"
+    "retry": "Proovi uuesti",
+    "podium": "Poodium",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Tulemused",

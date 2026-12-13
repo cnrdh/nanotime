@@ -29,7 +29,9 @@
     "completed": "Përfunduar",
     "noClub": "Pa klub",
     "activeOnCourse": "Aktivë në pistë tani",
-    "retry": "Provo përsëri"
+    "retry": "Provo përsëri",
+    "podium": "Podiumi",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Rezultatet",

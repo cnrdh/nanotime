@@ -29,7 +29,9 @@
     "completed": "Fuldført",
     "noClub": "Uden klub",
     "activeOnCourse": "Aktiv i sporet nu",
-    "retry": "Prøv igen"
+    "retry": "Prøv igen",
+    "podium": "Podie",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Resultater",

@@ -29,7 +29,9 @@
     "completed": "Completat",
     "noClub": "Sense club",
     "activeOnCourse": "Actiu al circuit ara",
-    "retry": "Torna-ho a provar"
+    "retry": "Torna-ho a provar",
+    "podium": "Podi",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Resultats",

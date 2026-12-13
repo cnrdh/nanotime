@@ -29,7 +29,9 @@
     "completed": "Fullföljt",
     "noClub": "Utan klubb",
     "activeOnCourse": "Aktiv i spåret nu",
-    "retry": "Försök igen"
+    "retry": "Försök igen",
+    "podium": "Pall",
+    "top6": "Topp 6"
   },
   "nav": {
     "results": "Resultat",

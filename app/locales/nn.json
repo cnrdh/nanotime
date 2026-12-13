@@ -29,7 +29,9 @@
     "completed": "Fullført",
     "noClub": "Utan klubb",
     "activeOnCourse": "Aktiv i løypa no",
-    "retry": "Prøv igjen"
+    "retry": "Prøv igjen",
+    "podium": "Pall",
+    "top6": "Topp 6"
   },
   "nav": {
     "results": "Resultat",

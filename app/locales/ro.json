@@ -29,7 +29,9 @@
     "completed": "Finalizat",
     "noClub": "Fără club",
     "activeOnCourse": "Activ pe traseu acum",
-    "retry": "Încearcă din nou"
+    "retry": "Încearcă din nou",
+    "podium": "Podium",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Rezultate",

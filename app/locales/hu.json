@@ -29,7 +29,9 @@
     "completed": "Teljesítve",
     "noClub": "Nincs klub",
     "activeOnCourse": "Jelenleg a pályán",
-    "retry": "Újra"
+    "retry": "Újra",
+    "podium": "Dobogó",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Eredmények",

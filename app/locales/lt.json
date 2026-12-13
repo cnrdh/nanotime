@@ -29,7 +29,9 @@
     "completed": "Baigta",
     "noClub": "Be klubo",
     "activeOnCourse": "Šiuo metu trasoje",
-    "retry": "Bandyti dar kartą"
+    "retry": "Bandyti dar kartą",
+    "podium": "Podiumas",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Rezultatai",

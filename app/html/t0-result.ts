@@ -59,6 +59,9 @@ export class T0Result extends LitElement {
   @state()
   accessor #selectedStation = "";
 
+  @state()
+  accessor #topN: 0 | 3 | 6 = 0;
+
   get #selectedCat(): string {
     return this.race?.filters?.cat ?? "";
   }
@@ -378,6 +381,8 @@ export class T0Result extends LitElement {
     if (this.#selectedGroup) activeFilters.push(this.#selectedGroup);
     if (this.#selectedCat) activeFilters.push(this.#selectedCat);
     if (this.#selectedStation) activeFilters.push(this.#selectedStation);
+    if (this.#topN === 3) activeFilters.push(t("common.podium", lang));
+    else if (this.#topN === 6) activeFilters.push(t("common.top6", lang));
 
     return html`
       ${raceSearchBox({
@@ -424,6 +429,35 @@ export class T0Result extends LitElement {
                 >
                   <span>${t("common.men", lang)}</span>
                   ${chipCheck(this.#genderFilter === "m")}
+                </button>
+              </span>
+
+              <!-- Top N (Podium / Top 6) quick filter -->
+              <span class="t0-facet-group" role="group" aria-label="${t("common.podium", lang)}">
+                <span class="t0-facet-icon" title="${t("common.podium", lang)}">
+                  ${t0Icon("trophy")}
+                </span>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#topN === 3}"
+                  @click="${() => {
+                    this.#topN = this.#topN === 3 ? 0 : 3;
+                  }}"
+                >
+                  <span>${t("common.podium", lang)}</span>
+                  ${chipCheck(this.#topN === 3)}
+                </button>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#topN === 6}"
+                  @click="${() => {
+                    this.#topN = this.#topN === 6 ? 0 : 6;
+                  }}"
+                >
+                  <span>${t("common.top6", lang)}</span>
+                  ${chipCheck(this.#topN === 6)}
                 </button>
               </span>
 
@@ -580,9 +614,27 @@ export class T0Result extends LitElement {
         };
         return [...this.#results ?? []].map(([sectionKey, athletes]) => {
           const leaderUsed = athletes.find((a) => a.used)?.used ?? null;
-          const visibleRows = athletes.filter(matchesQuery);
+          const leaderMs = leaderUsed
+            ? leaderUsed.total({ unit: "milliseconds" })
+            : 0;
+          const visibleRows = athletes.filter((a) => {
+            if (this.#topN > 0 && (a.rank === null || a.rank === undefined || a.rank > this.#topN)) {
+              return false;
+            }
+            return matchesQuery(a);
+          });
           if (visibleRows.length === 0) return null;
+          let maxSectionPct = 0;
+          if (leaderMs > 0) {
+            for (const a of visibleRows) {
+              if (!a.used) continue;
+              const pct = ((a.used.total({ unit: "milliseconds" }) - leaderMs) / leaderMs) * 100;
+              if (pct > maxSectionPct) maxSectionPct = pct;
+            }
+          }
+          const sectionScalePct = Math.max(10, maxSectionPct);
           const isActive = isSectionActiveNow(athletes, this.race);
+          const filteredCount = Boolean(q || this.#topN > 0);
           return html`
             <div class="relative" style="margin-bottom: 1rem;">
               <div
@@ -602,7 +654,7 @@ export class T0Result extends LitElement {
                 ></t0-header>
                 <span class="t0-section-count text-xs text-muted-foreground mono">
                   ${t0Icon("user", { style: "font-size: 0.85rem;" })}
-                  <span>${q ? `${visibleRows.length} / ${athletes.length}` : athletes.length}</span>
+                  <span>${filteredCount ? `${visibleRows.length} / ${athletes.length}` : athletes.length}</span>
                 </span>
               </div>
               ${this.#viewMode === "compact"
@@ -621,6 +673,7 @@ export class T0Result extends LitElement {
                               leaderUsed,
                               this.#groupBy === "group",
                               isFinishView,
+                              sectionScalePct,
                             )
                           );
                         })()}
@@ -641,6 +694,7 @@ export class T0Result extends LitElement {
                           leaderUsed,
                           this.#groupBy === "group",
                           isFinishView,
+                          sectionScalePct,
                         )
                       );
                     })()}
@@ -723,12 +777,43 @@ const formatClockTooltip = (zdtStr?: string | null): string => {
   }
 };
 
+const computePctBehind = (
+  used: Temporal.Duration | null,
+  leaderUsed: Temporal.Duration | null,
+): { pct: number; label: string } | null => {
+  if (!used || !leaderUsed) return null;
+  const leaderMs = leaderUsed.total({ unit: "milliseconds" });
+  const rowMs = used.total({ unit: "milliseconds" });
+  if (!(leaderMs > 0) || rowMs <= leaderMs) return null;
+  const pct = ((rowMs - leaderMs) / leaderMs) * 100;
+  if (pct < 0.05) return null;
+  const label = pct < 10 ? `+${pct.toFixed(1)}%` : `+${Math.round(pct)}%`;
+  return { pct, label };
+};
+
+const gapInfographic = (
+  pctInfo: { pct: number; label: string } | null,
+  scalePct: number,
+) => {
+  if (!pctInfo) return null;
+  const fillPct = Math.min(100, Math.max(4, (pctInfo.pct / scalePct) * 100));
+  return html`
+    <span class="t0-gap-meter mono" title="${pctInfo.label}">
+      <span class="t0-gap-track" aria-hidden="true">
+        <span class="t0-gap-fill" style="width: ${fillPct.toFixed(1)}%;"></span>
+      </span>
+      <span class="t0-gap-pct">${pctInfo.label}</span>
+    </span>
+  `;
+};
+
 const resultRow = (
   row: ResultRow,
   lang: string,
   leaderUsed: Temporal.Duration | null = null,
   showCat = false,
   showMedals = true,
+  sectionScalePct = 20,
 ) => {
   const {
     bib,
@@ -753,6 +838,7 @@ const resultRow = (
     ? String(rank)
     : "";
   const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
+  const pctInfo = behind ? computePctBehind(used, leaderUsed) : null;
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
     ? formatFlagLabel(resultStatus, lang)
@@ -783,12 +869,13 @@ const resultRow = (
       <div
         class="mono ${!used ? "text-muted-foreground" : ""}"
         title="${clockTip}"
-        style="display: grid; justify-items: end; gap: 0.05rem; font-variant-numeric: tabular-nums;"
+        style="display: grid; justify-items: end; gap: 0.08rem; font-variant-numeric: tabular-nums;"
       >
         <span class="${behind ? "text-xs sm:text-sm t0-result-time-sub" : "text-sm sm:text-base font-medium"}">${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}</span>
         ${behind
           ? html`<span class="text-sm sm:text-base t0-result-behind">${behind}</span>`
           : null}
+        ${gapInfographic(pctInfo, sectionScalePct)}
       </div>
     </div>
   `;
@@ -800,6 +887,7 @@ const resultCompactRow = (
   leaderUsed: Temporal.Duration | null = null,
   showCat = false,
   showMedals = true,
+  sectionScalePct = 20,
 ) => {
   const { bib, gn, fn, club, team, country, cat, used, clockTime, resultStatus } =
     row;
@@ -814,6 +902,7 @@ const resultCompactRow = (
     ? String(rank)
     : "";
   const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
+  const pctInfo = behind ? computePctBehind(used, leaderUsed) : null;
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
     ? formatFlagLabel(resultStatus, lang)
@@ -851,6 +940,9 @@ const resultCompactRow = (
         style="font-variant-numeric: tabular-nums;"
       >
         ${behind ?? ""}
+      </td>
+      <td class="t0-compact-gap t0-col-num t0-col-nowrap">
+        ${gapInfographic(pctInfo, sectionScalePct)}
       </td>
     </tr>
   `;

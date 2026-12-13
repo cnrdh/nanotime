@@ -29,7 +29,9 @@
     "completed": "Yakunladi",
     "noClub": "Klubsiz",
     "activeOnCourse": "Hozir trassada",
-    "retry": "Qayta urinish"
+    "retry": "Qayta urinish",
+    "podium": "Shohsupa",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Natijalar",

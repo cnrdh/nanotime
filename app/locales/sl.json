@@ -29,7 +29,9 @@
     "completed": "Zaključeno",
     "noClub": "Brez kluba",
     "activeOnCourse": "Trenutno na progi",
-    "retry": "Poskusi znova"
+    "retry": "Poskusi znova",
+    "podium": "Stopničke",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Rezultati",

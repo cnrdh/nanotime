@@ -29,7 +29,9 @@
     "completed": "Tamamlandı",
     "noClub": "Klubsuz",
     "activeOnCourse": "Hazırda trasda aktiv",
-    "retry": "Yenidən cəhd et"
+    "retry": "Yenidən cəhd et",
+    "podium": "Podium",
+    "top6": "İlk 6"
   },
   "nav": {
     "results": "Nəticələr",

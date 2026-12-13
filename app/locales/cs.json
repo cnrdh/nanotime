@@ -29,7 +29,9 @@
     "completed": "Dokončeno",
     "noClub": "Bez klubu",
     "activeOnCourse": "Aktivní na trati",
-    "retry": "Zkusit znovu"
+    "retry": "Zkusit znovu",
+    "podium": "Pódium",
+    "top6": "Top 6"
   },
   "nav": {
     "results": "Výsledky",
