@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "RÅDATA",
     "unlinked": "— ukopla —"
+  },
+  "notFound": {
+    "raceTitle": "Fann ikkje rennet",
+    "raceSubtitle": "Rennet kan vere sletta, eller lenkja er ugyldig.",
+    "pageTitle": "Sida finst ikkje",
+    "pageSubtitle": "Sida du leitar etter finst ikkje.",
+    "allRaces": "Alle renn",
+    "goBack": "Gå tilbake",
+    "recentRaces": "Siste renn"
   }
 }

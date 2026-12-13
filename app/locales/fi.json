@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "RAAKADATA",
     "unlinked": "— ei linkitetty —"
+  },
+  "notFound": {
+    "raceTitle": "Kilpailua ei löytynyt",
+    "raceSubtitle": "Kilpailu on ehkä poistettu tai linkki on virheellinen.",
+    "pageTitle": "Sivua ei löytynyt",
+    "pageSubtitle": "Etsimääsi sivua ei ole olemassa.",
+    "allRaces": "Kaikki kilpailut",
+    "goBack": "Takaisin",
+    "recentRaces": "Viimeisimmät kilpailut"
   }
 }

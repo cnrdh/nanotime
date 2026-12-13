@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "NYERS",
     "unlinked": "— nincs társítva —"
+  },
+  "notFound": {
+    "raceTitle": "A verseny nem található",
+    "raceSubtitle": "A versenyt eltávolíthatták, vagy a hivatkozás érvénytelen.",
+    "pageTitle": "Az oldal nem található",
+    "pageSubtitle": "A keresett oldal nem létezik.",
+    "allRaces": "Összes verseny",
+    "goBack": "Vissza",
+    "recentRaces": "Legutóbbi versenyek"
   }
 }

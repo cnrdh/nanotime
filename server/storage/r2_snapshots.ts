@@ -102,6 +102,9 @@ export const buildRaceTimesNdjson = async (
       ? computeAthleteResult({ race, athlete, signals: athleteSignals })
       : stored;
 
+    const start = result.startNs !== null
+      ? new Temporal.ZonedDateTime(result.startNs, timeZone).toString()
+      : null;
     const finish = result.finishNs !== null
       ? new Temporal.ZonedDateTime(result.finishNs, timeZone).toString()
       : null;
@@ -130,7 +133,7 @@ export const buildRaceTimesNdjson = async (
         id: athlete.id,
         athlete: athlete.id,
         status: result.status,
-        start: null,
+        start,
         finish,
         used: result.usedDurationIso,
         passes,

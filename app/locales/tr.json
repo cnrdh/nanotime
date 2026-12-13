@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "HAM VERİ",
     "unlinked": "— eşleşmemiş —"
+  },
+  "notFound": {
+    "raceTitle": "Yarış bulunamadı",
+    "raceSubtitle": "Bu yarış kaldırılmış veya bağlantı artık geçersiz olabilir.",
+    "pageTitle": "Sayfa bulunamadı",
+    "pageSubtitle": "Aradığınız sayfa mevcut değil.",
+    "allRaces": "Tüm yarışlar",
+    "goBack": "Geri dön",
+    "recentRaces": "Son yarışlar"
   }
 }

@@ -74,9 +74,12 @@ const fmtClock = (zdtStr?: string | null): string => {
 const fmtClockFine = (zdtStr?: string | null): string => {
   if (!zdtStr) return "—";
   try {
-    return Temporal.ZonedDateTime.from(zdtStr).toPlainTime().toString().slice(0, 10);
+    const pt = Temporal.ZonedDateTime.from(zdtStr).toPlainTime();
+    return pt.nanosecond !== 0 || pt.microsecond !== 0
+      ? pt.toString()
+      : pt.toString({ fractionalSecondDigits: 3 });
   } catch {
-    return String(zdtStr).slice(11, 21) || String(zdtStr);
+    return String(zdtStr).slice(11, 23) || String(zdtStr);
   }
 };
 
@@ -393,9 +396,18 @@ export class T0AthleteDialog extends LitElement {
           getNdjson<AthleteTimesResponse>(`times/${race.id}/${athlete.id}`),
           getNdjson<AthleteTimesResponse>(`times/${race.id}`),
         ]);
+        const fromAll = allRows.find((r) => r.id === athlete.id) ?? null;
         const single = singleRows[0] ?? null;
-        this.#timesData = single;
-        this.#computeAllStats(race, athlete, allRows, single);
+        const merged: AthleteTimesResponse | null = fromAll
+          ? {
+            ...single,
+            ...fromAll,
+            start: fromAll.start ?? single?.start ?? null,
+            finish: fromAll.finish ?? single?.finish ?? null,
+          }
+          : single;
+        this.#timesData = merged;
+        this.#computeAllStats(race, athlete, allRows, merged);
       } catch {
         this.#timesData = null;
       } finally {
@@ -543,9 +555,6 @@ export class T0AthleteDialog extends LitElement {
 
               <!-- Metadata -->
               <section style="display: grid; gap: 0.5rem;">
-                <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                  ${t("athlete.details", lang)}
-                </span>
                 <dl class="t0-dialog-meta">
                   ${this.#rankClass !== null
                     ? metaItem(
@@ -632,9 +641,6 @@ export class T0AthleteDialog extends LitElement {
 
               <!-- Split Times -->
               <section style="display: grid; gap: 0.45rem;">
-                <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                  ${t("athlete.splitsAndFinish", lang)}
-                </span>
                 ${this.#loading
                   ? html`<span class="text-xs text-muted-foreground">…</span>`
                   : stationRows.length === 0

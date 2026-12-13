@@ -4,6 +4,15 @@ export const T0ApiBase =
   (typeof globalThis.location !== "undefined"
     ? globalThis.location.origin
     : "http://localhost:8000");
+
+export const T0R2Origin =
+  (import.meta as ImportMeta & { env?: Record<string, string> }).env
+    ?.VITE_R2_ORIGIN ||
+  (typeof globalThis.location !== "undefined" &&
+      globalThis.location.hostname === "nanotime.app"
+    ? "https://r2.nanotime.app"
+    : "");
+
 import type { Org, Race, Starter } from "t0/server/types.ts";
 
 const orgs: Map<string, Org> = new Map();
@@ -26,8 +35,38 @@ export const apiUrl = (path: URL | string): URL => {
   return new URL(prefixed, T0ApiBase);
 };
 
-export const fetchT0 = async (path: URL | string) => {
-  return await fetch(apiUrl(path));
+export const r2SnapshotUrl = (path: URL | string): URL | null => {
+  if (!T0R2Origin) return null;
+  const resolved = apiUrl(path);
+  if (resolved.search) return null;
+  const p = resolved.pathname;
+  let m: RegExpMatchArray | null;
+  if ((m = p.match(/^\/api\/race\/([^/]+)$/)) && m[1] !== "list") {
+    return new URL(`/v0/race/${m[1]}/meta.json`, T0R2Origin);
+  }
+  if ((m = p.match(/^\/api\/athletes\/([^/]+)$/))) {
+    return new URL(`/v0/race/${m[1]}/startlist.ndjson`, T0R2Origin);
+  }
+  if ((m = p.match(/^\/api\/times\/([^/]+)$/))) {
+    return new URL(`/v0/race/${m[1]}/times.ndjson`, T0R2Origin);
+  }
+  if ((m = p.match(/^\/api\/live\/([^/]+)\/snapshot$/))) {
+    return new URL(`/v0/race/${m[1]}/live.ndjson`, T0R2Origin);
+  }
+  return null;
+};
+
+export const fetchT0 = async (path: URL | string, init?: RequestInit) => {
+  const r2Url = r2SnapshotUrl(path);
+  if (r2Url) {
+    try {
+      const res = await fetch(r2Url, init);
+      if (res.ok || res.status === 304) return res;
+    } catch {
+      // Fall back to Worker API if R2 custom domain is unavailable
+    }
+  }
+  return await fetch(apiUrl(path), init);
 };
 
 export const getX = async <T>(what: string, id?: string) => {

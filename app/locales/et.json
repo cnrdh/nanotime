@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "TOOR",
     "unlinked": "— sidumata —"
+  },
+  "notFound": {
+    "raceTitle": "Võistlust ei leitud",
+    "raceSubtitle": "See võistlus võidi eemaldada või link on kehtetu.",
+    "pageTitle": "Lehte ei leitud",
+    "pageSubtitle": "Otsitavat lehte ei ole olemas.",
+    "allRaces": "Kõik võistlused",
+    "goBack": "Tagasi",
+    "recentRaces": "Viimased võistlused"
   }
 }

@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "RÁVÁDATA",
     "unlinked": "— čatnakeahttá —"
+  },
+  "notFound": {
+    "raceTitle": "Gilvu ii gávdnon",
+    "raceSubtitle": "Gilvu sáhttá leat sihkkojuvvon dahje liŋka lea gustomeahttun.",
+    "pageTitle": "Siidu ii gávdno",
+    "pageSubtitle": "Siidu maid ozat ii gávdno.",
+    "allRaces": "Buot gilvvut",
+    "goBack": "Ruovttoluotta",
+    "recentRaces": "Ođđaseamos gilvvut"
   }
 }

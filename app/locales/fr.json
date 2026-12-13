@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "BRUT",
     "unlinked": "— non lié —"
+  },
+  "notFound": {
+    "raceTitle": "Course introuvable",
+    "raceSubtitle": "Cette course a peut-être été supprimée ou le lien n’est plus valide.",
+    "pageTitle": "Page introuvable",
+    "pageSubtitle": "La page que vous recherchez n’existe pas.",
+    "allRaces": "Toutes les courses",
+    "goBack": "Retour",
+    "recentRaces": "Courses récentes"
   }
 }

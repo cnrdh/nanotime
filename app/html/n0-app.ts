@@ -13,9 +13,10 @@ import { isRtlLanguage, loadLocale } from "../helpers/language.ts";
 import { componentForUrl } from "../routing/router.ts";
 
 const notFound = ({ url }: { url: URL }) => {
-  const p = document.createElement("p");
-  p.textContent = `404 Not found\n${url}`;
-  return p;
+  const el = document.createElement("t0-not-found");
+  el.setAttribute("kind", "page");
+  el.setAttribute("path", url.pathname);
+  return el;
 };
 
 const getDefaultContext = () => {
@@ -153,17 +154,13 @@ export class N0App extends LitElement {
   };
 
   createAndInjectComponentForUrl(url: URL, push = false) {
-    const component = componentForUrl(url);
-    if (component) {
-      component.lang = this.lang;
-      this.inject(component);
-      if (push) {
-        history.pushState(null, "", url);
-      } else {
-        history.replaceState(null, "", url);
-      }
+    const component = componentForUrl(url) ?? notFound({ url });
+    component.lang = this.lang;
+    this.inject(component);
+    if (push) {
+      history.pushState(null, "", url);
     } else {
-      this.inject(notFound({ url }));
+      history.replaceState(null, "", url);
     }
   }
 

@@ -71,7 +71,7 @@ export class T0TopbarActions extends LitElement {
           @change="${this.#onLangChange}"
         >
           <button>
-            <quiet-icon name="world" style="font-size: 1.1rem;" aria-hidden="true"></quiet-icon>
+            <quiet-icon name="world" style="font-size: 1.125rem;" aria-hidden="true"></quiet-icon>
           </button>
           ${SUPPORTED_LANGUAGES.map(({ code, label }) =>
             html`
@@ -123,7 +123,7 @@ export class T0TopbarActions extends LitElement {
                 aria-label="${lang === "nb" ? "Logg inn med Google" : "Sign in with Google"}"
                 title="${lang === "nb" ? "Logg inn med Google" : "Sign in with Google"}"
               >
-                <quiet-icon name="user-circle" style="font-size: 1.15rem;"></quiet-icon>
+                <quiet-icon name="user-circle" style="font-size: 1.125rem;" aria-hidden="true"></quiet-icon>
               </a>
             `}
         </div>

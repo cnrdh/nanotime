@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "NEOBDELANO",
     "unlinked": "— nepovezano —"
+  },
+  "notFound": {
+    "raceTitle": "Tekma ni najdena",
+    "raceSubtitle": "Ta tekma je bila morda odstranjena ali pa povezava ni več veljavna.",
+    "pageTitle": "Stran ni najdena",
+    "pageSubtitle": "Stran, ki jo iščete, ne obstaja.",
+    "allRaces": "Vse tekme",
+    "goBack": "Nazaj",
+    "recentRaces": "Nedavne tekme"
   }
 }

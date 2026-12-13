@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "BRUT",
     "unlinked": "— sense vincular —"
+  },
+  "notFound": {
+    "raceTitle": "Cursa no trobada",
+    "raceSubtitle": "És possible que aquesta cursa s’hagi eliminat o que l’enllaç no sigui vàlid.",
+    "pageTitle": "Pàgina no trobada",
+    "pageSubtitle": "La pàgina que cerques no existeix.",
+    "allRaces": "Totes les curses",
+    "goBack": "Tornar",
+    "recentRaces": "Curses recents"
   }
 }

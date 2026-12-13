@@ -124,5 +124,14 @@
     "colDelta": "TOFAUTI",
     "colRaw": "GHAFI",
     "unlinked": "— haijaunganishwa —"
+  },
+  "notFound": {
+    "raceTitle": "Mashindano hayakupatikana",
+    "raceSubtitle": "Huenda mashindano haya yameondolewa au kiungo si halali tena.",
+    "pageTitle": "Ukurasa haukupatikana",
+    "pageSubtitle": "Ukurasa unaoutafuta haupo.",
+    "allRaces": "Mashindano yote",
+    "goBack": "Rudi nyuma",
+    "recentRaces": "Mashindano ya hivi karibuni"
   }
 }

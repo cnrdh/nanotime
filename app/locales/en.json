@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "RAW",
     "unlinked": "— unlinked —"
+  },
+  "notFound": {
+    "raceTitle": "Race not found",
+    "raceSubtitle": "This race may have been removed or the link is no longer valid.",
+    "pageTitle": "Page not found",
+    "pageSubtitle": "The page you are looking for does not exist.",
+    "allRaces": "All races",
+    "goBack": "Go back",
+    "recentRaces": "Recent races"
   }
 }

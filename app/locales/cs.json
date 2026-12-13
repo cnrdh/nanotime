@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "SUROVÉ",
     "unlinked": "— nepřiřazeno —"
+  },
+  "notFound": {
+    "raceTitle": "Závod nenalezen",
+    "raceSubtitle": "Tento závod mohl být odstraněn nebo je odkaz neplatný.",
+    "pageTitle": "Stránka nenalezena",
+    "pageSubtitle": "Hledaná stránka neexistuje.",
+    "allRaces": "Všechny závody",
+    "goBack": "Zpět",
+    "recentRaces": "Nedávné závody"
   }
 }

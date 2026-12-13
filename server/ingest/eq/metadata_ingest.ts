@@ -223,6 +223,11 @@ export const ingestEqMetadata = async (
       starters.push({
         ...incoming,
         tags: mergedTags,
+        ...(existing.startplanned &&
+            existing.start !== undefined &&
+            existing.start !== null
+          ? { startplanned: existing.startplanned }
+          : {}),
         ...(existing.start !== undefined && existing.start !== null
           ? { start: existing.start }
           : {}),

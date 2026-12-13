@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "NEAPDOROTA",
     "unlinked": "— nesusieta —"
+  },
+  "notFound": {
+    "raceTitle": "Varžybos nerastos",
+    "raceSubtitle": "Šios varžybos galėjo būti pašalintos arba nuoroda nebegalioja.",
+    "pageTitle": "Puslapis nerastas",
+    "pageSubtitle": "Ieškomas puslapis neegzistuoja.",
+    "allRaces": "Visos varžybos",
+    "goBack": "Atgal",
+    "recentRaces": "Naujausios varžybos"
   }
 }

@@ -78,6 +78,12 @@ export class T0Race extends LitElement {
   @state()
   accessor #debugEnabled = true;
 
+  @state()
+  accessor #loading = true;
+
+  @state()
+  accessor #notFound = false;
+
   @query("t0-athlete-dialog")
   accessor #athleteDialog!: T0AthleteDialog;
 
@@ -176,28 +182,38 @@ export class T0Race extends LitElement {
     }
 
     const id = this.getAttribute("id");
-    if (id) {
-      const meta = await getX("race", id);
-      if (meta) {
-        const athletes = await getStartlist(id);
-        const athleteById = new Map<string, Starter>(
-          athletes.map((a) => [a.id, a]),
-        );
-        const raceObj: T0RaceContext = {
-          ...meta,
-          athletes,
-          athleteById,
-          filters: this.#filters,
-          updateFilters: this.#updateFilters,
-        };
-        this.race = raceObj;
-        if (
-          isFutureRace(raceObj) &&
-          (this.activeTab === "results" || this.activeTab === "live")
-        ) {
-          this.activeTab = "startlist";
+    try {
+      if (id) {
+        const meta = await getX("race", id);
+        if (meta) {
+          const athletes = await getStartlist(id);
+          const athleteById = new Map<string, Starter>(
+            athletes.map((a) => [a.id, a]),
+          );
+          const raceObj: T0RaceContext = {
+            ...meta,
+            athletes,
+            athleteById,
+            filters: this.#filters,
+            updateFilters: this.#updateFilters,
+          };
+          this.race = raceObj;
+          if (
+            isFutureRace(raceObj) &&
+            (this.activeTab === "results" || this.activeTab === "live")
+          ) {
+            this.activeTab = "startlist";
+          }
+        } else {
+          this.#notFound = true;
         }
+      } else {
+        this.#notFound = true;
       }
+    } catch {
+      this.#notFound = true;
+    } finally {
+      this.#loading = false;
     }
   }
 
@@ -227,6 +243,28 @@ export class T0Race extends LitElement {
   }
 
   override render() {
+    if (this.#notFound) {
+      return html`
+        <t0-not-found
+          kind="race"
+          path="${globalThis.location?.pathname ?? ""}"
+        ></t0-not-found>
+      `;
+    }
+    if (this.#loading) {
+      return html`
+        <div class="t0-race-shell">
+          <main style="display: grid; align-content: start; gap: 0.75rem; padding-top: 1.25rem;">
+            <div
+              style="display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0.75rem;"
+            >
+              <t0-logo></t0-logo>
+              <t0-topbar-actions></t0-topbar-actions>
+            </div>
+          </main>
+        </div>
+      `;
+    }
     const { race } = this;
     const lang = this.context?.lang ?? this.lang ?? "nb";
     const isFuture = isFutureRace(race);

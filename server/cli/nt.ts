@@ -12,7 +12,9 @@ Usage:
   nt <command> [subcommand] [options]
 
 Commands:
+  nt dev [opts]             Start local dev servers (Node API + Vite app, or --cf)
   nt race list [opts]       List races in storage (ID, date, EQ ID, starters, dbUrl)
+  nt race delete <id>       Permanently delete a race (D1 + EU R2 + local SQLite; or --local)
   nt emit poll [opts]       Poll Emit API & match start gate into SQLite
   nt emit poll remote       Trigger remote Worker poll/sync
   nt eq verify [opts]             Compare Nanotime results against EQ Timing
@@ -46,6 +48,12 @@ const resolveRoute = (argv: string[]): Route | null => {
   }
 
   switch (cmd) {
+    case "dev":
+      return {
+        script: resolve(cliDir, "dev.ts"),
+        cwd: repoRoot,
+        rest: [sub, ...tail].filter((x): x is string => x !== undefined),
+      };
     case "race":
       if (sub === "list") {
         return {
@@ -54,7 +62,16 @@ const resolveRoute = (argv: string[]): Route | null => {
           rest: tail,
         };
       }
-      throw new Error(`Unknown race subcommand: ${sub ?? "(none)"}. Try: nt race list`);
+      if (sub === "delete") {
+        return {
+          script: resolve(cliDir, "race_delete.ts"),
+          cwd: repoRoot,
+          rest: tail,
+        };
+      }
+      throw new Error(
+        `Unknown race subcommand: ${sub ?? "(none)"}. Try: nt race list | nt race delete <id>`,
+      );
     case "elitetiming":
     case "nsf":
       if (sub === "import") {

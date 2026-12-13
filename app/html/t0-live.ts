@@ -1,7 +1,7 @@
 import { html, LitElement, type PropertyValueMap } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { customElement, state } from "lit/decorators.js";
-import { apiUrl, byCat, byGroup } from "../helpers/t0api.ts";
+import { apiUrl, byCat, byGroup, fetchT0 } from "../helpers/t0api.ts";
 import { countryName, iocFlag } from "../helpers/country.ts";
 import { formatDurationHhMmSs } from "../helpers/duration.ts";
 import { isSectionActiveNow } from "../helpers/active.ts";
@@ -279,7 +279,7 @@ export class T0Live extends LitElement {
     try {
       const headers: Record<string, string> = {};
       if (this.#lastEtag) headers["if-none-match"] = this.#lastEtag;
-      const res = await fetch(apiUrl(`/live/${this.race.id}/snapshot`), {
+      const res = await fetchT0(`/live/${this.race.id}/snapshot`, {
         headers,
         signal: ac.signal,
       });

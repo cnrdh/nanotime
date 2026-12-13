@@ -413,7 +413,13 @@ export class T0Startlist extends LitElement {
             </div>
             <div class="t0-athlete-list text-sm sm:text-base">
               ${athletes.map((m, i) =>
-                startlistRow(m, i, lang, this.#groupBy)
+                startlistRow(
+                  m,
+                  i,
+                  lang,
+                  this.#groupBy,
+                  this.race?.active?.timeZone ?? "Europe/Oslo",
+                )
               )}
             </div>
           </div>
@@ -456,15 +462,49 @@ const formatStartClock = (
   return raw;
 };
 
+const formatGateDiff = (
+  startplanned?: string,
+  start?: bigint | string,
+  timeZone = "Europe/Oslo",
+): { diff: string; gateClock: string } | null => {
+  if (!startplanned?.trim() || start === undefined || start === null) {
+    return null;
+  }
+  const raw = String(start).trim();
+  if (!/^\d{15,}$/.test(raw)) return null;
+  try {
+    const actualPt = new Temporal.ZonedDateTime(BigInt(raw), timeZone)
+      .toPlainTime();
+    const plannedPt = Temporal.PlainTime.from(startplanned.trim());
+    let diffMs = Math.round(
+      plannedPt.until(actualPt, { largestUnit: "milliseconds" }).total({
+        unit: "milliseconds",
+      }),
+    );
+    if (diffMs > 43_200_000) diffMs -= 86_400_000;
+    if (diffMs < -43_200_000) diffMs += 86_400_000;
+    const sign = diffMs >= 0 ? "+" : "-";
+    const absSec = (Math.abs(diffMs) / 1000).toFixed(2);
+    return {
+      diff: `${sign}${absSec}s`,
+      gateClock: actualPt.toString({ fractionalSecondDigits: 3 }),
+    };
+  } catch {
+    return null;
+  }
+};
+
 const startlistRow = (
   starter: Starter,
   _i: number,
   lang: string,
   groupBy: StartlistGroupBy,
+  timeZone = "Europe/Oslo",
 ) => {
   const { bib, gn, fn, club, team, country, cat, group, startplanned, start } =
     starter;
-  const hh_mm_ss = formatStartClock(startplanned, start);
+  const hh_mm_ss = formatStartClock(startplanned, start, timeZone);
+  const gate = formatGateDiff(startplanned, start, timeZone);
 
   const subtitle = groupBy === "club"
     ? html`
@@ -508,8 +548,14 @@ const startlistRow = (
         </span>
         ${subtitle}
       </div>
-      <div class="mono text-sm sm:text-base" style="justify-self: end; font-variant-numeric: tabular-nums;">
-        ${hh_mm_ss}
+      <div
+        class="mono"
+        style="display: grid; justify-items: end; align-content: center; gap: 0.05rem; justify-self: end; font-variant-numeric: tabular-nums;"
+      >
+        <span class="text-sm sm:text-base">${hh_mm_ss}</span>
+        ${gate
+          ? html`<span class="text-xs text-muted-foreground" title="${t("athlete.startTime", lang)}: ${gate.gateClock}">${gate.diff}</span>`
+          : null}
       </div>
     </div>
   `;

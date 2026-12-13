@@ -124,5 +124,14 @@
     "colDelta": "הפרש",
     "colRaw": "גולמי",
     "unlinked": "— לא מקושר —"
+  },
+  "notFound": {
+    "raceTitle": "המרוץ לא נמצא",
+    "raceSubtitle": "ייתכן שהמרוץ הוסר או שהקישור אינו תקף עוד.",
+    "pageTitle": "הדף לא נמצא",
+    "pageSubtitle": "הדף שחיפשת אינו קיים.",
+    "allRaces": "כל המרוצים",
+    "goBack": "חזרה",
+    "recentRaces": "מרוצים אחרונים"
   }
 }

@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "ROHDATEN",
     "unlinked": "— nicht verknüpft —"
+  },
+  "notFound": {
+    "raceTitle": "Rennen nicht gefunden",
+    "raceSubtitle": "Dieses Rennen wurde möglicherweise entfernt oder der Link ist ungültig.",
+    "pageTitle": "Seite nicht gefunden",
+    "pageSubtitle": "Die gesuchte Seite existiert nicht.",
+    "allRaces": "Alle Rennen",
+    "goBack": "Zurück",
+    "recentRaces": "Letzte Rennen"
   }
 }

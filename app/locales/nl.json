@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "RUW",
     "unlinked": "— niet gekoppeld —"
+  },
+  "notFound": {
+    "raceTitle": "Wedstrijd niet gevonden",
+    "raceSubtitle": "Deze wedstrijd is mogelijk verwijderd of de link is ongeldig.",
+    "pageTitle": "Pagina niet gevonden",
+    "pageSubtitle": "De pagina die je zoekt bestaat niet.",
+    "allRaces": "Alle wedstrijden",
+    "goBack": "Terug",
+    "recentRaces": "Recente wedstrijden"
   }
 }

@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "RÅDATA",
     "unlinked": "— okopplad —"
+  },
+  "notFound": {
+    "raceTitle": "Tävlingen hittades inte",
+    "raceSubtitle": "Tävlingen kan ha tagits bort eller så är länken ogiltig.",
+    "pageTitle": "Sidan hittades inte",
+    "pageSubtitle": "Sidan du letar efter finns inte.",
+    "allRaces": "Alla tävlingar",
+    "goBack": "Gå tillbaka",
+    "recentRaces": "Senaste tävlingar"
   }
 }

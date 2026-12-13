@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "GREZZO",
     "unlinked": "— non collegato —"
+  },
+  "notFound": {
+    "raceTitle": "Gara non trovata",
+    "raceSubtitle": "Questa gara potrebbe essere stata rimossa o il link non è più valido.",
+    "pageTitle": "Pagina non trovata",
+    "pageSubtitle": "La pagina che stai cercando non esiste.",
+    "allRaces": "Tutte le gare",
+    "goBack": "Indietro",
+    "recentRaces": "Gare recenti"
   }
 }

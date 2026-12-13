@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "BRUTO",
     "unlinked": "— i palidhur —"
+  },
+  "notFound": {
+    "raceTitle": "Gara nuk u gjet",
+    "raceSubtitle": "Kjo garë mund të jetë hequr ose lidhja nuk është më e vlefshme.",
+    "pageTitle": "Faqja nuk u gjet",
+    "pageSubtitle": "Faqja që po kërkoni nuk ekziston.",
+    "allRaces": "Të gjitha garat",
+    "goBack": "Kthehu",
+    "recentRaces": "Garat e fundit"
   }
 }

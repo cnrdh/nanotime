@@ -8,6 +8,7 @@ setRoutes(routes);
 import "./html/n0-app.ts";
 import "./html/t0-home.ts";
 import "./html/t0-race.ts";
+import "./html/t0-not-found.ts";
 
 import "./html/t0-startlist.ts";
 import "./html/t0-live.ts";

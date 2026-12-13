@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "HRÁGÖGN",
     "unlinked": "— ótengt —"
+  },
+  "notFound": {
+    "raceTitle": "Keppni fannst ekki",
+    "raceSubtitle": "Keppnin gæti hafa verið fjarlægð eða tengillinn er ógildur.",
+    "pageTitle": "Síða fannst ekki",
+    "pageSubtitle": "Síðan sem þú leitar að er ekki til.",
+    "allRaces": "Allar keppnir",
+    "goBack": "Til baka",
+    "recentRaces": "Nýlegar keppnir"
   }
 }

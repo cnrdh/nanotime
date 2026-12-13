@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "XOM",
     "unlinked": "— bog‘lanmagan —"
+  },
+  "notFound": {
+    "raceTitle": "Musobaqa topilmadi",
+    "raceSubtitle": "Ushbu musobaqa oʻchirilgan boʻlishi yoki havola yaroqsiz boʻlishi mumkin.",
+    "pageTitle": "Sahifa topilmadi",
+    "pageSubtitle": "Siz qidirayotgan sahifa mavjud emas.",
+    "allRaces": "Barcha musobaqalar",
+    "goBack": "Orqaga",
+    "recentRaces": "Soʻnggi musobaqalar"
   }
 }

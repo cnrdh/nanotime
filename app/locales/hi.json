@@ -124,5 +124,14 @@
     "colDelta": "अंतर",
     "colRaw": "रॉ",
     "unlinked": "— असंबद्ध —"
+  },
+  "notFound": {
+    "raceTitle": "रेस नहीं मिली",
+    "raceSubtitle": "यह रेस हटा दी गई हो सकती है या लिंक अब मान्य नहीं है।",
+    "pageTitle": "पृष्ठ नहीं मिला",
+    "pageSubtitle": "आप जो पृष्ठ खोज रहे हैं वह मौजूद नहीं है।",
+    "allRaces": "सभी रेस",
+    "goBack": "वापस जाएं",
+    "recentRaces": "हाल की रेस"
   }
 }

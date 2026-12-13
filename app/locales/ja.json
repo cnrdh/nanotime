@@ -124,5 +124,14 @@
     "colDelta": "差分",
     "colRaw": "生データ",
     "unlinked": "— 未紐付け —"
+  },
+  "notFound": {
+    "raceTitle": "レースが見つかりません",
+    "raceSubtitle": "このレースは削除されたか、リンクが無効になっている可能性があります。",
+    "pageTitle": "ページが見つかりません",
+    "pageSubtitle": "お探しのページは存在しません。",
+    "allRaces": "すべてのレース",
+    "goBack": "戻る",
+    "recentRaces": "最近のレース"
   }
 }

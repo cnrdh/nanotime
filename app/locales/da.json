@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "RÅDATA",
     "unlinked": "— ikke koblet —"
+  },
+  "notFound": {
+    "raceTitle": "Løbet blev ikke fundet",
+    "raceSubtitle": "Løbet kan være slettet, eller linket er ugyldigt.",
+    "pageTitle": "Siden blev ikke fundet",
+    "pageSubtitle": "Siden du leder efter findes ikke.",
+    "allRaces": "Alle løb",
+    "goBack": "Gå tilbage",
+    "recentRaces": "Seneste løb"
   }
 }

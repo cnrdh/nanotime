@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "BRUTO",
     "unlinked": "— sem ligação —"
+  },
+  "notFound": {
+    "raceTitle": "Corrida não encontrada",
+    "raceSubtitle": "Esta corrida pode ter sido removida ou o link não é mais válido.",
+    "pageTitle": "Página não encontrada",
+    "pageSubtitle": "A página que procura não existe.",
+    "allRaces": "Todas as corridas",
+    "goBack": "Voltar",
+    "recentRaces": "Corridas recentes"
   }
 }

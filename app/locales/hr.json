@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "SIROVO",
     "unlinked": "— nepovezano —"
+  },
+  "notFound": {
+    "raceTitle": "Utrka nije pronađena",
+    "raceSubtitle": "Ova je utrka možda uklonjena ili poveznica više ne vrijedi.",
+    "pageTitle": "Stranica nije pronađena",
+    "pageSubtitle": "Stranica koju tražite ne postoji.",
+    "allRaces": "Sve utrke",
+    "goBack": "Natrag",
+    "recentRaces": "Nedavne utrke"
   }
 }

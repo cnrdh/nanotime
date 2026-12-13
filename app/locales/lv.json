@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "NEAPSTRĀDĀTS",
     "unlinked": "— nesaistīts —"
+  },
+  "notFound": {
+    "raceTitle": "Sacensības netika atrastas",
+    "raceSubtitle": "Šīs sacensības var būt dzēstas vai saite vairs nav derīga.",
+    "pageTitle": "Lapa netika atrasta",
+    "pageSubtitle": "Meklētā lapa neeksistē.",
+    "allRaces": "Visas sacensības",
+    "goBack": "Atpakaļ",
+    "recentRaces": "Nesenās sacensības"
   }
 }

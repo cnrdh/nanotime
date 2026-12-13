@@ -124,5 +124,14 @@
     "colDelta": "差值",
     "colRaw": "原始数据",
     "unlinked": "— 未关联 —"
+  },
+  "notFound": {
+    "raceTitle": "未找到比赛",
+    "raceSubtitle": "该比赛可能已被删除，或链接已失效。",
+    "pageTitle": "未找到页面",
+    "pageSubtitle": "您访问的页面不存在。",
+    "allRaces": "所有比赛",
+    "goBack": "返回",
+    "recentRaces": "近期比赛"
   }
 }

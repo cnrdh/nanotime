@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "BRUT",
     "unlinked": "— neasociat —"
+  },
+  "notFound": {
+    "raceTitle": "Cursa nu a fost găsită",
+    "raceSubtitle": "Această cursă a fost ștearsă sau linkul nu mai este valid.",
+    "pageTitle": "Pagina nu a fost găsită",
+    "pageSubtitle": "Pagina pe care o cauți nu există.",
+    "allRaces": "Toate cursele",
+    "goBack": "Înapoi",
+    "recentRaces": "Curse recente"
   }
 }

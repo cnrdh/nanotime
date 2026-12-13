@@ -124,5 +124,14 @@
     "colDelta": "DELTA",
     "colRaw": "SUROWE",
     "unlinked": "— niepowiązany —"
+  },
+  "notFound": {
+    "raceTitle": "Nie znaleziono zawodów",
+    "raceSubtitle": "Te zawody mogły zostać usunięte lub link jest nieprawidłowy.",
+    "pageTitle": "Nie znaleziono strony",
+    "pageSubtitle": "Szukana strona nie istnieje.",
+    "allRaces": "Wszystkie zawody",
+    "goBack": "Wróć",
+    "recentRaces": "Ostatnie zawody"
   }
 }
