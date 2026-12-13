@@ -1120,10 +1120,150 @@ t0-header {
 .t0-facet-bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.65rem;
+  align-items: start;
+  gap: 0.5rem;
   min-width: 0;
   margin-block: 0.55rem 0.45rem;
+}
+
+.t0-view-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  padding: 0;
+  border-radius: var(--radius);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: color 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.t0-view-toggle:hover {
+  color: var(--foreground);
+  background: var(--muted);
+  border-color: var(--border);
+}
+
+.t0-view-toggle[aria-pressed="true"] {
+  color: var(--foreground);
+  background: var(--secondary);
+  border-color: var(--border);
+}
+
+.t0-view-toggle .t0-icon {
+  font-size: 1rem;
+}
+
+/* Compact Debug-like list rows for Results & Startlist (100% CSS Grid) */
+.t0-compact-list {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.t0-compact-row {
+  display: grid;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.34rem 0.6rem;
+  border-radius: var(--radius);
+  background: var(--card);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  font-size: 0.8rem;
+  line-height: 1.3;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.t0-compact-row:hover {
+  border-color: var(--ring);
+  background: var(--accent);
+}
+
+.t0-compact-result-row {
+  grid-template-columns: 3.5ch minmax(0, 1.35fr) minmax(0, 1fr) 8.5ch 8.5ch;
+}
+
+.t0-compact-start-row {
+  grid-template-columns: 4ch minmax(0, 1.35fr) minmax(0, 1fr) auto;
+}
+
+.t0-compact-cell-ellipsis {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t0-compact-name {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-template-columns: minmax(0, max-content);
+  grid-auto-columns: max-content;
+  justify-content: start;
+  align-items: baseline;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.t0-compact-name a {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t0-result-behind {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.t0-result-time-sub {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+/* Debug table grid & click-to-expand raw row */
+.t0-debug-grid {
+  display: grid;
+  grid-template-columns: minmax(18ch, auto) 11ch minmax(12ch, auto) 9ch minmax(14ch, 1fr) 10ch;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.t0-debug-card {
+  border-radius: var(--radius);
+  background: var(--card);
+  border: 1px solid var(--border);
+  transition: border-color 0.12s ease;
+}
+
+.t0-debug-card:hover {
+  border-color: var(--ring);
+}
+
+.t0-debug-row-trigger {
+  padding: 0.42rem 0.6rem;
+  cursor: pointer;
+}
+
+.t0-debug-raw {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: baseline;
+  padding: 0.4rem 0.6rem 0.45rem;
+  border-top: 1px dashed var(--border);
+  background: var(--background);
+  border-bottom-left-radius: var(--radius);
+  border-bottom-right-radius: var(--radius);
+  font-size: 0.72rem;
+  word-break: break-all;
+}
+
+.t0-debug-raw-label {
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .t0-facet-groups {
@@ -1301,8 +1441,22 @@ t0-header {
     display: inline-grid;
   }
   .t0-facet-bar {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
     gap: 0.4rem;
+  }
+  .t0-compact-result-row {
+    grid-template-columns: 3ch minmax(0, 1fr) auto auto;
+    gap: 0.45rem;
+    padding: 0.32rem 0.45rem;
+  }
+  .t0-compact-start-row {
+    grid-template-columns: 3.5ch minmax(0, 1fr) auto;
+    gap: 0.45rem;
+    padding: 0.32rem 0.45rem;
+  }
+  .t0-compact-club {
+    display: none;
   }
   .t0-facet-bar .t0-chip-group {
     justify-self: start !important;

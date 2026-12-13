@@ -118,7 +118,7 @@
     "finish": "终点",
     "reconnect": "重新连接",
     "filterPlaceholder": "按芯片、号码布、姓名、计时点、原始消息筛选…",
-    "colClock": "时间",
+    "colClock": "用时",
     "colPhase": "阶段",
     "colStation": "计时点",
     "colChip": "芯片",

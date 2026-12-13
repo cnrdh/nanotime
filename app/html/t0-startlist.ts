@@ -93,6 +93,13 @@ export class T0Startlist extends LitElement {
     this.race?.updateFilters?.({ filtersOpen });
   }
 
+  get #viewMode(): "cards" | "compact" {
+    return this.race?.filters?.viewMode ?? "cards";
+  }
+  set #viewMode(viewMode: "cards" | "compact") {
+    this.race?.updateFilters?.({ viewMode });
+  }
+
   override createRenderRoot() {
     return this;
   }
@@ -369,6 +376,19 @@ export class T0Startlist extends LitElement {
                 `
                 : null}
             </div>
+
+            <button
+              type="button"
+              class="t0-view-toggle"
+              aria-pressed="${this.#viewMode === "compact"}"
+              aria-label="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
+              title="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
+              @click="${() => {
+                this.#viewMode = this.#viewMode === "compact" ? "cards" : "compact";
+              }}"
+            >
+              ${t0Icon(this.#viewMode === "compact" ? "layout-rows" : "table")}
+            </button>
           </div>
 
           <!-- Desktop class quick-filter pills (shown only after gender is selected) -->
@@ -416,16 +436,21 @@ export class T0Startlist extends LitElement {
                 <span>${athletes.length}</span>
               </span>
             </div>
-            <div class="t0-athlete-list text-sm sm:text-base">
-              ${athletes.map((m, i) =>
-                startlistRow(
-                  m,
-                  i,
-                  lang,
-                  this.#groupBy,
-                  this.race?.active?.timeZone ?? "Europe/Oslo",
-                )
-              )}
+            <div class="${this.#viewMode === "compact" ? "t0-compact-list" : "t0-athlete-list text-sm sm:text-base"}">
+              ${(() => {
+                const rowFn = this.#viewMode === "compact"
+                  ? startlistCompactRow
+                  : startlistRow;
+                return athletes.map((m, i) =>
+                  rowFn(
+                    m,
+                    i,
+                    lang,
+                    this.#groupBy,
+                    this.race?.active?.timeZone ?? "Europe/Oslo",
+                  )
+                );
+              })()}
             </div>
           </div>
         `
@@ -546,7 +571,7 @@ const startlistRow = (
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
-          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => openAthlete(e, starter)}">${gn ?? ""} ${fn ?? ""}</a>
+          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, starter); }}">${gn ?? ""} ${fn ?? ""}</a>
           ${bib !== undefined
             ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
             : null}
@@ -562,6 +587,47 @@ const startlistRow = (
           ? html`<span class="text-xs text-muted-foreground" title="${t("athlete.startTime", lang)}: ${gate.gateClock}">${gate.diff}</span>`
           : null}
       </div>
+    </div>
+  `;
+};
+
+const startlistCompactRow = (
+  starter: Starter,
+  _i: number,
+  lang: string,
+  groupBy: StartlistGroupBy,
+  timeZone = "Europe/Oslo",
+) => {
+  const { bib, gn, fn, club, team, country, cat, group, startplanned, start } =
+    starter;
+  const hh_mm_ss = formatStartClock(startplanned, start, timeZone);
+  const gate = formatGateDiff(startplanned, start, timeZone);
+  const clubText = [club, team].filter((s) => s?.length).join(" / ");
+  const metaText = groupBy === "club"
+    ? [cat, group].filter(Boolean).join(" · ")
+    : `${country ? `${iocFlag(country)} ` : ""}${clubText || (country ? countryName(country, lang) : "")}`;
+
+  return html`
+    <div
+      class="t0-compact-row t0-compact-start-row"
+      @click="${(e: Event) => openAthlete(e, starter)}"
+    >
+      <span class="mono text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${bib !== undefined ? `${t("athlete.bib", lang)} ${bib}` : ""}">${bib ?? "—"}</span>
+      <span class="t0-compact-name font-medium">
+        <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, starter); }}">${gn ?? ""} ${fn ?? ""}</a>
+      </span>
+      <span class="t0-compact-club t0-compact-cell-ellipsis text-xs text-muted-foreground">
+        ${metaText}
+      </span>
+      <span
+        class="mono"
+        style="display: inline-grid; grid-auto-flow: column; align-items: baseline; gap: 0.45rem; justify-self: end; font-variant-numeric: tabular-nums; white-space: nowrap;"
+      >
+        <span>${hh_mm_ss}</span>
+        ${gate
+          ? html`<span class="text-xs text-muted-foreground" title="${t("athlete.startTime", lang)}: ${gate.gateClock}">${gate.diff}</span>`
+          : null}
+      </span>
     </div>
   `;
 };

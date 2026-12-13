@@ -94,6 +94,13 @@ export class T0Result extends LitElement {
     this.race?.updateFilters?.({ filtersOpen });
   }
 
+  get #viewMode(): "cards" | "compact" {
+    return this.race?.filters?.viewMode ?? "cards";
+  }
+  set #viewMode(viewMode: "cards" | "compact") {
+    this.race?.updateFilters?.({ viewMode });
+  }
+
   #lastFiltersRef: unknown = null;
   #lastMachineVersion = -1;
   #loadedRaceId = "";
@@ -516,6 +523,19 @@ export class T0Result extends LitElement {
                 `
                 : null}
             </div>
+
+            <button
+              type="button"
+              class="t0-view-toggle"
+              aria-pressed="${this.#viewMode === "compact"}"
+              aria-label="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
+              title="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
+              @click="${() => {
+                this.#viewMode = this.#viewMode === "compact" ? "cards" : "compact";
+              }}"
+            >
+              ${t0Icon(this.#viewMode === "compact" ? "layout-rows" : "table")}
+            </button>
           </div>
 
           <!-- Desktop class quick-filter pills (shown only after gender is selected) -->
@@ -585,13 +605,16 @@ export class T0Result extends LitElement {
                   <span>${q ? `${visibleRows.length} / ${athletes.length}` : athletes.length}</span>
                 </span>
               </div>
-              <div class="t0-athlete-list text-sm sm:text-base">
+              <div class="${this.#viewMode === "compact" ? "t0-compact-list" : "t0-athlete-list text-sm sm:text-base"}">
                 ${(() => {
                   const isFinishView = !this.#selectedStation ||
                     this.#selectedStation.toLowerCase() === "mål" ||
                     this.#selectedStation.toLowerCase() === "finish";
+                  const rowFn = this.#viewMode === "compact"
+                    ? resultCompactRow
+                    : resultRow;
                   return visibleRows.map((m) =>
-                    resultRow(
+                    rowFn(
                       m,
                       lang,
                       leaderUsed,
@@ -725,7 +748,7 @@ const resultRow = (
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
-          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => openAthlete(e, row, rank)}">${gn ?? ""} ${fn ?? ""}</a>
+          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, row, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
           ${bib !== undefined
             ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
             : null}
@@ -736,15 +759,75 @@ const resultRow = (
         </span>
       </div>
       <div
-        class="mono text-sm sm:text-base ${!used ? "text-muted-foreground" : ""}"
+        class="mono ${!used ? "text-muted-foreground" : ""}"
         title="${clockTip}"
         style="display: grid; justify-items: end; gap: 0.05rem; font-variant-numeric: tabular-nums;"
       >
-        <span>${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}</span>
+        <span class="${behind ? "text-xs sm:text-sm t0-result-time-sub" : "text-sm sm:text-base font-medium"}">${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}</span>
         ${behind
-          ? html`<span class="text-xs text-muted-foreground">${behind}</span>`
+          ? html`<span class="text-sm sm:text-base t0-result-behind">${behind}</span>`
           : null}
       </div>
+    </div>
+  `;
+};
+
+const resultCompactRow = (
+  row: ResultRow,
+  lang: string,
+  leaderUsed: Temporal.Duration | null = null,
+  showCat = false,
+  showMedals = true,
+) => {
+  const { bib, gn, fn, club, team, country, cat, used, clockTime, resultStatus } =
+    row;
+  const rank = row.rank ?? null;
+  const rankDisplay = showMedals && rank === 1
+    ? "🥇"
+    : showMedals && rank === 2
+    ? "🥈"
+    : showMedals && rank === 3
+    ? "🥉"
+    : rank !== null
+    ? String(rank)
+    : "—";
+  const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
+  const clubText = [club, team].filter((s) => s?.length).join(" / ");
+  const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
+    ? formatFlagLabel(resultStatus, lang)
+    : null;
+  const clockTip = formatClockTooltip(clockTime);
+  return html`
+    <div
+      class="t0-compact-row t0-compact-result-row"
+      @click="${(e: Event) => openAthlete(e, row, rank)}"
+    >
+      <span class="mono text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${rank !== null ? `${rank}.` : ""}">${rankDisplay}</span>
+      <span class="t0-compact-name font-medium">
+        <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, row, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
+        ${bib !== undefined
+          ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+          : null}
+        ${showCat && cat
+          ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
+          : null}
+      </span>
+      <span class="t0-compact-club t0-compact-cell-ellipsis text-xs text-muted-foreground">
+        ${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}
+      </span>
+      <span
+        class="mono ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : "font-medium"}"
+        title="${clockTip}"
+        style="justify-self: end; font-variant-numeric: tabular-nums; white-space: nowrap;"
+      >
+        ${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}
+      </span>
+      <span
+        class="mono t0-result-behind"
+        style="justify-self: end; font-variant-numeric: tabular-nums; white-space: nowrap;"
+      >
+        ${behind ?? ""}
+      </span>
     </div>
   `;
 };

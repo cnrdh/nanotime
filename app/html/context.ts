@@ -26,12 +26,15 @@ export interface T0AppContext {
   auth?: AuthState;
 }
 
+export type ListViewMode = "cards" | "compact";
+
 export interface RaceFilterState {
   query: string;
   gender: "" | "f" | "m";
   group: string;
   cat: string;
   filtersOpen: boolean;
+  viewMode: ListViewMode;
 }
 
 export interface T0RaceContext extends Partial<Race> {

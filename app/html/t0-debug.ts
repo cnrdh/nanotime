@@ -92,6 +92,16 @@ export class T0Debug extends LitElement {
   @state()
   accessor #phaseFilter = "";
 
+  @state()
+  accessor #expandedIds = new Set<string>();
+
+  #toggleRaw(id: string) {
+    const next = new Set(this.#expandedIds);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    this.#expandedIds = next;
+  }
+
   override createRenderRoot() {
     return this;
   }
@@ -353,8 +363,8 @@ export class T0Debug extends LitElement {
 
         <div style="display: grid; gap: 0.25rem; overflow-x: auto;">
           <div
-            class="mono text-xs text-muted-foreground"
-            style="display: grid; grid-template-columns: 11ch 12ch 14ch 9ch 1fr 11ch 1fr; gap: 0.75rem; padding: 0.4rem 0.6rem;"
+            class="mono text-xs text-muted-foreground t0-debug-grid"
+            style="padding: 0.4rem 0.6rem; font-weight: 500;"
           >
             <span>${t("debug.colClock", lang)}</span>
             <span>${t("debug.colPhase", lang)}</span>
@@ -362,47 +372,63 @@ export class T0Debug extends LitElement {
             <span>${t("debug.colChip", lang)}</span>
             <span>${t("debug.colAthlete", lang)}</span>
             <span style="justify-self: end;">${t("debug.colDelta", lang)}</span>
-            <span>${t("debug.colRaw", lang)}</span>
           </div>
 
-          ${repeat(visible, (item) => item.id, ({ isNew, payload }) => {
+          ${repeat(visible, (item) => item.id, ({ id, isNew, payload }) => {
             const ath = payload.athlete;
+            const expanded = this.#expandedIds.has(id);
             return html`
               <div
-                class="mono text-xs ${isNew ? "t0-debug-row-new" : ""}"
-                style="display: grid; grid-template-columns: 11ch 12ch 14ch 9ch 1fr 11ch 1fr; gap: 0.75rem; align-items: center; padding: 0.45rem 0.6rem; border-radius: var(--radius); background: var(--card); border: 1px solid var(--border);"
+                class="mono text-xs t0-debug-card ${isNew ? "t0-debug-row-new" : ""}"
+                data-expanded="${expanded}"
               >
-                <span style="font-variant-numeric: tabular-nums;">
-                  ${payload.IncidentTimeStamp || payload.time.slice(11, 23)}
-                </span>
-                <span style="font-weight: 600; ${phaseBadgeStyle(payload.debugPhase)}">
-                  ${payload.debugPhase}
-                </span>
-                <span class="text-muted-foreground">
-                  ${payload.station.name} (${payload.PostCode})
-                </span>
-                <span>${payload.TransponderNumber ?? "—"}</span>
-                <span>
-                  ${ath
-                    ? html`
-                      ${ath.gn} ${ath.fn}
-                      ${ath.bib !== undefined
-                        ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${ath.bib}">${ath.bib}</span>`
-                        : null}
-                      <span class="text-muted-foreground">(${ath.cat})</span>
-                    `
-                    : html`<span class="text-muted-foreground">${t("debug.unlinked", lang)}</span>`}
-                </span>
-                <span style="justify-self: end; font-variant-numeric: tabular-nums;">
-                  ${formatDelta(payload.deltaMs, payload.used)}
-                </span>
-                <span
-                  class="text-muted-foreground"
-                  title="${payload.OriginalMessage}"
-                  style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis;"
+                <div
+                  class="t0-debug-grid t0-debug-row-trigger"
+                  role="button"
+                  tabindex="0"
+                  aria-expanded="${expanded}"
+                  title="${t("debug.colRaw", lang)}"
+                  @click="${() => this.#toggleRaw(id)}"
+                  @keydown="${(e: KeyboardEvent) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      this.#toggleRaw(id);
+                    }
+                  }}"
                 >
-                  ${payload.OriginalMessage}
-                </span>
+                  <span style="font-variant-numeric: tabular-nums; white-space: nowrap;">
+                    ${payload.IncidentTimeStamp || payload.time.slice(11, 23)}
+                  </span>
+                  <span style="font-weight: 600; white-space: nowrap; ${phaseBadgeStyle(payload.debugPhase)}">
+                    ${payload.debugPhase}
+                  </span>
+                  <span class="text-muted-foreground" style="white-space: nowrap;">
+                    ${payload.station.name} (${payload.PostCode})
+                  </span>
+                  <span style="white-space: nowrap;">${payload.TransponderNumber ?? "—"}</span>
+                  <span style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                    ${ath
+                      ? html`
+                        ${ath.gn} ${ath.fn}
+                        ${ath.bib !== undefined
+                          ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${ath.bib}">${ath.bib}</span>`
+                          : null}
+                        <span class="text-muted-foreground">(${ath.cat})</span>
+                      `
+                      : html`<span class="text-muted-foreground">${t("debug.unlinked", lang)}</span>`}
+                  </span>
+                  <span style="justify-self: end; font-variant-numeric: tabular-nums; white-space: nowrap;">
+                    ${formatDelta(payload.deltaMs, payload.used)}
+                  </span>
+                </div>
+                ${expanded
+                  ? html`
+                    <div class="t0-debug-raw text-muted-foreground">
+                      <span class="t0-debug-raw-label">${t("debug.colRaw", lang)}:</span>
+                      <code>${payload.OriginalMessage}</code>
+                    </div>
+                  `
+                  : null}
               </div>
             `;
           })}

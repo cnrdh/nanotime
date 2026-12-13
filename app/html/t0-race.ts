@@ -116,6 +116,15 @@ export class T0Race extends LitElement {
     group: "",
     cat: "",
     filtersOpen: true,
+    viewMode: (() => {
+      try {
+        return globalThis.localStorage?.getItem("nanotime:view-mode") === "compact"
+          ? "compact"
+          : "cards";
+      } catch {
+        return "cards";
+      }
+    })(),
   };
 
   #syncUrl(tab = this.activeTab) {
@@ -151,6 +160,13 @@ export class T0Race extends LitElement {
 
   #updateFilters = (patch: Partial<RaceFilterState>) => {
     this.#filters = { ...this.#filters, ...patch };
+    if (patch.viewMode) {
+      try {
+        globalThis.localStorage?.setItem("nanotime:view-mode", patch.viewMode);
+      } catch {
+        // ignore storage errors
+      }
+    }
     this.race = {
       ...this.race,
       filters: this.#filters,
