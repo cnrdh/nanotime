@@ -1234,6 +1234,11 @@ t0-header {
   word-break: break-all;
 }
 
+.t0-debug-raw-only {
+  font-size: 0.72rem;
+  word-break: break-all;
+}
+
 .t0-compact-name {
   display: inline-grid;
   grid-auto-flow: column;

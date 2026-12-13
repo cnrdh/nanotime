@@ -627,7 +627,7 @@ const startlistCompactRow = (
       class="t0-table-row"
       @click="${(e: Event) => openAthlete(e, starter)}"
     >
-      <td class="mono t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${bib !== undefined ? `${t("athlete.bib", lang)} ${bib}` : ""}">${bib ?? "—"}</td>
+      <td class="mono t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${bib !== undefined ? `${t("athlete.bib", lang)} ${bib}` : ""}">${bib ?? ""}</td>
       <td class="t0-col-grow font-medium">
         <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, starter); }}">${gn ?? ""} ${fn ?? ""}</a>
       </td>

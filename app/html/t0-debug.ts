@@ -32,7 +32,7 @@ interface DebugEventPayload {
 
 const formatDelta = (deltaMs: number | null, used: string | null): string => {
   if (used) return formatDurationHhMmSs(used, 1);
-  if (deltaMs === null || !Number.isFinite(deltaMs)) return "—";
+  if (deltaMs === null || !Number.isFinite(deltaMs)) return "";
   const sign = deltaMs < 0 ? "-" : "+";
   const abs = Math.round(Math.abs(deltaMs));
   const ms = abs % 1000;
@@ -401,23 +401,23 @@ export class T0Debug extends LitElement {
                       ${payload.station.name} (${payload.PostCode})
                     </td>
                     <td class="t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
-                      ${payload.TransponderNumber ?? "—"}
+                      ${payload.TransponderNumber ?? ""}
                     </td>
                     <td class="t0-col-grow">
-                      <div>
-                        ${ath
-                          ? html`
+                      ${ath
+                        ? html`
+                          <div>
                             ${ath.gn} ${ath.fn}
                             ${ath.bib !== undefined
                               ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${ath.bib}">${ath.bib}</span>`
                               : null}
                             <span class="text-muted-foreground">(${ath.cat})</span>
-                          `
-                          : html`<span class="text-muted-foreground">${t("debug.unlinked", lang)}</span>`}
-                      </div>
+                          </div>
+                        `
+                        : null}
                       ${expanded
                         ? html`
-                          <div class="t0-debug-raw-inline text-muted-foreground">
+                          <div class="${ath ? "t0-debug-raw-inline" : "t0-debug-raw-only"} text-muted-foreground">
                             <code>${payload.OriginalMessage}</code>
                           </div>
                         `

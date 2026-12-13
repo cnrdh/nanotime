@@ -751,7 +751,7 @@ const resultRow = (
     ? "🥉"
     : rank !== null
     ? String(rank)
-    : "—";
+    : "";
   const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
@@ -812,7 +812,7 @@ const resultCompactRow = (
     ? "🥉"
     : rank !== null
     ? String(rank)
-    : "—";
+    : "";
   const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
