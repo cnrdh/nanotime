@@ -14,6 +14,7 @@ Usage:
 Commands:
   nt dev [opts]             Start local dev servers (Node API + Vite app, or --cf)
   nt race list [opts]       List races in storage (ID, date, EQ ID, starters, dbUrl)
+  nt race config <id>       Inspect or update per-race timing config (e.g. --resolution 1s)
   nt race delete <id>       Permanently delete a race (D1 + EU R2 + local SQLite; or --local)
   nt emit poll [opts]       Poll Emit API & match start gate into SQLite
   nt emit poll remote       Trigger remote Worker poll/sync
@@ -27,6 +28,7 @@ Commands:
 
 Examples:
   nt race list
+  nt race config 01m9kc47jfktztms0x6rgpv8h7 --resolution 1s --remote
   nt emit poll --eq-event 85443 --match-start-gate
   nt emit poll remote
   nt eq verify --resolution-ms 1000
@@ -63,6 +65,13 @@ const resolveRoute = (argv: string[]): Route | null => {
           rest: tail,
         };
       }
+      if (sub === "config") {
+        return {
+          script: resolve(cliDir, "race_config.ts"),
+          cwd: repoRoot,
+          rest: tail,
+        };
+      }
       if (sub === "delete") {
         return {
           script: resolve(cliDir, "race_delete.ts"),
@@ -71,7 +80,7 @@ const resolveRoute = (argv: string[]): Route | null => {
         };
       }
       throw new Error(
-        `Unknown race subcommand: ${sub ?? "(none)"}. Try: nt race list | nt race delete <id>`,
+        `Unknown race subcommand: ${sub ?? "(none)"}. Try: nt race list | nt race config <id> | nt race delete <id>`,
       );
     case "elitetiming":
     case "nsf":

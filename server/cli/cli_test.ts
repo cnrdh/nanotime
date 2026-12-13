@@ -41,6 +41,19 @@ import {
   parseVerifyCliArgs,
   runVerifyCli,
 } from "./verify_eq.ts";
+import {
+  formatResolutionLabel,
+  parseRaceConfigArgs,
+  parseResolutionValue,
+  runRaceConfig,
+} from "./race_config.ts";
+import {
+  decimalsForResolutionMs,
+  formatDurationAtResolution,
+  formatMsAtResolution,
+  raceResolutionMs,
+  truncateMsToResolution,
+} from "../../app/helpers/duration.ts";
 
 const makeEqFixture = (): {
   event: EqEventInput;
@@ -1096,4 +1109,195 @@ test("regression: formatDurationMs rounds sub-ms cleanly and parseEqResultsPaylo
   ]);
   assertEquals(rows[0].bib, 0);
   assertEquals(rows[1].bib, 42);
+});
+
+test("duration resolution helpers truncate (never round) per FIS ICR 325.4", () => {
+  assertEquals(raceResolutionMs(null), 100);
+  assertEquals(raceResolutionMs({ timing: {} }), 100);
+  assertEquals(raceResolutionMs({ timing: { resolutionMs: 1000 } }), 1000);
+  assertEquals(raceResolutionMs({ timing: { resolutionMs: 10 } }), 10);
+
+  assertEquals(decimalsForResolutionMs(1000), 0);
+  assertEquals(decimalsForResolutionMs(500), 1);
+  assertEquals(decimalsForResolutionMs(100), 1);
+  assertEquals(decimalsForResolutionMs(10), 2);
+  assertEquals(decimalsForResolutionMs(1), 3);
+
+  // 23:49.999 = 1,429,999 ms
+  const dur = "PT23M49.999S";
+  assertEquals(truncateMsToResolution(1_429_999, 1000), 1_429_000);
+  assertEquals(truncateMsToResolution(1_429_999, 100), 1_429_900);
+  assertEquals(truncateMsToResolution(1_429_999, 10), 1_429_990);
+  assertEquals(truncateMsToResolution(1_429_999, 1), 1_429_999);
+
+  assertEquals(formatDurationAtResolution(dur, 1000), "23:49");
+  assertEquals(formatDurationAtResolution(dur, 100), "23:49.9");
+  assertEquals(formatDurationAtResolution(dur, 10), "23:49.99");
+  assertEquals(formatDurationAtResolution(dur, 1), "23:49.999");
+  assertEquals(formatMsAtResolution(1_429_650, 500), "23:49.5");
+  assertEquals(formatMsAtResolution(null, 1000), "—");
+});
+
+test("race_config CLI parses resolution values and flags", () => {
+  assertEquals(parseResolutionValue("1s"), 1000);
+  assertEquals(parseResolutionValue("0.1s"), 100);
+  assertEquals(parseResolutionValue("0.01s"), 10);
+  assertEquals(parseResolutionValue("0.001s"), 1);
+  assertEquals(parseResolutionValue("1ms"), 1);
+  assertEquals(parseResolutionValue("500ms"), 500);
+  assertEquals(parseResolutionValue("1000"), 1000);
+  assertEquals(parseResolutionValue("default"), null);
+  assertEquals(parseResolutionValue("reset"), null);
+
+  assertThrows(() => parseResolutionValue("0"));
+  assertThrows(() => parseResolutionValue("-100"));
+  assertThrows(() => parseResolutionValue("fast"));
+  assertThrows(() => parseResolutionValue("999999"));
+
+  assertEquals(formatResolutionLabel(undefined), "100ms (0.1s) (default)");
+  assertEquals(formatResolutionLabel(1000), "1000ms (1s)");
+  assertEquals(formatResolutionLabel(100), "100ms (0.1s)");
+  assertEquals(formatResolutionLabel(1), "1ms (1ms)");
+
+  const parsed = parseRaceConfigArgs([
+    "race-123",
+    "--resolution",
+    "1s",
+    "--remote",
+    "--dry-run",
+  ]);
+  assertEquals(parsed.raceId, "race-123");
+  assertEquals(parsed.resolutionMs, 1000);
+  assertEquals(parsed.remote, true);
+  assertEquals(parsed.dryRun, true);
+
+  assertThrows(() => parseRaceConfigArgs([]));
+  assertThrows(() => parseRaceConfigArgs(["bad/id"]));
+});
+
+test("race_config CLI inspects, dry-runs, updates SQLite, and syncs remote D1 + R2 meta.json", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nanotime-race-config-test-"));
+  const dbPath = join(dir, "test.db");
+  try {
+    const setupStorage = new SqliteStorage(dbPath);
+    await setupStorage.saveRace({
+      id: "race-cfg-1",
+      name: "Testrenn 2026",
+      where: { country: "NO", adm1: "", adm2: "", place: "Tromsø" },
+      orgs: [{ id: "org-1", name: "Tromsø SK" }],
+      active: {
+        from: Temporal.ZonedDateTime.from("2026-12-12T11:00:00[Europe/Oslo]"),
+        until: Temporal.ZonedDateTime.from("2026-12-12T14:00:00[Europe/Oslo]"),
+        timeZone: "Europe/Oslo",
+      },
+      timers: [],
+      categories: [],
+    });
+    await setupStorage.replaceRaceSignalChunks("race-cfg-1", [{
+      seq: 1,
+      name: "000001-abcdef123456.ndjson",
+      lines: 42,
+      raw: "000001-fedcba654321.txt",
+    }]);
+    await setupStorage.close();
+
+    // 1. Inspect mode does not write
+    const inspectLogs: string[] = [];
+    const inspectRes = await runRaceConfig(
+      parseRaceConfigArgs(["race-cfg-1", "--sqlite", dbPath]),
+      { log: (line) => inspectLogs.push(line) },
+    );
+    assertEquals(inspectRes.changed, false);
+    assertEquals(inspectRes.nextResolutionMs, undefined);
+    assert.ok(inspectLogs.some((l) => l.includes("100ms (0.1s) (default)")));
+
+    // 2. Dry-run does not mutate SQLite or call remote hooks
+    let d1Called = false;
+    const r2Written = new Map<string, string>();
+    const fakeBucket = {
+      async put(key: string, value: string | ArrayBuffer | ArrayBufferView | ReadableStream) {
+        r2Written.set(key, String(value));
+      },
+      async get() {
+        return null;
+      },
+    };
+    const dryRes = await runRaceConfig(
+      parseRaceConfigArgs([
+        "race-cfg-1",
+        "--sqlite",
+        dbPath,
+        "--resolution",
+        "1s",
+        "--remote",
+        "--dry-run",
+      ]),
+      {
+        log: () => {},
+        syncRemoteD1: () => {
+          d1Called = true;
+        },
+        remoteR2Bucket: fakeBucket,
+      },
+    );
+    assertEquals(dryRes.changed, true);
+    assertEquals(dryRes.syncedD1, false);
+    assertEquals(d1Called, false);
+    assertEquals(r2Written.size, 0);
+
+    // 3. Real update with --remote writes SQLite, calls D1 sync, and publishes meta.json with signalChunks
+    let syncedRaceJsonResMs: number | undefined;
+    const remoteRes = await runRaceConfig(
+      parseRaceConfigArgs([
+        "race-cfg-1",
+        "--sqlite",
+        dbPath,
+        "--resolution",
+        "1s",
+        "--remote",
+      ]),
+      {
+        log: () => {},
+        syncRemoteD1: (race) => {
+          d1Called = true;
+          syncedRaceJsonResMs = race.timing?.resolutionMs;
+        },
+        remoteR2Bucket: fakeBucket,
+      },
+    );
+    assertEquals(remoteRes.changed, true);
+    assertEquals(remoteRes.nextResolutionMs, 1000);
+    assertEquals(remoteRes.syncedD1, true);
+    assertEquals(d1Called, true);
+    assertEquals(syncedRaceJsonResMs, 1000);
+    assertEquals(remoteRes.syncedR2Keys, ["v0/race/race-cfg-1/meta.json"]);
+
+    const metaRaw = r2Written.get("v0/race/race-cfg-1/meta.json");
+    assertExists(metaRaw);
+    const metaParsed = JSON.parse(metaRaw) as {
+      race: { timing?: { resolutionMs?: number }; signalChunks?: { seq: number }[] };
+    };
+    assertEquals(metaParsed.race.timing?.resolutionMs, 1000);
+    assertEquals(metaParsed.race.signalChunks?.length, 1);
+
+    // 4. Reset to default clears timing.resolutionMs in SQLite
+    const resetRes = await runRaceConfig(
+      parseRaceConfigArgs([
+        "race-cfg-1",
+        "--sqlite",
+        dbPath,
+        "--resolution",
+        "default",
+      ]),
+      { log: () => {} },
+    );
+    assertEquals(resetRes.changed, true);
+    assertEquals(resetRes.nextResolutionMs, undefined);
+    const verifyStorage = new SqliteStorage(dbPath);
+    const storedAfterReset = await verifyStorage.getRace("race-cfg-1");
+    assertEquals(storedAfterReset?.timing, undefined);
+    await verifyStorage.close();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

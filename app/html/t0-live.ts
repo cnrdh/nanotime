@@ -3,7 +3,13 @@ import { repeat } from "lit/directives/repeat.js";
 import { customElement, state } from "lit/decorators.js";
 import { apiUrl, byCat, byGroup, fetchT0 } from "../helpers/t0api.ts";
 import { countryName, iocFlag } from "../helpers/country.ts";
-import { formatDurationHhMmSs } from "../helpers/duration.ts";
+import {
+  decimalsForResolutionMs,
+  formatDurationAtResolution,
+  formatDurationHhMmSs,
+  raceResolutionMs,
+  truncateMsToResolution,
+} from "../helpers/duration.ts";
 import { isSectionActiveNow } from "../helpers/active.ts";
 import { t } from "../helpers/language.ts";
 import { t0Icon } from "./icon.ts";
@@ -58,6 +64,7 @@ interface StationStanding {
 
 const computeSectionStationRanks = (
   rows: LiveMessage[],
+  resolutionMs: number,
 ): Map<string, StationStanding> => {
   const byStation = new Map<string, { id: string; ms: number }[]>();
   for (const m of rows) {
@@ -69,18 +76,23 @@ const computeSectionStationRanks = (
     byStation.set(key, list);
   }
   const standings = new Map<string, StationStanding>();
+  const ndec = decimalsForResolutionMs(resolutionMs);
   for (const list of byStation.values()) {
     list.sort((a, b) => a.ms - b.ms);
-    const leaderTenths = list.length > 0
-      ? Math.floor(list[0].ms / 100) * 100
+    const leaderTrunc = list.length > 0
+      ? truncateMsToResolution(list[0].ms, resolutionMs)
       : 0;
     for (let i = 0; i < list.length; i++) {
-      const rank = i > 0 && list[i].ms === list[i - 1].ms
+      const curTrunc = truncateMsToResolution(list[i].ms, resolutionMs);
+      const prevTrunc = i > 0
+        ? truncateMsToResolution(list[i - 1].ms, resolutionMs)
+        : null;
+      const rank = i > 0 && curTrunc === prevTrunc
         ? (standings.get(list[i - 1].id)?.rank ?? i + 1)
         : i + 1;
-      const diffMs = Math.floor(list[i].ms / 100) * 100 - leaderTenths;
+      const diffMs = curTrunc - leaderTrunc;
       const behind = i > 0 && diffMs > 0
-        ? `+${formatDurationHhMmSs(Temporal.Duration.from({ milliseconds: diffMs }), 1)}`
+        ? `+${formatDurationHhMmSs(Temporal.Duration.from({ milliseconds: diffMs }), ndec)}`
         : null;
       standings.set(list[i].id, { rank, behind });
     }
@@ -237,6 +249,7 @@ export class T0Live extends LitElement {
     const station = (payload.station as LiveMessage["station"]) ??
       { id: "", name: "", role: "pass" };
     const time = String(payload.IncidentTimeStamp ?? "");
+    const resolutionMs = raceResolutionMs(this.race);
     const msg: LiveMessage = {
       id: evId || String(payload.Id),
       order: this.#total + 1,
@@ -245,7 +258,7 @@ export class T0Live extends LitElement {
       time,
       used,
       usedMs: durationToMs(used),
-      usedFormatted: used ? formatDurationHhMmSs(used, 1) : time,
+      usedFormatted: used ? formatDurationAtResolution(used, resolutionMs) : time,
       searchHay: `${athlete.bib ?? ""} ${athlete.gn ?? ""} ${athlete.fn ?? ""} ${athlete.club ?? ""} ${athlete.team ?? ""} ${athlete.cat ?? ""} ${athlete.group ?? ""} ${station.name ?? ""}`.toLowerCase(),
       station,
       athlete,
@@ -624,6 +637,7 @@ export class T0Live extends LitElement {
       `[t0-live] render #${this.#renderCount}: total=${totalRenderMs.toFixed(1)}ms (active=${activeMs.toFixed(1)}ms, sections=${sectionsMs.toFixed(1)}ms, msgs=${this.#total}, visibleRows=${visibleRowCount})`,
     );
 
+    const resolutionMs = raceResolutionMs(this.race);
     const getSectionRanks = (heading: string, isGroup: boolean) => {
       const cache = isGroup ? this.#groupRanksCache : this.#catRanksCache;
       let ranks = cache.get(heading);
@@ -631,7 +645,7 @@ export class T0Live extends LitElement {
         const allSectionRows = isGroup
           ? (this.#messagesByGroup.get(heading) ?? [])
           : (this.#messages.get(heading) ?? []);
-        ranks = computeSectionStationRanks(allSectionRows);
+        ranks = computeSectionStationRanks(allSectionRows, resolutionMs);
         cache.set(heading, ranks);
       }
       return ranks;
