@@ -377,10 +377,7 @@ class T0DebugDetails extends LitElement {
     const rawInfo = this.open || (!ath && !gateSummary)
       ? this.resolveRaw(row)
       : { line: null, loading: false };
-    const highlights = this.open || (!ath && !gateSummary)
-      ? emitHighlights(row, rawInfo.line)
-      : [];
-    const highlightsInSummary = !ath;
+    const highlights = !ath ? emitHighlights(row, rawInfo.line) : [];
 
     let panel = null;
     if (this.open) {
@@ -388,9 +385,6 @@ class T0DebugDetails extends LitElement {
         (rawInfo.loading ? "…" : JSON.stringify(row.event));
       panel = html`
         <div class="t0-debug-panel">
-          ${!highlightsInSummary && highlights.length > 0
-            ? html`<div class="t0-debug-highlights">${highlights.join(" · ")}</div>`
-            : null}
           <code class="t0-debug-raw-code">${rawDisplay}</code>
         </div>
       `;

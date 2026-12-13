@@ -786,12 +786,11 @@ const gapInfographic = (
   const fillPct = pctInfo.isLeader
     ? 100
     : Math.min(100, Math.max(2, 100 - pctInfo.pct));
-  const title = pctInfo.isLeader ? "100%" : `${pctInfo.label} (${fillPct.toFixed(0)}%)`;
+  const title = pctInfo.isLeader
+    ? "100%"
+    : `${pctInfo.label} (${fillPct.toFixed(0)}%)`;
   return html`
-    <span class="t0-gap-meter mono" title="${title}">
-      ${pctInfo.label
-        ? html`<span class="t0-gap-pct">${pctInfo.label}</span>`
-        : null}
+    <span class="t0-gap-meter" title="${title}" aria-label="${title}">
       <span class="t0-gap-track" aria-hidden="true">
         <span class="t0-gap-fill" style="width: ${fillPct.toFixed(1)}%;"></span>
       </span>
