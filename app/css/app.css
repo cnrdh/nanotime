@@ -1362,7 +1362,7 @@ t0-debug-details {
 }
 
 .t0-compact-col-start {
-  width: 9.5rem;
+  width: 7.25rem;
 }
 
 .t0-compact-table .t0-col-grow,
@@ -1641,7 +1641,7 @@ t0-debug-details {
     width: 5.25rem;
   }
   .t0-compact-col-start {
-    width: 8rem;
+    width: 6.5rem;
   }
   .t0-facet-bar .t0-chip-group {
     justify-self: start !important;

@@ -581,6 +581,10 @@ const startlistRow = (
       </span>
     `;
 
+  const startTip = gate
+    ? `${t("athlete.startTime", lang)}: ${gate.gateClock} (${gate.diff})`
+    : "";
+
   return html`
     <div
       class="t0-athlete-card"
@@ -601,11 +605,11 @@ const startlistRow = (
       </div>
       <div
         class="mono"
-        style="display: grid; justify-items: end; align-content: center; gap: 0.05rem; justify-self: end; font-variant-numeric: tabular-nums;"
+        title="${startTip}"
+        style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.35rem; justify-self: end; font-variant-numeric: tabular-nums;"
       >
-        <span class="text-sm sm:text-base">${hh_mm_ss}</span>
-        ${gate
-          ? html`<span class="text-xs text-muted-foreground" title="${t("athlete.startTime", lang)}: ${gate.gateClock}">${gate.diff}</span>`
+        ${hh_mm_ss
+          ? html`${t0Icon("clock", { style: `font-size: 0.9rem; color: ${gate ? "var(--color-live)" : "var(--muted-foreground)"}; opacity: ${gate ? "0.9" : "0.65"};` })}<span class="text-sm sm:text-base">${hh_mm_ss}</span>`
           : null}
       </div>
     </div>
@@ -623,6 +627,9 @@ const startlistCompactRow = (
     starter;
   const hh_mm_ss = formatStartClock(startplanned, start, timeZone);
   const gate = formatGateDiff(startplanned, start, timeZone);
+  const startTip = gate
+    ? `${t("athlete.startTime", lang)}: ${gate.gateClock} (${gate.diff})`
+    : "";
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const metaText = groupBy === "club"
     ? [cat, group].filter(Boolean).join(" · ")
@@ -640,10 +647,10 @@ const startlistCompactRow = (
       <td class="t0-compact-club text-xs text-muted-foreground">
         ${metaText}
       </td>
-      <td class="mono t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
-        <span>${hh_mm_ss}</span>${gate
-          ? html` <span class="text-xs text-muted-foreground" title="${t("athlete.startTime", lang)}: ${gate.gateClock}">${gate.diff}</span>`
-          : null}
+      <td class="mono t0-col-num t0-col-nowrap" title="${startTip}" style="font-variant-numeric: tabular-nums;">
+        ${hh_mm_ss
+          ? html`<span style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.3rem;">${t0Icon("clock", { style: `font-size: 0.82rem; color: ${gate ? "var(--color-live)" : "var(--muted-foreground)"}; opacity: ${gate ? "0.9" : "0.65"};` })}<span>${hh_mm_ss}</span></span>`
+          : ""}
       </td>
     </tr>
   `;
