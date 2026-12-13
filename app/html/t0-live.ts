@@ -22,6 +22,7 @@ import {
 import { consume } from "@lit/context";
 import {
   context,
+  type ListViewMode,
   raceContext,
   T0AppContext,
   T0RaceContext,
@@ -123,16 +124,22 @@ export class T0Live extends LitElement {
   #firstMsgLogged = false;
   #renderCount = 0;
   #messages = new Map<string, LiveMessage[]>();
-  #messagesByGroup = new Map<string, LiveMessage[]>();
+  #allMessages: LiveMessage[] = [];
   #catRanksCache = new Map<string, Map<string, StationStanding>>();
-  #groupRanksCache = new Map<string, Map<string, StationStanding>>();
   #total = 0;
 
   @state()
-  accessor #groupBy: "cat" | "group" = "cat";
+  accessor #groupBy: "cat" | "flat" = "cat";
 
   @state()
   accessor #stationFilter = "";
+
+  get #viewMode(): ListViewMode {
+    return this.race?.filters?.viewMode ?? "cards";
+  }
+  set #viewMode(viewMode: ListViewMode) {
+    this.race?.updateFilters?.({ viewMode });
+  }
 
   get #catFilter(): string {
     return this.race?.filters?.cat ?? "";
@@ -271,15 +278,7 @@ export class T0Live extends LitElement {
     }
     catList.unshift(msg);
     this.#catRanksCache.delete(athlete.cat);
-
-    const groupKey = athlete.group?.trim() || "—";
-    let groupList = this.#messagesByGroup.get(groupKey);
-    if (!groupList) {
-      groupList = [];
-      this.#messagesByGroup.set(groupKey, groupList);
-    }
-    groupList.unshift(msg);
-    this.#groupRanksCache.delete(groupKey);
+    this.#allMessages.unshift(msg);
 
     this.#total++;
     return true;
@@ -310,9 +309,8 @@ export class T0Live extends LitElement {
     this.#stopSourcing();
     this.#received.clear();
     this.#messages = new Map();
-    this.#messagesByGroup = new Map();
+    this.#allMessages = [];
     this.#catRanksCache.clear();
-    this.#groupRanksCache.clear();
     this.#total = 0;
     this.#connected = false;
     this.#replayDone = false;
@@ -343,9 +341,8 @@ export class T0Live extends LitElement {
           lastRebuildGen = machine.rebuildGeneration;
           this.#received.clear();
           this.#messages = new Map();
-          this.#messagesByGroup = new Map();
+          this.#allMessages = [];
           this.#catRanksCache.clear();
-          this.#groupRanksCache.clear();
           this.#total = 0;
           this.#machineCursor = 0;
         }
@@ -542,11 +539,9 @@ export class T0Live extends LitElement {
       return m.searchHay.includes(q);
     };
 
-    const shownRacers = this.#groupBy === "group"
-      ? distanceAthletes.length
-      : (this.#catFilter
-        ? distanceAthletes.filter((a) => a.cat === this.#catFilter).length
-        : distanceAthletes.length);
+    const shownRacers = this.#catFilter
+      ? distanceAthletes.filter((a) => a.cat === this.#catFilter).length
+      : distanceAthletes.length;
 
     const allCats = [...catGroups]
       .flatMap(([, cs]) => [...cs])
@@ -608,16 +603,13 @@ export class T0Live extends LitElement {
     }
 
     const tSectionsStart = performance.now();
-    const visibleSections = (this.#groupBy === "group"
-      ? [...groups.keys()]
-        .filter((groupKey) => !this.#groupFilter || groupKey === this.#groupFilter)
-        .map((groupKey) => ({
-          heading: groupKey,
-          rows: latestPerAthlete(
-            (this.#messagesByGroup.get(groupKey) ?? []).filter(matchesRow),
-          ),
-          showCat: true,
-        }))
+    const flatRows = this.#groupBy === "flat"
+      ? this.#allMessages.filter((m) =>
+        (!this.#catFilter || m.athlete.cat === this.#catFilter) && matchesRow(m)
+      )
+      : [];
+    const visibleSections = this.#groupBy === "flat"
+      ? []
       : Array.from(byCat(athletes) ?? [])
         .filter(([cat]) => !this.#catFilter || cat === this.#catFilter)
         .map(([cat]) => ({
@@ -626,11 +618,13 @@ export class T0Live extends LitElement {
             (this.#messages.get(cat) ?? []).filter(matchesRow),
           ),
           showCat: false,
-        })))
-      .filter((sec) => sec.rows.length > 0)
-      .sort((a, b) => b.rows[0].order - a.rows[0].order);
+        }))
+        .filter((sec) => sec.rows.length > 0)
+        .sort((a, b) => b.rows[0].order - a.rows[0].order);
 
-    const visibleRowCount = visibleSections.reduce((s, sec) => s + sec.rows.length, 0);
+    const visibleRowCount = this.#groupBy === "flat"
+      ? flatRows.length
+      : visibleSections.reduce((s, sec) => s + sec.rows.length, 0);
     const sectionsMs = performance.now() - tSectionsStart;
     const totalRenderMs = performance.now() - t0;
     console.debug(
@@ -638,15 +632,12 @@ export class T0Live extends LitElement {
     );
 
     const resolutionMs = raceResolutionMs(this.race);
-    const getSectionRanks = (heading: string, isGroup: boolean) => {
-      const cache = isGroup ? this.#groupRanksCache : this.#catRanksCache;
-      let ranks = cache.get(heading);
+    const getCatRanks = (cat: string) => {
+      let ranks = this.#catRanksCache.get(cat);
       if (!ranks) {
-        const allSectionRows = isGroup
-          ? (this.#messagesByGroup.get(heading) ?? [])
-          : (this.#messages.get(heading) ?? []);
+        const allSectionRows = this.#messages.get(cat) ?? [];
         ranks = computeSectionStationRanks(allSectionRows, resolutionMs);
-        cache.set(heading, ranks);
+        this.#catRanksCache.set(cat, ranks);
       }
       return ranks;
     };
@@ -673,6 +664,35 @@ export class T0Live extends LitElement {
         ? html`
           <div class="t0-facet-bar">
             <div class="t0-facet-groups">
+              <!-- Group-by facet (grouped by class vs ungrouped live-scroll) -->
+              <span class="t0-facet-group" role="group" aria-label="${t("common.groupBy", lang)}">
+                <span class="t0-facet-icon" title="${t("common.groupBy", lang)}">
+                  ${t0Icon("list")}
+                </span>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#groupBy === "cat"}"
+                  @click="${() => {
+                    this.#groupBy = "cat";
+                  }}"
+                >
+                  <span>${t("common.class", lang)}</span>
+                  ${chipCheck(this.#groupBy === "cat")}
+                </button>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#groupBy === "flat"}"
+                  @click="${() => {
+                    this.#groupBy = "flat";
+                  }}"
+                >
+                  <span>${t("common.allClasses", lang)}</span>
+                  ${chipCheck(this.#groupBy === "flat")}
+                </button>
+              </span>
+
               <!-- Gender facet -->
               <span class="t0-facet-group" role="group" aria-label="${t("common.gender", lang)}">
                 <span class="t0-facet-icon" title="${t("common.gender", lang)}">
@@ -766,64 +786,74 @@ export class T0Live extends LitElement {
                 : null}
 
               <!-- Mobile class select -->
-              ${this.#groupBy === "cat"
-                ? html`
-                  <span class="t0-facet-group t0-facet-mobile-only">
-                    <span class="t0-facet-icon" title="${t("common.classes", lang)}">
-                      ${t0Icon("category")}
-                    </span>
-                    <select
-                      class="t0-facet-select"
-                      aria-label="${t("common.filterClass", lang)}"
-                      .value="${this.#catFilter}"
-                      @change="${(e: Event) => {
-                        this.#catFilter = (e.target as HTMLSelectElement).value;
-                      }}"
-                    >
-                      <option value="">
-                        ${t("common.allClasses", lang)}
-                      </option>
-                      ${[...catGroups].map(([g, cs]) =>
-                        html`
-                          <optgroup label="${g}">
-                            ${[...cs].map((c) =>
-                              html`<option value="${c}">${c}</option>`
-                            )}
-                          </optgroup>
-                        `
-                      )}
-                    </select>
-                  </span>
-                `
-                : null}
+              <span class="t0-facet-group t0-facet-mobile-only">
+                <span class="t0-facet-icon" title="${t("common.classes", lang)}">
+                  ${t0Icon("category")}
+                </span>
+                <select
+                  class="t0-facet-select"
+                  aria-label="${t("common.filterClass", lang)}"
+                  .value="${this.#catFilter}"
+                  @change="${(e: Event) => {
+                    this.#catFilter = (e.target as HTMLSelectElement).value;
+                  }}"
+                >
+                  <option value="">
+                    ${t("common.allClasses", lang)}
+                  </option>
+                  ${[...catGroups].map(([g, cs]) =>
+                    html`
+                      <optgroup label="${g}">
+                        ${[...cs].map((c) =>
+                          html`<option value="${c}">${c}</option>`
+                        )}
+                      </optgroup>
+                    `
+                  )}
+                </select>
+              </span>
             </div>
 
-            <div class="t0-chip-group" role="group" aria-label="${t("live.streamMode", lang)}" style="justify-self: end;">
-              <button
-                  type="button"
-                  class="t0-chip"
-                  aria-pressed="${this.#mode === "live"}"
-                  @click="${() => {
-                    this.#mode = "live";
-                    this.#startLiveMessageSourcing();
-                  }}"
-                >
-                  ${this.#mode === "live"
-                    ? `${this.#connected ? "●" : "○"} ${t("live.live", lang)}`
-                    : t("live.live", lang)}
-                </button>
+            <div style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.45rem; justify-self: end;">
+              <div class="t0-chip-group" role="group" aria-label="${t("live.streamMode", lang)}">
                 <button
-                  type="button"
-                  class="t0-chip"
-                  aria-pressed="${this.#mode === "sim"}"
-                  @click="${() => {
-                    this.#mode = "sim";
-                    this.#startLiveMessageSourcing();
-                  }}"
-                >
-                ${this.#mode === "sim" && this.#replayDone
-                  ? t("live.replayDone", lang)
-                  : t("live.replay", lang)}
+                    type="button"
+                    class="t0-chip"
+                    aria-pressed="${this.#mode === "live"}"
+                    @click="${() => {
+                      this.#mode = "live";
+                      this.#startLiveMessageSourcing();
+                    }}"
+                  >
+                    ${this.#mode === "live"
+                      ? `${this.#connected ? "●" : "○"} ${t("live.live", lang)}`
+                      : t("live.live", lang)}
+                  </button>
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-pressed="${this.#mode === "sim"}"
+                    @click="${() => {
+                      this.#mode = "sim";
+                      this.#startLiveMessageSourcing();
+                    }}"
+                  >
+                  ${this.#mode === "sim" && this.#replayDone
+                    ? t("live.replayDone", lang)
+                    : t("live.replay", lang)}
+                </button>
+              </div>
+              <button
+                type="button"
+                class="t0-view-toggle"
+                aria-pressed="${this.#viewMode === "compact"}"
+                aria-label="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
+                title="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
+                @click="${() => {
+                  this.#viewMode = this.#viewMode === "compact" ? "cards" : "compact";
+                }}"
+              >
+                ${t0Icon(this.#viewMode === "compact" ? "layout-rows" : "table")}
               </button>
             </div>
           </div>
@@ -859,15 +889,52 @@ export class T0Live extends LitElement {
             : null}
         `
         : html`<div style="margin-bottom: 0.75rem;"></div>`}
-      ${visibleSections.map(({ heading, rows, showCat }) => {
-          const rankByMsgId = getSectionRanks(heading, this.#groupBy === "group");
+      ${this.#groupBy === "flat"
+        ? (this.#viewMode === "compact"
+          ? html`
+            <div class="t0-table-wrap">
+              <table class="t0-table t0-compact-table">
+                <colgroup>
+                  <col class="t0-compact-col-rank" />
+                  <col class="t0-compact-col-name" />
+                  <col class="t0-compact-col-station" />
+                  <col class="t0-compact-col-behind" />
+                  <col class="t0-compact-col-time" />
+                </colgroup>
+                <tbody>
+                  ${repeat(
+                    flatRows,
+                    (m) => m.id,
+                    (m) =>
+                      liveCompactRow(
+                        lang,
+                        true,
+                        getCatRanks(m.athlete.cat).get(m.id) ?? null,
+                      )(m),
+                  )}
+                </tbody>
+              </table>
+            </div>
+          `
+          : html`
+            <div class="t0-athlete-list text-sm sm:text-base">
+              ${repeat(
+                flatRows,
+                (m) => m.id,
+                (m, i) =>
+                  liveEmitRow(
+                    lang,
+                    true,
+                    getCatRanks(m.athlete.cat).get(m.id) ?? null,
+                  )(m, i),
+              )}
+            </div>
+          `)
+        : visibleSections.map(({ heading, rows, showCat }) => {
+          const rankByMsgId = getCatRanks(heading);
           const uniquePassed = new Set(rows.map((m) => m.athlete.id)).size;
-          const totalInSection = this.#groupBy === "group"
-            ? athletes.filter((a) => (a.group?.trim() || "—") === heading).length
-            : athletes.filter((a) => a.cat === heading).length;
-          const isActive = this.#groupBy === "group"
-            ? (activeByGroup.get(heading) ?? false)
-            : (activeByCat.get(heading) ?? false);
+          const totalInSection = athletes.filter((a) => a.cat === heading).length;
+          const isActive = activeByCat.get(heading) ?? false;
           return html`
             <div class="relative" style="margin-bottom: 1rem;">
               <div
@@ -883,17 +950,45 @@ export class T0Live extends LitElement {
                   <span>${uniquePassed} / ${totalInSection}</span>
                 </span>
               </div>
-              <div class="t0-athlete-list text-sm sm:text-base">
-                ${repeat(
-                  rows,
-                  (m) => m.id,
-                  (m, i) =>
-                    liveEmitRow(lang, showCat, rankByMsgId.get(m.id) ?? null)(
-                      m,
-                      i,
-                    ),
-                )}
-              </div>
+              ${this.#viewMode === "compact"
+                ? html`
+                  <div class="t0-table-wrap">
+                    <table class="t0-table t0-compact-table">
+                      <colgroup>
+                        <col class="t0-compact-col-rank" />
+                        <col class="t0-compact-col-name" />
+                        <col class="t0-compact-col-station" />
+                        <col class="t0-compact-col-behind" />
+                        <col class="t0-compact-col-time" />
+                      </colgroup>
+                      <tbody>
+                        ${repeat(
+                          rows,
+                          (m) => m.id,
+                          (m) =>
+                            liveCompactRow(
+                              lang,
+                              showCat,
+                              rankByMsgId.get(m.id) ?? null,
+                            )(m),
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                `
+                : html`
+                  <div class="t0-athlete-list text-sm sm:text-base">
+                    ${repeat(
+                      rows,
+                      (m) => m.id,
+                      (m, i) =>
+                        liveEmitRow(lang, showCat, rankByMsgId.get(m.id) ?? null)(
+                          m,
+                          i,
+                        ),
+                    )}
+                  </div>
+                `}
             </div>
           `;
         })}
@@ -922,7 +1017,7 @@ const liveEmitRow = (
   standing: StationStanding | null = null,
 ) =>
 (
-  { isNew, usedFormatted, station, athlete }: LiveMessage,
+  { isNew, time, usedFormatted, station, athlete }: LiveMessage,
   i: number,
 ) => {
   const rank = standing?.rank ?? null;
@@ -954,10 +1049,10 @@ const liveEmitRow = (
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
-          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => openAthlete(e, athlete, rank)}">${gn ?? ""} ${fn ?? ""}</a>
           ${bib !== undefined
             ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
             : null}
+          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, athlete, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
         </span>
         <span
           class="text-xs sm:text-sm text-muted-foreground"
@@ -971,6 +1066,7 @@ const liveEmitRow = (
       <div class="text-xs sm:text-sm text-muted-foreground">${station.name}</div>
       <div
         class="mono text-sm sm:text-base"
+        title="${time}"
         style="display: grid; justify-items: end; gap: 0.05rem; font-variant-numeric: tabular-nums;"
       >
         <span>${usedFormatted}</span>
@@ -979,5 +1075,63 @@ const liveEmitRow = (
           : null}
       </div>
     </div>
+  `;
+};
+
+const liveCompactRow = (
+  lang: string,
+  showCat = false,
+  standing: StationStanding | null = null,
+) =>
+(
+  { isNew, time, usedFormatted, station, athlete }: LiveMessage,
+) => {
+  const rank = standing?.rank ?? null;
+  const behind = standing?.behind ?? null;
+  const { bib, cat, gn, fn } = athlete;
+  const isFinish = station.role === "finish";
+  const rankDisplay = isFinish && rank === 1
+    ? "🥇"
+    : isFinish && rank === 2
+    ? "🥈"
+    : isFinish && rank === 3
+    ? "🥉"
+    : rank !== null
+    ? String(rank)
+    : "—";
+  return html`
+    <tr
+      class="t0-table-row ${isNew ? "t0-debug-row-new" : ""}"
+      @click="${(e: Event) => openAthlete(e, athlete, rank)}"
+    >
+      <td
+        class="mono t0-col-nowrap text-muted-foreground"
+        style="font-variant-numeric: tabular-nums;"
+        title="${rank !== null ? `${rank}.` : ""}"
+      >${rankDisplay}</td>
+      <td class="t0-col-grow font-medium">
+        <span class="t0-compact-name">
+          ${bib !== undefined
+            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+            : null}
+          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, athlete, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
+          ${showCat && cat
+            ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
+            : null}
+        </span>
+      </td>
+      <td class="t0-col-nowrap text-xs text-muted-foreground" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+        ${station.name}
+      </td>
+      <td
+        class="mono t0-col-num t0-col-nowrap t0-result-behind"
+        style="font-variant-numeric: tabular-nums;"
+      >${behind ?? ""}</td>
+      <td
+        class="mono t0-col-num t0-col-nowrap ${behind ? "t0-result-time-sub" : "font-medium"}"
+        title="${time}"
+        style="font-variant-numeric: tabular-nums;"
+      >${usedFormatted}</td>
+    </tr>
   `;
 };

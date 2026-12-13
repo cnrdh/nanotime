@@ -594,10 +594,10 @@ const startlistRow = (
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
-          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, starter); }}">${gn ?? ""} ${fn ?? ""}</a>
           ${bib !== undefined
             ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
             : null}
+          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, starter); }}">${gn ?? ""} ${fn ?? ""}</a>
         </span>
         ${subtitle}
       </div>
@@ -636,7 +636,11 @@ const startlistCompactRow = (
       class="t0-table-row"
       @click="${(e: Event) => openAthlete(e, starter)}"
     >
-      <td class="mono t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${bib !== undefined ? `${t("athlete.bib", lang)} ${bib}` : ""}">${bib ?? ""}</td>
+      <td class="t0-col-nowrap" title="${bib !== undefined ? `${t("athlete.bib", lang)} ${bib}` : ""}">
+        ${bib !== undefined
+          ? html`<span class="t0-bib-badge mono">${bib}</span>`
+          : ""}
+      </td>
       <td class="t0-col-grow font-medium">
         <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, starter); }}">${gn ?? ""} ${fn ?? ""}</a>
       </td>
