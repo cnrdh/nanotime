@@ -21,6 +21,7 @@ Commands:
   nt elitetiming import <id>      Import a race (startlist + splits) from EliteTiming/NSF
   nt elitetiming verify [opts]    Compare Nanotime results against EliteTiming/NSF
   nt flag [opts]                  Get or set athlete flags (DNS/DNF/DSQ/LPD/COM)
+  nt prune [opts]                 Preview & delete signals/raw incidents outside race date range
   nt r2 seed [opts]         Seed per-race JSON/NDJSON snapshots to R2 or local dir
   nt d1 export [opts]       Export local SQLite to D1 SQL dump
 
@@ -112,6 +113,12 @@ const resolveRoute = (argv: string[]): Route | null => {
       return {
         script: resolve(cliDir, "set_flag.ts"),
         cwd: resolve(repoRoot, "server"),
+        rest: [sub, ...tail].filter((x): x is string => x !== undefined),
+      };
+    case "prune":
+      return {
+        script: resolve(cliDir, "prune.ts"),
+        cwd: repoRoot,
         rest: [sub, ...tail].filter((x): x is string => x !== undefined),
       };
     case "emit":

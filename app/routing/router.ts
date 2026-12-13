@@ -1,4 +1,6 @@
-const _routes = new Map();
+import type { RouteMatcher } from "./routes.ts";
+
+const _routes = new Map<string, RouteMatcher>();
 
 export const componentFactory = (
   name: string,
@@ -23,7 +25,7 @@ export const componentFactory = (
   }
   return component;
 };
-export const setRoutes = (routes: Map<string, URLPattern>) => {
+export const setRoutes = (routes: Map<string, RouteMatcher>) => {
   for (const [path, pattern] of routes) {
     _routes.set(path, pattern);
   }
@@ -33,8 +35,7 @@ export const findRoute = (url: URL) => {
     const match = urlpattern.exec(url);
     if (match) {
       const { pathname: { input, groups } } = match;
-      const props = {};
-      const params = { origin, ...groups, ...props };
+      const params = { origin: url.origin, ...groups };
       return { element, route: input, params };
     }
   }

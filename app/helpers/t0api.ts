@@ -137,10 +137,77 @@ export const getRaces = async () => {
   return races;
 };
 
-export async function getStartlist(id: string) {
+export const getStartlist = async (id: string) => {
   const startlist = await getNdjson<Starter>(`/athletes/${id}`);
   return startlist.toSorted((a, b) => a?.bib - b?.bib);
+};
+
+interface RacePrefetchEntry {
+  race?: Promise<Race | undefined>;
+  startlist?: Promise<Starter[]>;
+  times?: Promise<unknown[]>;
+  expiresAt: number;
 }
+
+const racePrefetch = new Map<string, RacePrefetchEntry>();
+
+/**
+ * Kick off parallel fetches for meta.json + startlist.ndjson (+ times.ndjson)
+ * so race page loads don't waterfall across locale -> meta -> startlist -> times.
+ */
+export const prefetchRaceData = (id: string, includeTimes = true) => {
+  if (!id) return;
+  const now = Date.now();
+  const existing = racePrefetch.get(id);
+  const entry: RacePrefetchEntry = existing && existing.expiresAt > now
+    ? existing
+    : { expiresAt: now + 10_000 };
+  if (!entry.race) entry.race = getX<Race>("race", id);
+  if (!entry.startlist) entry.startlist = getStartlist(id);
+  if (includeTimes && !entry.times) entry.times = getNdjson(`/times/${id}`);
+  racePrefetch.set(id, entry);
+};
+
+const consumePrefetchField = <K extends "race" | "startlist" | "times">(
+  id: string,
+  field: K,
+): RacePrefetchEntry[K] | undefined => {
+  const entry = racePrefetch.get(id);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    racePrefetch.delete(id);
+    return undefined;
+  }
+  const val = entry[field];
+  delete entry[field];
+  if (!entry.race && !entry.startlist && !entry.times) {
+    racePrefetch.delete(id);
+  }
+  return val;
+};
+
+export const consumePrefetchedRace = (id: string) =>
+  consumePrefetchField(id, "race");
+
+export const consumePrefetchedStartlist = (id: string) =>
+  consumePrefetchField(id, "startlist");
+
+export const consumePrefetchedTimes = <T = unknown>(id: string) =>
+  consumePrefetchField(id, "times") as Promise<T[]> | undefined;
+
+const groupByMap = <T, K>(items: T[], keyFn: (item: T) => K): Map<K, T[]> => {
+  if (typeof Map.groupBy === "function") {
+    return Map.groupBy(items, keyFn);
+  }
+  const out = new Map<K, T[]>();
+  for (const item of items) {
+    const key = keyFn(item);
+    const list = out.get(key);
+    if (list) list.push(item);
+    else out.set(key, [item]);
+  }
+  return out;
+};
 
 // FIXME change group to competition, and add startgroup (data model)
 export const catGroup = (startlist: Starter[]) =>
@@ -152,13 +219,13 @@ export const catGroup = (startlist: Starter[]) =>
   }, new Map<string, string>());
 
 export const byCat = (startlist: Starter[] = []) =>
-  Map.groupBy(startlist, ({ cat }) => cat);
+  groupByMap(startlist, ({ cat }) => cat);
 
 export const byGroup = (startlist: Starter[] = []) =>
-  Map.groupBy(startlist, ({ group }) => group);
+  groupByMap(startlist, ({ group }) => group);
 
 export const byGroupAndCat = (startlist: Starter[] = []) =>
-  Map.groupBy(startlist, ({ group, cat }) => `${group} ${cat}`);
+  groupByMap(startlist, ({ group, cat }) => `${group} ${cat}`);
 
 export const byGroupAndCatFastestFirst = (startlist: Starter[] = []) => {
   const gc = byGroupAndCat(startlist);

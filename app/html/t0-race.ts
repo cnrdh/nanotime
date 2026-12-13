@@ -1,4 +1,10 @@
-import { catGroup, getStartlist, getX } from "../helpers/t0api.ts";
+import {
+  consumePrefetchedRace,
+  consumePrefetchedStartlist,
+  getStartlist,
+  getX,
+  prefetchRaceData,
+} from "../helpers/t0api.ts";
 import {
   context,
   raceContext,
@@ -184,9 +190,14 @@ export class T0Race extends LitElement {
     const id = this.getAttribute("id");
     try {
       if (id) {
-        const meta = await getX("race", id);
+        if (this.activeTab === "results" || this.activeTab === "debug") {
+          prefetchRaceData(id, true);
+        }
+        const [meta, athletes] = await Promise.all([
+          consumePrefetchedRace(id) ?? getX("race", id),
+          consumePrefetchedStartlist(id) ?? getStartlist(id),
+        ]);
         if (meta) {
-          const athletes = await getStartlist(id);
           const athleteById = new Map<string, Starter>(
             athletes.map((a) => [a.id, a]),
           );

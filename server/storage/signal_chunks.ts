@@ -267,7 +267,8 @@ export const publishRaceSignalChunks = async (
     const sKey = signalChunkKey(race.id, chunk.signalName);
     await bucket.put(sKey, chunk.signalBody, {
       httpMetadata: {
-        contentType: "application/x-ndjson; charset=utf-8",
+        // text/plain enables Cloudflare edge Brotli compression on R2 custom domains
+        contentType: "text/plain; charset=utf-8",
         cacheControl: "public, max-age=31536000, immutable",
       },
     });
@@ -346,7 +347,7 @@ export const appendLiveSignalChunk = async (
 
   await bucket.put(signalChunkKey(race.id, signalName), signalBody, {
     httpMetadata: {
-      contentType: "application/x-ndjson; charset=utf-8",
+      contentType: "text/plain; charset=utf-8",
       cacheControl: "public, max-age=31536000, immutable",
     },
   });

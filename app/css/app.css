@@ -189,9 +189,24 @@ t0-topbar-actions {
   height: 2rem;
 }
 
+quiet-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 1em;
+  height: 1em;
+  line-height: 1;
+  vertical-align: -0.125em;
+}
+
+quiet-icon > svg {
+  display: block;
+  width: 1em;
+  height: 1em;
+}
+
 .t0-topbar-actions quiet-icon,
 .t0-topbar-actions svg {
-  display: block;
+  display: grid;
   line-height: 1;
 }
 
@@ -333,6 +348,7 @@ t0-topbar-actions {
 
 .t0-lang-select {
   height: 2rem;
+  max-width: 6.5rem;
   padding: 0 0.45rem;
   border-radius: var(--radius);
   border: 1px solid var(--border);

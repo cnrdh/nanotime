@@ -16,6 +16,7 @@ import {
   byCat,
   byGroup,
   byGroupAndCatFastestFirst,
+  consumePrefetchedTimes,
   getNdjson,
   getX,
   getXNdjson,
@@ -166,7 +167,7 @@ export class T0Result extends LitElement {
         0,
         ...(this.race.signalChunks ?? []).map((c) => c.seq),
       );
-      this.getTimes();
+      this.getTimes(0, true);
       this.#scheduleRefresh();
     }
   }
@@ -285,11 +286,14 @@ export class T0Result extends LitElement {
     this.#recomputeView();
   }
 
-  async getTimes(retryAttempt = 0) {
+  async getTimes(retryAttempt = 0, usePrefetch = false) {
     const { id, athletes = [] } = this.race;
     if (!id) return;
 
-    const times = await getNdjson<TimeEntry>(["times", id].join("/"));
+    const times = await (
+      (usePrefetch ? consumePrefetchedTimes<TimeEntry>(id) : undefined) ??
+      getNdjson<TimeEntry>(["times", id].join("/"))
+    );
     if (times.length === 0 && athletes.length > 0) {
       if (retryAttempt < 3) {
         setTimeout(() => this.getTimes(retryAttempt + 1), 800 * (retryAttempt + 1));

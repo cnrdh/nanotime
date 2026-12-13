@@ -10,7 +10,9 @@ import {
   saveLang,
 } from "../helpers/navigator.ts";
 import { isRtlLanguage, loadLocale } from "../helpers/language.ts";
-import { componentForUrl } from "../routing/router.ts";
+import { ensureTemporal } from "../helpers/temporal.ts";
+import { prefetchRaceData } from "../helpers/t0api.ts";
+import { componentForUrl, findRoute } from "../routing/router.ts";
 
 const notFound = ({ url }: { url: URL }) => {
   const el = document.createElement("t0-not-found");
@@ -53,12 +55,28 @@ export class N0App extends LitElement {
     if (!this.hasAttribute("lang")) {
       this.setAttribute("lang", this.context.lang);
     }
-    await loadLocale(this.lang);
+
+    // Start fetching race snapshots immediately in parallel with locale &
+    // conditional Temporal polyfill (Safari/iOS) so we never waterfall.
+    const initialUrl = new URL(document.URL);
+    const initialMatch = findRoute(initialUrl);
+    if (initialMatch?.element === "t0-race" && initialMatch.params.id) {
+      const tab = initialMatch.params.tab;
+      prefetchRaceData(
+        initialMatch.params.id,
+        !tab || tab === "results" || tab === "debug",
+      );
+    }
+
+    await Promise.all([
+      ensureTemporal(),
+      loadLocale(this.lang),
+    ]);
     document.documentElement.lang = this.lang;
     document.documentElement.dir = isRtlLanguage(this.lang) ? "rtl" : "ltr";
     this.context = { ...this.context, lang: this.lang };
     await this.updateComplete;
-    this.createAndInjectComponentForUrl(new URL(document.URL), false);
+    this.createAndInjectComponentForUrl(initialUrl, false);
     this.addEventListener("t0-lang", async (e) => {
       const next = (e as CustomEvent & { lang: string }).lang;
       saveLang(next);

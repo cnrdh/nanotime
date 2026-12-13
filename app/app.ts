@@ -23,5 +23,4 @@ import "./html/t0-header.ts";
 import "./html/sun-moon.ts";
 import "./html/t0-topbar-actions.ts";
 
-import "@qbtf/quietui-fork/components/icon/icon.js";
-import "@qbtf/quietui-fork/components/button/button.js";
+import "./html/quiet-icon.ts";

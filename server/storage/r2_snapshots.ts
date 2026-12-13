@@ -59,17 +59,18 @@ const SNAPSHOT_META: Record<
   },
   startlist: {
     file: "startlist.ndjson",
-    contentType: "application/x-ndjson; charset=utf-8",
+    // text/plain triggers automatic Cloudflare edge Brotli compression (application/x-ndjson does not)
+    contentType: "text/plain; charset=utf-8",
     cacheControl: "public, max-age=5, stale-while-revalidate=30",
   },
   times: {
     file: "times.ndjson",
-    contentType: "application/x-ndjson; charset=utf-8",
+    contentType: "text/plain; charset=utf-8",
     cacheControl: "public, max-age=1, stale-while-revalidate=5",
   },
   live: {
     file: "live.ndjson",
-    contentType: "application/x-ndjson; charset=utf-8",
+    contentType: "text/plain; charset=utf-8",
     cacheControl: "public, max-age=1, stale-while-revalidate=5",
   },
 };
@@ -285,7 +286,7 @@ export const serveR2SignalChunk = async (
   return new Response(text, {
     status: 200,
     headers: {
-      "content-type": "application/x-ndjson; charset=utf-8",
+      "content-type": "text/plain; charset=utf-8",
       "cache-control": "public, max-age=31536000, immutable",
       "x-nanotime-source": "r2",
     },
