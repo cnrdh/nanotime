@@ -504,7 +504,6 @@ const statusLabel = (status: RaceStatus, lang: string) => {
 const raceRow = ({ race, lang }: { race: Race; lang: string }) => {
   const status = getRaceStatus(race);
   const { shortDate, year, desktopDate, longDate } = formatDateParts(race, lang);
-  const club = getRaceClub(race);
   const venue = race.where?.venue?.name?.trim() || "";
   const country = getRaceCountry(race);
 
@@ -524,14 +523,6 @@ const raceRow = ({ race, lang }: { race: Race; lang: string }) => {
         >
           ${race.name}
         </h2>
-
-        ${club
-          ? html`
-            <p class="text-sm" style="color: var(--muted-foreground); margin: 0;">
-              ${club}
-            </p>
-          `
-          : null}
 
         ${venue || country
           ? html`
