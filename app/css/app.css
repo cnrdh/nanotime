@@ -183,6 +183,14 @@
     padding: 0.22rem 0.35rem !important;
   }
 
+  .t0-splits-matrix-table {
+    font-size: 8pt !important;
+  }
+
+  .t0-splits-athlete {
+    min-width: 0 !important;
+  }
+
   .t0-compact-club,
   .t0-compact-col-club {
     display: table-cell !important;
@@ -1580,6 +1588,72 @@ t0-debug-details {
   gap: 0.35rem;
   max-width: 100%;
   min-width: 0;
+}
+
+.t0-splits-matrix-table thead th {
+  vertical-align: bottom;
+}
+
+.t0-splits-th {
+  display: grid;
+  justify-items: end;
+  gap: 0.05rem;
+  line-height: 1.15;
+}
+
+.t0-splits-th-km {
+  font-size: 0.68rem;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+
+.t0-splits-athlete {
+  display: grid;
+  gap: 0.1rem;
+  min-width: 11rem;
+}
+
+.t0-splits-athlete-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t0-splits-cell {
+  display: grid;
+  justify-items: end;
+  gap: 0.04rem;
+}
+
+.t0-splits-cell-main {
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: baseline;
+  gap: 0.28rem;
+}
+
+.t0-splits-cell-rank {
+  font-size: 0.68rem;
+  color: var(--muted-foreground);
+}
+
+.t0-splits-cell-rank[data-leader] {
+  color: var(--color-live);
+  font-weight: 600;
+}
+
+.t0-splits-cell-behind {
+  font-size: 0.68rem;
+  color: var(--muted-foreground);
+}
+
+.t0-splits-matrix-compact .t0-splits-cell-behind,
+.t0-splits-matrix-compact .t0-splits-athlete-sub {
+  display: none;
+}
+
+.t0-splits-matrix-compact tbody tr.t0-table-row td {
+  padding: 0.32rem 0.5rem;
 }
 
 .t0-result-behind {

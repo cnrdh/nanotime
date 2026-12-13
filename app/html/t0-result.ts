@@ -190,12 +190,16 @@ export class T0Result extends LitElement {
       subset = subset.filter((t) => t.cat === this.#selectedCat);
     }
 
-    const withSelectedTime = this.#selectedStation
+    const singleStation =
+      this.#selectedStation && this.#selectedStation !== "__all__"
+        ? this.#selectedStation
+        : "";
+    const withSelectedTime = singleStation
       ? subset.map((row) => {
         const matchPass = (row.passes ?? []).find(
           (p) =>
-            p.name === this.#selectedStation ||
-            p.id === this.#selectedStation,
+            p.name === singleStation ||
+            p.id === singleStation,
         );
         return {
           ...row,
@@ -380,7 +384,13 @@ export class T0Result extends LitElement {
     }
     if (this.#selectedGroup) activeFilters.push(this.#selectedGroup);
     if (this.#selectedCat) activeFilters.push(this.#selectedCat);
-    if (this.#selectedStation) activeFilters.push(this.#selectedStation);
+    if (this.#selectedStation) {
+      activeFilters.push(
+        this.#selectedStation === "__all__"
+          ? t("common.allStations", lang)
+          : this.#selectedStation,
+      );
+    }
     if (this.#topN === 3) activeFilters.push(t("common.podium", lang));
     else if (this.#topN === 6) activeFilters.push(t("common.top6", lang));
 
@@ -518,6 +528,7 @@ export class T0Result extends LitElement {
                       @change="${this.handleStationSelect}"
                     >
                       <option value="">${t("common.finish", lang)}</option>
+                      <option value="__all__">${t("common.allStations", lang)}</option>
                       ${splitStations.map((name) =>
                         html`<option value="${name}">${name}</option>`
                       )}
@@ -645,7 +656,20 @@ export class T0Result extends LitElement {
                   <span>${filteredCount ? `${visibleRows.length} / ${athletes.length}` : athletes.length}</span>
                 </span>
               </div>
-              ${this.#viewMode === "compact"
+              ${this.#selectedStation === "__all__"
+                ? renderAllStationsTable({
+                  race: this.race,
+                  groupName: this.#groupBy === "group"
+                    ? sectionKey
+                    : athletes.at(0)?.group,
+                  sectionAthletes: athletes,
+                  visibleRows,
+                  leaderUsed,
+                  lang,
+                  showCat: this.#groupBy === "group",
+                  compact: this.#viewMode === "compact",
+                })
+                : this.#viewMode === "compact"
                 ? html`
                   <div class="t0-table-wrap">
                     <table class="t0-table t0-compact-table">
@@ -937,5 +961,277 @@ const resultCompactRow = (
         ${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}
       </td>
     </tr>
+  `;
+};
+
+interface ExpectedStationCol {
+  index: number;
+  id?: string;
+  name: string;
+  role: string;
+  km?: number;
+}
+
+interface SplitStanding {
+  elapsed: Temporal.Duration;
+  rank: number;
+  behind: string | null;
+  clockTime: string | null;
+}
+
+const resolveExpectedStationCols = (
+  race: T0RaceContext | undefined,
+  groupName: string | undefined,
+  athletes: ResultRow[],
+  lang: string,
+): ExpectedStationCol[] => {
+  const groupSpec = groupName
+    ? (race?.groups ?? []).find((g) => g.name === groupName)
+    : undefined;
+  if (groupSpec?.timers && groupSpec.timers.length > 0) {
+    return groupSpec.timers.map((gt, index) => ({
+      index,
+      id: gt.id,
+      name: gt.name,
+      role: gt.role,
+      km: gt.km,
+    }));
+  }
+  let bestPasses: NonNullable<ResultRow["passes"]> = [];
+  for (const a of athletes) {
+    if ((a.passes?.length ?? 0) > bestPasses.length) {
+      bestPasses = a.passes ?? [];
+    }
+  }
+  if (bestPasses.length > 0) {
+    return bestPasses.map((p, index) => ({
+      index,
+      id: p.id,
+      name: p.name,
+      role: p.role ?? (index === bestPasses.length - 1 ? "finish" : "pass"),
+    }));
+  }
+  return [{ index: 0, name: t("common.finish", lang), role: "finish" }];
+};
+
+const matchPassForCol = (
+  row: ResultRow,
+  col: ExpectedStationCol,
+): { elapsed: Temporal.Duration | null; clockTime: string | null } => {
+  const passes = row.passes ?? [];
+  const byIdx = passes[col.index];
+  const pass = byIdx &&
+      (byIdx.name === col.name || (col.id !== undefined && byIdx.id === col.id))
+    ? byIdx
+    : passes.find((p) =>
+      p.name === col.name || (col.id !== undefined && p.id === col.id)
+    );
+  if (pass?.elapsed) {
+    try {
+      return {
+        elapsed: Temporal.Duration.from(pass.elapsed),
+        clockTime: pass.pass?.z ?? null,
+      };
+    } catch {
+      return { elapsed: null, clockTime: pass.pass?.z ?? null };
+    }
+  }
+  if (col.role === "finish" && row.used) {
+    return { elapsed: row.used, clockTime: row.clockTime ?? null };
+  }
+  return { elapsed: null, clockTime: pass?.pass?.z ?? null };
+};
+
+const computeSplitStandings = (
+  athletes: ResultRow[],
+  cols: ExpectedStationCol[],
+): Map<string, SplitStanding>[] =>
+  cols.map((col) => {
+    const entries: {
+      id: string;
+      elapsed: Temporal.Duration;
+      ms: number;
+      clockTime: string | null;
+    }[] = [];
+    for (const a of athletes) {
+      const m = matchPassForCol(a, col);
+      if (!m.elapsed) continue;
+      const ms = m.elapsed.total({ unit: "milliseconds" });
+      if (!Number.isFinite(ms) || ms < 0) continue;
+      entries.push({
+        id: a.id,
+        elapsed: m.elapsed,
+        ms,
+        clockTime: m.clockTime,
+      });
+    }
+    entries.sort((a, b) => a.ms - b.ms);
+    const map = new Map<string, SplitStanding>();
+    const leaderElapsed = entries[0]?.elapsed ?? null;
+    let prevTenths: number | null = null;
+    let prevRank = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const tenths = Math.floor(e.ms / 100);
+      const rank = prevTenths !== null && tenths === prevTenths
+        ? prevRank
+        : i + 1;
+      prevTenths = tenths;
+      prevRank = rank;
+      const behind = rank > 1 ? formatBehind(e.elapsed, leaderElapsed) : null;
+      map.set(e.id, {
+        elapsed: e.elapsed,
+        rank,
+        behind,
+        clockTime: e.clockTime,
+      });
+    }
+    return map;
+  });
+
+const renderAllStationsTable = ({
+  race,
+  groupName,
+  sectionAthletes,
+  visibleRows,
+  leaderUsed,
+  lang,
+  showCat,
+  compact,
+}: {
+  race: T0RaceContext | undefined;
+  groupName: string | undefined;
+  sectionAthletes: ResultRow[];
+  visibleRows: ResultRow[];
+  leaderUsed: Temporal.Duration | null;
+  lang: string;
+  showCat: boolean;
+  compact: boolean;
+}) => {
+  const cols = resolveExpectedStationCols(race, groupName, sectionAthletes, lang);
+  const standingsByCol = computeSplitStandings(sectionAthletes, cols);
+
+  return html`
+    <div class="t0-table-wrap">
+      <table class="t0-table t0-splits-matrix-table ${compact ? "t0-splits-matrix-compact" : ""}">
+        <thead>
+          <tr>
+            <th class="t0-col-nowrap"></th>
+            <th>${t("debug.colAthlete", lang)}</th>
+            ${cols.map((col) =>
+              html`
+                <th class="t0-col-num t0-col-nowrap">
+                  <span class="t0-splits-th">
+                    <span>${col.name}</span>
+                    ${col.km !== undefined && col.km > 0
+                      ? html`<span class="t0-splits-th-km mono">${col.km} km</span>`
+                      : null}
+                  </span>
+                </th>
+              `
+            )}
+            <th class="t0-col-num t0-col-nowrap">+/-</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${visibleRows.map((row) => {
+            const { bib, gn, fn, club, team, country, cat, used, resultStatus } = row;
+            const rank = row.rank ?? null;
+            const rankDisplay = rank === 1
+              ? "🥇"
+              : rank === 2
+              ? "🥈"
+              : rank === 3
+              ? "🥉"
+              : rank !== null
+              ? String(rank)
+              : "";
+            const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
+            const clubText = [club, team].filter((s) => s?.length).join(" / ");
+            const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
+              ? formatFlagLabel(resultStatus, lang)
+              : null;
+
+            return html`
+              <tr
+                class="t0-table-row"
+                @click="${(e: Event) => openAthlete(e, row, rank)}"
+              >
+                <td
+                  class="mono t0-col-nowrap ${rank !== null && rank <= 3 ? "text-base" : "text-muted-foreground"}"
+                  style="font-variant-numeric: tabular-nums;"
+                  title="${rank !== null ? `${rank}.` : ""}"
+                >${rankDisplay}</td>
+                <td>
+                  <div class="t0-splits-athlete">
+                    <span class="t0-compact-name font-medium">
+                      ${bib !== undefined
+                        ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+                        : null}
+                      <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, row, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
+                      ${showCat && cat
+                        ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
+                        : null}
+                    </span>
+                    <span class="t0-splits-athlete-sub text-xs text-muted-foreground">
+                      ${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}
+                    </span>
+                  </div>
+                </td>
+                ${cols.map((col, colIdx) => {
+                  const st = standingsByCol[colIdx]?.get(row.id) ?? null;
+                  const isFinishCol = col.role === "finish";
+                  if (isFinishCol) {
+                    const clockTip = formatClockTooltip(st?.clockTime ?? row.clockTime);
+                    return html`
+                      <td
+                        class="mono t0-col-num t0-col-nowrap ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : "font-medium"}"
+                        title="${clockTip}"
+                        style="font-variant-numeric: tabular-nums;"
+                      >
+                        ${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}
+                      </td>
+                    `;
+                  }
+                  if (!st) {
+                    return html`<td class="mono t0-col-num t0-col-nowrap"></td>`;
+                  }
+                  const tip = [
+                    formatClockTooltip(st.clockTime),
+                    st.behind ?? "",
+                  ].filter(Boolean).join(" · ");
+                  return html`
+                    <td
+                      class="mono t0-col-num t0-col-nowrap"
+                      title="${tip}"
+                      style="font-variant-numeric: tabular-nums;"
+                    >
+                      <span class="t0-splits-cell">
+                        <span class="t0-splits-cell-main">
+                          <span>${formatDurationHhMmSs(st.elapsed, 1)}</span>
+                          <span
+                            class="t0-splits-cell-rank"
+                            ?data-leader="${st.rank === 1}"
+                          >(${st.rank})</span>
+                        </span>
+                        ${st.behind
+                          ? html`<span class="t0-splits-cell-behind">${st.behind}</span>`
+                          : null}
+                      </span>
+                    </td>
+                  `;
+                })}
+                <td
+                  class="mono t0-col-num t0-col-nowrap t0-result-behind"
+                  style="font-variant-numeric: tabular-nums;"
+                >
+                  ${behind ?? ""}
+                </td>
+              </tr>
+            `;
+          })}
+        </tbody>
+      </table>
+    </div>
   `;
 };
