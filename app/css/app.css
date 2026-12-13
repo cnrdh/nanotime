@@ -1222,21 +1222,75 @@ t0-header {
   background: var(--accent);
 }
 
-.t0-table tbody tr.t0-row-expanded td {
+.t0-debug-table tbody tr.t0-debug-row {
+  cursor: default;
+}
+
+.t0-debug-table tbody tr.t0-debug-row td {
   vertical-align: top;
 }
 
-.t0-debug-raw-inline {
-  margin-top: 0.35rem;
-  padding-top: 0.35rem;
-  border-top: 1px dashed var(--border);
-  font-size: 0.72rem;
-  word-break: break-all;
+.t0-debug-table tbody tr.t0-debug-row:hover td {
+  background: var(--card);
 }
 
-.t0-debug-raw-only {
+.t0-debug-details {
+  min-width: 0;
+}
+
+.t0-debug-summary {
+  cursor: pointer;
+  list-style-position: outside;
+  margin-left: 0.9rem;
+  user-select: text;
+}
+
+.t0-debug-summary::marker {
+  color: var(--muted-foreground);
+}
+
+.t0-debug-panel {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.4rem;
+  padding-top: 0.4rem;
+  border-top: 1px dashed var(--border);
+  user-select: text;
+}
+
+.t0-debug-kv {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15ch, 1fr));
+  gap: 0.25rem 0.75rem;
+  margin: 0;
+  font-size: 0.72rem;
+}
+
+.t0-debug-kv-item {
+  display: grid;
+  gap: 0.05rem;
+}
+
+.t0-debug-kv-item dt {
+  color: var(--muted-foreground);
+  font-size: 0.66rem;
+}
+
+.t0-debug-kv-item dd {
+  margin: 0;
+  color: var(--foreground);
+}
+
+.t0-debug-raw-code {
+  display: block;
+  padding: 0.35rem 0.5rem;
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--background);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
   font-size: 0.72rem;
   word-break: break-all;
+  user-select: all;
 }
 
 .t0-compact-name {

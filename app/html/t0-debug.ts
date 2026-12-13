@@ -18,6 +18,7 @@ import {
   resolveStationInfo,
 } from "t0/server/timing/reduce_race.ts";
 import { resolveStartNs } from "t0/server/timing/engine.ts";
+import { parseEmitText } from "t0/server/ingest/emit/parse.ts";
 import type { RaceStateMachine } from "../timing/race_machine.ts";
 
 type DebugPhase = "pre-start" | "pass" | "finish" | "unknown-chip" | "gate" | "raw";
@@ -32,9 +33,19 @@ interface DebugRowItem {
   athlete: Starter | null;
   used: string | null;
   deltaMs: number | null;
+  gatePort?: [number, number];
   rawRef?: string;
   event: RaceSignalEvent;
 }
+
+const describeGatePort = (port: [number, number]): string => {
+  const [g, s] = port;
+  const gateKind = g === 0 ? "Start gate" : g === 1 ? "Finish gate" : `Port ${g}`;
+  const stateText = s === 1
+    ? "triggered / closed (short-circuited)"
+    : "open / reset";
+  return `${gateKind} ${stateText} (${g}-${s})`;
+};
 
 const formatDelta = (deltaMs: number | null, used: string | null): string => {
   if (used) return formatDurationHhMmSs(used, 1);
@@ -64,6 +75,80 @@ const phaseBadgeStyle = (phase: DebugPhase): string => {
     default:
       return "color: var(--muted-foreground);";
   }
+};
+
+interface ParsedField {
+  label: string;
+  value: string;
+}
+
+const parseRawDetails = (
+  row: DebugRowItem,
+  rawLine: string | null,
+): ParsedField[] => {
+  const fields: ParsedField[] = [];
+
+  if (row.gatePort) {
+    fields.push({ label: "Port", value: describeGatePort(row.gatePort) });
+  }
+
+  if (rawLine) {
+    const parsed = parseEmitText(rawLine) as unknown as Record<string, unknown>;
+    const str = (k: string): string | null => {
+      const v = parsed[k];
+      if (v === undefined || v === null) return null;
+      if (typeof v === "number" && Number.isNaN(v)) return null;
+      const s = String(v).trim();
+      return s.length > 0 ? s : null;
+    };
+
+    const msgType = str("B");
+    if (msgType) {
+      const typeDesc = msgType === "P"
+        ? "P (gate / port status)"
+        : msgType === "M"
+        ? "M (tag pass)"
+        : msgType;
+      fields.push({ label: "Type (B)", value: typeDesc });
+    }
+    const unit = str("Y");
+    if (unit) fields.push({ label: "Unit (Y)", value: unit });
+    const incId = str("!");
+    if (incId) fields.push({ label: "Incident (!)", value: incId });
+    const seq = str("M");
+    if (seq) fields.push({ label: "Seq (M)", value: seq });
+    const code = str("C");
+    if (code) fields.push({ label: "Code (C)", value: code });
+    const tag = str("N");
+    if (tag) fields.push({ label: "Chip (N)", value: tag });
+    const fVal = str("F");
+    if (fVal) fields.push({ label: "Gate (F)", value: fVal });
+    const eVal = str("E");
+    if (eVal) fields.push({ label: "Time (E)", value: eVal });
+    const tVal = str("T");
+    if (tVal) fields.push({ label: "Chip elapsed (T)", value: tVal });
+    const dVal = str("D");
+    if (dVal) fields.push({ label: "Diagnostic (D)", value: dVal });
+    const oVal = str("O");
+    if (oVal) fields.push({ label: "Radio tx (O)", value: oVal });
+    const wVal = str("W");
+    if (wVal) fields.push({ label: "Unit sent (W)", value: wVal });
+    const zVal = str("z");
+    if (zVal) fields.push({ label: "Server (z)", value: zVal });
+    return fields;
+  }
+
+  // Fallback structured details from RaceSignalEvent (operator / manual / loading raw)
+  const ev = row.event;
+  fields.push({ label: "Source", value: `${ev.src} (${ev.op})` });
+  fields.push({ label: "By", value: ev.by });
+  fields.push({ label: "Recorded", value: ev.at });
+  if ("seq" in ev && ev.seq) fields.push({ label: "Seq", value: ev.seq });
+  if ("code" in ev && ev.code !== undefined) {
+    fields.push({ label: "Code", value: String(ev.code) });
+  }
+  if (ev.note) fields.push({ label: "Note", value: ev.note });
+  return fields;
 };
 
 const buildDebugRows = (
@@ -119,6 +204,7 @@ const buildDebugRows = (
         athlete: matchedAth,
         used: null,
         deltaMs,
+        gatePort: ev.port,
         rawRef: ev.raw,
         event: ev,
       });
@@ -179,7 +265,6 @@ const buildDebugRows = (
       continue;
     }
 
-    // Operator / lifecycle events (start, tag, flag, void)
     const athId = "athleteId" in ev ? ev.athleteId : undefined;
     const ath = athId ? byId.get(athId) ?? null : null;
     rows.push({
@@ -230,9 +315,6 @@ export class T0Debug extends LitElement {
   accessor #phaseFilter = "";
 
   @state()
-  accessor #expandedIds = new Set<string>();
-
-  @state()
   accessor #rawVersion = 0;
 
   override createRenderRoot() {
@@ -249,7 +331,13 @@ export class T0Debug extends LitElement {
       this.#seenIds,
       markNew,
     );
-    for (const r of rows) this.#seenIds.add(r.id);
+    for (const r of rows) {
+      this.#seenIds.add(r.id);
+      // Gate rows are expanded by default -> preload their raw Emit chunk immediately
+      if (r.phase === "gate" && r.rawRef) {
+        this.#ensureRawChunkLoaded(r.rawRef);
+      }
+    }
     this.#rows = rows;
     this.#lastVersion = machine.version;
   }
@@ -265,7 +353,6 @@ export class T0Debug extends LitElement {
     this.#seenIds.clear();
     this.#rawChunkCache.clear();
     this.#rawChunkInFlight.clear();
-    this.#expandedIds = new Set();
     this.#syncFromMachine(machine);
     this.#unsub = machine.subscribe(() => {
       if (this.#boundMachine === machine) {
@@ -314,32 +401,20 @@ export class T0Debug extends LitElement {
       });
   }
 
-  #resolveRawText(row: DebugRowItem): string {
+  #resolveRawLine(row: DebugRowItem): { line: string | null; loading: boolean } {
     if (row.rawRef) {
       const match = row.rawRef.match(/^raw\/emit\/([\w.-]+)#L(\d+)$/);
       if (match) {
         const [, chunkName, lineStr] = match;
         const lines = this.#rawChunkCache.get(chunkName);
         if (lines) {
-          const line = lines[Number(lineStr) - 1];
-          if (line?.trim()) return line.trim();
-        } else if (this.#rawChunkInFlight.has(chunkName)) {
-          return "…";
+          const line = lines[Number(lineStr) - 1]?.trim();
+          return { line: line || null, loading: false };
         }
+        return { line: null, loading: this.#rawChunkInFlight.has(chunkName) };
       }
     }
-    return JSON.stringify(row.event);
-  }
-
-  #toggleRaw(row: DebugRowItem) {
-    const next = new Set(this.#expandedIds);
-    if (next.has(row.id)) {
-      next.delete(row.id);
-    } else {
-      next.add(row.id);
-      if (row.rawRef) this.#ensureRawChunkLoaded(row.rawRef);
-    }
-    this.#expandedIds = next;
+    return { line: null, loading: false };
   }
 
   override render() {
@@ -365,6 +440,7 @@ export class T0Debug extends LitElement {
         row.athlete?.gn,
         row.athlete?.fn,
         row.athlete?.cat,
+        row.gatePort ? describeGatePort(row.gatePort) : "",
         row.event.by,
         row.event.note,
         row.rawRef,
@@ -552,21 +628,12 @@ export class T0Debug extends LitElement {
             <tbody>
               ${repeat(visible, (row) => row.id, (row) => {
                 const ath = row.athlete;
-                const expanded = this.#expandedIds.has(row.id);
+                const { line: rawLine, loading } = this.#resolveRawLine(row);
+                const parsedFields = parseRawDetails(row, rawLine);
+                const rawDisplay = rawLine ?? (loading ? "…" : JSON.stringify(row.event));
+                const gateSummary = row.gatePort ? describeGatePort(row.gatePort) : "";
                 return html`
-                  <tr
-                    class="t0-table-row ${row.isNew ? "t0-debug-row-new" : ""} ${expanded ? "t0-row-expanded" : ""}"
-                    tabindex="0"
-                    aria-expanded="${expanded}"
-                    title="${t("debug.colRaw", lang)}"
-                    @click="${() => this.#toggleRaw(row)}"
-                    @keydown="${(e: KeyboardEvent) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        this.#toggleRaw(row);
-                      }
-                    }}"
-                  >
+                  <tr class="t0-table-row t0-debug-row ${row.isNew ? "t0-debug-row-new" : ""}">
                     <td class="t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
                       ${row.timeText}
                     </td>
@@ -580,24 +647,50 @@ export class T0Debug extends LitElement {
                       ${row.chip}
                     </td>
                     <td class="t0-col-grow">
-                      ${ath
-                        ? html`
-                          <div>
-                            ${ath.gn} ${ath.fn}
-                            ${ath.bib !== undefined
-                              ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${ath.bib}">${ath.bib}</span>`
-                              : null}
-                            <span class="text-muted-foreground">(${ath.cat})</span>
-                          </div>
-                        `
-                        : null}
-                      ${expanded
-                        ? html`
-                          <div class="${ath ? "t0-debug-raw-inline" : "t0-debug-raw-only"} text-muted-foreground">
-                            <code>${this.#resolveRawText(row)}</code>
-                          </div>
-                        `
-                        : null}
+                      <details
+                        class="t0-debug-details"
+                        ?open="${row.phase === "gate"}"
+                        @toggle="${(e: Event) => {
+                          if (
+                            (e.currentTarget as HTMLDetailsElement).open &&
+                            row.rawRef
+                          ) {
+                            this.#ensureRawChunkLoaded(row.rawRef);
+                          }
+                        }}"
+                      >
+                        <summary class="t0-debug-summary">
+                          ${ath
+                            ? html`
+                              <span>
+                                ${ath.gn} ${ath.fn}
+                                ${ath.bib !== undefined
+                                  ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${ath.bib}">${ath.bib}</span>`
+                                  : null}
+                                <span class="text-muted-foreground">(${ath.cat})</span>
+                                ${gateSummary
+                                  ? html`<span class="text-muted-foreground"> · ${gateSummary}</span>`
+                                  : null}
+                              </span>
+                            `
+                            : gateSummary
+                            ? html`<span class="text-muted-foreground">${gateSummary}</span>`
+                            : html`<span class="text-muted-foreground">${row.event.src}</span>`}
+                        </summary>
+                        <div class="t0-debug-panel">
+                          <dl class="t0-debug-kv">
+                            ${parsedFields.map((f) =>
+                              html`
+                                <div class="t0-debug-kv-item">
+                                  <dt>${f.label}</dt>
+                                  <dd>${f.value}</dd>
+                                </div>
+                              `
+                            )}
+                          </dl>
+                          <code class="t0-debug-raw-code">${rawDisplay}</code>
+                        </div>
+                      </details>
                     </td>
                     <td class="t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
                       ${formatDelta(row.deltaMs, row.used)}
