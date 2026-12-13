@@ -144,9 +144,6 @@ export class T0TopbarActions extends LitElement {
             .value="${lang}"
             @change="${this.#onLangChange}"
           >
-            <button aria-label="${t("common.language", lang)} (${activeLabel})">
-              ${t0Icon("world", { style: "font-size: 1.125rem;" })}
-            </button>
             ${SUPPORTED_LANGUAGES.map(({ code, label }) =>
               html`
                 <option value="${code}" ?selected="${code === lang}">

@@ -506,10 +506,6 @@ t0-topbar-actions {
 }
 
 @supports (appearance: base-select) {
-  .t0-lang-fallback-icon {
-    display: none;
-  }
-
   .t0-lang-select,
   .t0-lang-select::picker(select) {
     appearance: base-select;
@@ -526,33 +522,22 @@ t0-topbar-actions {
     padding: 0;
     margin: 0;
     border: 0;
+    background: transparent;
+    color: transparent;
+    font-size: 0;
     opacity: 1;
     line-height: 0;
-    transition: color 140ms ease, background-color 140ms ease;
+    overflow: hidden;
+    transition: background-color 140ms ease;
   }
 
   .t0-lang-select:hover,
   .t0-lang-select:open {
-    color: var(--foreground);
-    background: var(--secondary);
+    background: transparent;
   }
 
   .t0-lang-select::picker-icon {
     display: none;
-  }
-
-  .t0-lang-select > button {
-    display: grid;
-    place-items: center;
-    width: 2rem;
-    height: 2rem;
-    padding: 0;
-    margin: 0;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    line-height: 0;
-    cursor: pointer;
   }
 
   .t0-lang-select::picker(select) {
@@ -564,6 +549,8 @@ t0-topbar-actions {
     border: 1px solid var(--border);
     background: var(--popover, var(--card));
     color: var(--popover-foreground, var(--foreground));
+    font-size: 0.82rem;
+    line-height: 1.35;
     box-shadow: 0 8px 24px oklch(0 0 0 / 18%);
     inset-inline-end: anchor(end);
     inset-inline-start: auto;
@@ -850,11 +837,11 @@ t0-header {
 .t0-header-row {
   display: grid;
   grid-auto-flow: column;
-  grid-template-columns: minmax(0, max-content);
-  grid-auto-columns: max-content;
+  grid-auto-columns: auto;
   justify-content: start;
   align-items: baseline;
   gap: 0.5rem;
+  width: 100%;
   min-width: 0;
 }
 
@@ -1096,6 +1083,8 @@ t0-header {
   color: var(--muted-foreground);
   font-size: 0.78rem;
   font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
@@ -1287,6 +1276,7 @@ t0-debug-details {
   list-style-position: outside;
   margin-left: 0.9rem;
   user-select: text;
+  overflow-wrap: anywhere;
 }
 
 .t0-debug-summary::marker {
@@ -1295,34 +1285,19 @@ t0-debug-details {
 
 .t0-debug-panel {
   display: grid;
-  gap: 0.35rem;
-  margin-top: 0.3rem;
-  padding-top: 0.3rem;
+  gap: 0.3rem;
+  margin-top: 0.25rem;
+  padding-top: 0.25rem;
   border-top: 1px dashed var(--border);
   user-select: text;
+  min-width: 0;
 }
 
-.t0-debug-kv {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(13ch, 1fr));
-  gap: 0.2rem 0.65rem;
-  margin: 0;
-  font-size: 0.72rem;
-}
-
-.t0-debug-kv-item {
-  display: grid;
-  gap: 0.05rem;
-}
-
-.t0-debug-kv-item dt {
+.t0-debug-highlights {
+  font-size: 0.7rem;
+  line-height: 1.35;
   color: var(--muted-foreground);
-  font-size: 0.66rem;
-}
-
-.t0-debug-kv-item dd {
-  margin: 0;
-  color: var(--foreground);
+  overflow-wrap: anywhere;
 }
 
 .t0-debug-raw-code {
@@ -1420,6 +1395,7 @@ t0-debug-details {
 .t0-facet-group {
   display: inline-grid;
   grid-auto-flow: column;
+  grid-auto-columns: max-content;
   align-items: center;
   gap: 0.35rem;
   max-width: 100%;

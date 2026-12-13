@@ -42,9 +42,7 @@ interface DebugRowItem {
 const describeGatePort = (port: [number, number]): string => {
   const [g, s] = port;
   const gateKind = g === 0 ? "Start gate" : g === 1 ? "Finish gate" : `Port ${g}`;
-  const stateText = s === 1
-    ? "triggered / closed (short-circuited)"
-    : "open / reset";
+  const stateText = s === 1 ? "closed" : "open";
   return `${gateKind} ${stateText} (${g}-${s})`;
 };
 
@@ -86,23 +84,19 @@ const phaseBadgeStyle = (phase: DebugPhase): string => {
   }
 };
 
-interface ParsedField {
-  label: string;
-  value: string;
-}
+const shortServerTime = (z: string): string => {
+  const m = z.match(/\b(\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/);
+  return m ? m[1] : z;
+};
 
-const parseRawDetails = (
+const emitHighlights = (
   row: DebugRowItem,
   rawLine: string | null,
-): ParsedField[] => {
-  const fields: ParsedField[] = [];
-
-  if (row.gatePort) {
-    fields.push({ label: "Port", value: describeGatePort(row.gatePort) });
-  }
+): string[] => {
+  const parts: string[] = [];
 
   if (row.event.op === "raw" && row.event.reason) {
-    fields.push({ label: "Reason", value: row.event.reason });
+    parts.push(row.event.reason);
   }
 
   if (rawLine) {
@@ -122,59 +116,59 @@ const parseRawDetails = (
       };
 
       const msgType = str("B");
-      if (msgType) {
-        const typeDesc = msgType === "P"
-          ? "P (gate / port status)"
-          : msgType === "M"
-          ? "M (tag pass)"
-          : msgType;
-        fields.push({ label: "Type (B)", value: typeDesc });
+      if (msgType && msgType !== "M" && msgType !== "P") {
+        parts.push(`B:${msgType}`);
       }
-      const unit = str("Y");
-      if (unit) fields.push({ label: "Unit (Y)", value: unit });
-      const incId = str("!");
-      if (incId) fields.push({ label: "Incident (!)", value: incId });
-      const seq = str("M");
-      if (seq) fields.push({ label: "Seq (M)", value: seq });
-      const code = str("C");
-      if (code) fields.push({ label: "Code (C)", value: code });
-      const tag = str("N");
-      if (tag) fields.push({ label: "Chip (N)", value: tag });
-      const fVal = str("F");
-      if (fVal) fields.push({ label: "Gate (F)", value: fVal });
-      const eVal = str("E");
-      if (eVal) fields.push({ label: "Time (E)", value: eVal });
       const tVal = str("T");
-      if (tVal) fields.push({ label: "Chip elapsed (T)", value: tVal });
+      if (tVal) parts.push(`T ${tVal}`);
       const dVal = str("D");
-      if (dVal) fields.push({ label: "Diagnostic (D)", value: dVal });
+      if (dVal) parts.push(`D ${dVal}`);
       const oVal = str("O");
-      if (oVal) fields.push({ label: "Radio tx (O)", value: oVal });
+      if (oVal && oVal !== "0") parts.push(`O${oVal}`);
+      const seq = str("M");
+      if (seq) parts.push(`M${seq}`);
+      const incId = str("!");
+      if (incId) parts.push(`!${incId}`);
       const wVal = str("W");
-      if (wVal) fields.push({ label: "Unit sent (W)", value: wVal });
+      if (wVal) parts.push(`W ${wVal}`);
       const zVal = str("z");
-      if (zVal) fields.push({ label: "Server (z)", value: zVal });
-      const known = new Set(["B", "Y", "!", "M", "C", "N", "F", "E", "T", "D", "O", "W", "z"]);
+      if (zVal) parts.push(`z ${shortServerTime(zVal)}`);
+
+      const known = new Set([
+        "B",
+        "Y",
+        "!",
+        "M",
+        "C",
+        "N",
+        "F",
+        "E",
+        "T",
+        "D",
+        "O",
+        "W",
+        "z",
+      ]);
       for (const k of Object.keys(parsed)) {
         if (known.has(k)) continue;
         const extra = str(k);
-        if (extra) fields.push({ label: `Field (${k})`, value: extra });
+        if (extra) parts.push(`${k} ${extra}`);
       }
-      return fields;
+      return parts;
     }
   }
 
-  // Fallback structured details from RaceSignalEvent (operator / manual / loading raw)
+  // Fallback compact highlights from RaceSignalEvent before raw chunk arrives
   const ev = row.event;
-  fields.push({ label: "Source", value: `${ev.src} (${ev.op})` });
-  fields.push({ label: "By", value: ev.by });
-  fields.push({ label: "Recorded", value: ev.at });
-  if ("seq" in ev && ev.seq) fields.push({ label: "Seq", value: ev.seq });
-  if ("code" in ev && ev.code !== undefined) {
-    fields.push({ label: "Code", value: String(ev.code) });
+  if ("seq" in ev && ev.seq) parts.push(`M${ev.seq}`);
+  const emitIdMatch = ev.id.match(/^emit:[^:]+:(\d+)$/);
+  if (emitIdMatch) parts.push(`!${emitIdMatch[1]}`);
+  if (ev.src !== "emit") {
+    parts.push(`${ev.src} (${ev.op})`);
+    if (ev.by) parts.push(ev.by);
   }
-  if (ev.note) fields.push({ label: "Note", value: ev.note });
-  return fields;
+  if (ev.note) parts.push(ev.note);
+  return parts;
 };
 
 const buildDebugRows = (
@@ -364,28 +358,29 @@ class T0DebugDetails extends LitElement {
     if (!row) return null;
     const ath = row.athlete;
     const gateSummary = row.gatePort ? describeGatePort(row.gatePort) : "";
+    const rawInfo = this.open || (!ath && !gateSummary)
+      ? this.resolveRaw(row)
+      : { line: null, loading: false };
+    const highlights = this.open || (!ath && !gateSummary)
+      ? emitHighlights(row, rawInfo.line)
+      : [];
+    const highlightsInSummary = !ath;
 
     let panel = null;
     if (this.open) {
-      const { line: rawLine, loading } = this.resolveRaw(row);
-      const parsedFields = parseRawDetails(row, rawLine);
-      const rawDisplay = rawLine ?? (loading ? "…" : JSON.stringify(row.event));
+      const rawDisplay = rawInfo.line ??
+        (rawInfo.loading ? "…" : JSON.stringify(row.event));
       panel = html`
         <div class="t0-debug-panel">
-          <dl class="t0-debug-kv">
-            ${parsedFields.map((f) =>
-              html`
-                <div class="t0-debug-kv-item">
-                  <dt>${f.label}</dt>
-                  <dd>${f.value}</dd>
-                </div>
-              `
-            )}
-          </dl>
+          ${!highlightsInSummary && highlights.length > 0
+            ? html`<div class="t0-debug-highlights">${highlights.join(" · ")}</div>`
+            : null}
           <code class="t0-debug-raw-code">${rawDisplay}</code>
         </div>
       `;
     }
+
+    const rawReason = row.event.op === "raw" ? row.event.reason : undefined;
 
     return html`
       <details
@@ -414,12 +409,14 @@ class T0DebugDetails extends LitElement {
                 <span class="text-muted-foreground">(${ath.cat})</span>
                 ${gateSummary
                   ? html`<span class="text-muted-foreground"> · ${gateSummary}</span>`
+                  : rawReason
+                  ? html`<span class="text-muted-foreground"> · ${rawReason}</span>`
                   : null}
               </span>
             `
             : gateSummary
-            ? html`<span class="text-muted-foreground">${gateSummary}</span>`
-            : html`<span class="text-muted-foreground">${row.event.src}</span>`}
+            ? html`<span class="text-muted-foreground">${gateSummary}${highlights.length > 0 ? ` · ${highlights.join(" · ")}` : ""}</span>`
+            : html`<span class="text-muted-foreground">${highlights.join(" · ") || row.event.id}</span>`}
         </summary>
         ${panel}
       </details>
