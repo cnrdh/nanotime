@@ -517,26 +517,31 @@ export class T0Result extends LitElement {
               <!-- Mobile class select -->
               ${this.#groupBy === "cat"
                 ? html`
-                  <select
-                    name="cat"
-                    class="t0-filter-select t0-mobile-only"
-                    style="width: auto; margin-top: 0.35rem;"
-                    .value="${this.#selectedCat}"
-                    @change="${this.handleCatSelect}"
-                  >
-                    <option value="">
-                      ${t("common.allClasses", lang)}
-                    </option>
-                    ${[...visibleCatGroups].map(([g, cs]) =>
-                      html`
-                        <optgroup label="${g}">
-                          ${[...cs].map((c) =>
-                            html`<option value="${c}">${c}</option>`
-                          )}
-                        </optgroup>
-                      `
-                    )}
-                  </select>
+                  <span class="t0-facet-group t0-facet-mobile-only">
+                    <span class="t0-facet-icon" title="${t("common.classes", lang)}">
+                      ${t0Icon("category")}
+                    </span>
+                    <select
+                      name="cat"
+                      class="t0-facet-select"
+                      aria-label="${t("common.filterClass", lang)}"
+                      .value="${this.#selectedCat}"
+                      @change="${this.handleCatSelect}"
+                    >
+                      <option value="">
+                        ${t("common.allClasses", lang)}
+                      </option>
+                      ${[...visibleCatGroups].map(([g, cs]) =>
+                        html`
+                          <optgroup label="${g}">
+                            ${[...cs].map((c) =>
+                              html`<option value="${c}">${c}</option>`
+                            )}
+                          </optgroup>
+                        `
+                      )}
+                    </select>
+                  </span>
                 `
                 : null}
             </div>

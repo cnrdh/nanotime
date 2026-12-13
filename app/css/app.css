@@ -983,7 +983,8 @@ t0-topbar-actions {
   grid-auto-flow: column;
   align-items: center;
   gap: 0.35rem;
-  margin-block: 0 0.35rem;
+  max-width: 100%;
+  margin-block: 0 0.4rem;
   margin-inline: 0 0.85rem;
   vertical-align: middle;
 }
@@ -1130,7 +1131,8 @@ t0-topbar-actions {
   font-variant-numeric: tabular-nums;
 }
 
-.t0-mobile-only {
+.t0-mobile-only,
+.t0-facet-mobile-only {
   display: none;
 }
 
@@ -1141,8 +1143,26 @@ t0-topbar-actions {
   .t0-mobile-only {
     display: block;
   }
+  .t0-facet-mobile-only {
+    display: inline-grid;
+  }
   .t0-facet-bar {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.4rem;
+  }
+  .t0-facet-bar .t0-chip-group {
+    justify-self: start !important;
+  }
+  .t0-facet-group {
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-inline-end: 0.65rem;
+  }
+  .t0-facet-group::-webkit-scrollbar {
+    display: none;
+  }
+  .t0-facet-select {
+    max-width: 11rem;
   }
 }
 
