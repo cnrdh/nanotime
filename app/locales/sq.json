@@ -28,7 +28,8 @@
     "finish": "Finish",
     "completed": "Përfunduar",
     "noClub": "Pa klub",
-    "activeOnCourse": "Aktivë në pistë tani"
+    "activeOnCourse": "Aktivë në pistë tani",
+    "retry": "Provo përsëri"
   },
   "nav": {
     "results": "Rezultatet",
@@ -44,7 +45,8 @@
     "ongoing": "Në zhvillim",
     "noRacesMatch": "Asnjë garë nuk përputhet me filtrat",
     "loadingRaces": "Duke ngarkuar garat…",
-    "unableToLoadRaces": "Nuk u ngarkuan dot garat"
+    "unableToLoadRaces": "Nuk u ngarkuan dot garat",
+    "networkError": "Kontrollo lidhjen dhe provo përsëri"
   },
   "search": {
     "racersPlaceholder": "Kërko garues: emër, numër, kategori, klub"
@@ -133,5 +135,10 @@
     "allRaces": "Të gjitha garat",
     "goBack": "Kthehu",
     "recentRaces": "Garat e fundit"
+  },
+  "auth": {
+    "signIn": "Hyr",
+    "signInWithGoogle": "Hyr me Google",
+    "signOut": "Dil"
   }
 }

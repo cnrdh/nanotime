@@ -28,7 +28,8 @@
     "finish": "Moalla",
     "completed": "Čađahuvvon",
     "noClub": "Searvvi haga",
-    "activeOnCourse": "Aktiivvalaš láhtus dál"
+    "activeOnCourse": "Aktiivvalaš láhtus dál",
+    "retry": "Geahččal ođđasit"
   },
   "nav": {
     "results": "Bohtosat",
@@ -44,7 +45,8 @@
     "ongoing": "Jođus",
     "noRacesMatch": "Eai oktage gilvvut vástit du sillemiidda",
     "loadingRaces": "Viežžá gilvvuid…",
-    "unableToLoadRaces": "Ii sáhttán viežžat gilvvuid"
+    "unableToLoadRaces": "Ii sáhttán viežžat gilvvuid",
+    "networkError": "Dárkkis oktavuođa ja geahččal ođđasit"
   },
   "search": {
     "racersPlaceholder": "Oza gilvaleaddjiid: namma, vuolginnr., luohkká, searvi"
@@ -133,5 +135,10 @@
     "allRaces": "Buot gilvvut",
     "goBack": "Ruovttoluotta",
     "recentRaces": "Ođđaseamos gilvvut"
+  },
+  "auth": {
+    "signIn": "Čálit sisa",
+    "signInWithGoogle": "Čálit sisa Google bokte",
+    "signOut": "Čálit olggos"
   }
 }

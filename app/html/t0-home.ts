@@ -192,12 +192,17 @@ export class T0Home extends LitElement {
 
   override async connectedCallback() {
     super.connectedCallback();
+    await this.#loadRaces();
+  }
+
+  async #loadRaces() {
+    this.#loading = true;
+    this.#fault = undefined;
+    this.requestUpdate();
     try {
       this.races = sortRacesDesc(await getRaces());
     } catch (e: unknown) {
-      if (e instanceof Error) {
-        this.#fault = e;
-      }
+      this.#fault = e instanceof Error ? e : new Error(String(e));
     } finally {
       this.#loading = false;
       this.requestUpdate();
@@ -378,13 +383,24 @@ export class T0Home extends LitElement {
           <!-- Clean Flat Race List (no boxes-in-boxes) -->
           ${this.#fault
             ? html`
-              <div style="padding-block: 1.5rem; display: grid; gap: 0.35rem;">
+              <div style="padding-block: 1.5rem; display: grid; justify-items: start; gap: 0.5rem;">
                 <strong class="text-sm" style="color: var(--destructive);">
                   ${t("home.unableToLoadRaces", lang)}
                 </strong>
-                <p class="text-sm mono" style="color: var(--muted-foreground); margin: 0;">
-                  ${this.#fault.message}
+                <p class="text-sm" style="color: var(--muted-foreground); margin: 0;">
+                  ${/failed to fetch|load failed|networkerror/i.test(
+                      this.#fault.message,
+                    )
+                    ? t("home.networkError", lang)
+                    : this.#fault.message}
                 </p>
+                <button
+                  type="button"
+                  class="t0-btn-secondary"
+                  @click="${() => this.#loadRaces()}"
+                >
+                  ${t("common.retry", lang)}
+                </button>
               </div>
             `
             : this.#loading

@@ -28,7 +28,8 @@
     "finish": "סיום",
     "completed": "הושלם",
     "noClub": "ללא מועדון",
-    "activeOnCourse": "פעילים במסלול כעת"
+    "activeOnCourse": "פעילים במסלול כעת",
+    "retry": "נסה שוב"
   },
   "nav": {
     "results": "תוצאות",
@@ -44,7 +45,8 @@
     "ongoing": "מתקיימים כעת",
     "noRacesMatch": "אין מרוצים התואמים למסננים שלך",
     "loadingRaces": "טוען מרוצים…",
-    "unableToLoadRaces": "לא ניתן לטעון מרוצים"
+    "unableToLoadRaces": "לא ניתן לטעון מרוצים",
+    "networkError": "בדוק את החיבור ונסה שוב"
   },
   "search": {
     "racersPlaceholder": "חפש מתחרים: שם, מספר חזה, קטגוריה, מועדון"
@@ -133,5 +135,10 @@
     "allRaces": "כל המרוצים",
     "goBack": "חזרה",
     "recentRaces": "מרוצים אחרונים"
+  },
+  "auth": {
+    "signIn": "התחברות",
+    "signInWithGoogle": "התחברות עם Google",
+    "signOut": "התנתקות"
   }
 }

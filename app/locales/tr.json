@@ -28,7 +28,8 @@
     "finish": "Bitiş",
     "completed": "Tamamlandı",
     "noClub": "Kulüpsüz",
-    "activeOnCourse": "Şu an parkurda"
+    "activeOnCourse": "Şu an parkurda",
+    "retry": "Tekrar dene"
   },
   "nav": {
     "results": "Sonuçlar",
@@ -44,7 +45,8 @@
     "ongoing": "Devam eden",
     "noRacesMatch": "Filtrelere uyan yarış bulunamadı",
     "loadingRaces": "Yarışlar yükleniyor…",
-    "unableToLoadRaces": "Yarışlar yüklenemedi"
+    "unableToLoadRaces": "Yarışlar yüklenemedi",
+    "networkError": "Bağlantınızı kontrol edip tekrar deneyin"
   },
   "search": {
     "racersPlaceholder": "Yarışmacılarda ara: ad, göğüs no, kategori, kulüp"
@@ -133,5 +135,10 @@
     "allRaces": "Tüm yarışlar",
     "goBack": "Geri dön",
     "recentRaces": "Son yarışlar"
+  },
+  "auth": {
+    "signIn": "Giriş yap",
+    "signInWithGoogle": "Google ile giriş yap",
+    "signOut": "Çıkış yap"
   }
 }

@@ -28,7 +28,8 @@
     "finish": "Finišas",
     "completed": "Baigta",
     "noClub": "Be klubo",
-    "activeOnCourse": "Šiuo metu trasoje"
+    "activeOnCourse": "Šiuo metu trasoje",
+    "retry": "Bandyti dar kartą"
   },
   "nav": {
     "results": "Rezultatai",
@@ -44,7 +45,8 @@
     "ongoing": "Vykstančios",
     "noRacesMatch": "Nėra varžybų pagal jūsų filtrus",
     "loadingRaces": "Įkeliamos varžybos…",
-    "unableToLoadRaces": "Nepavyko įkelti varžybų"
+    "unableToLoadRaces": "Nepavyko įkelti varžybų",
+    "networkError": "Patikrinkite ryšį ir bandykite dar kartą"
   },
   "search": {
     "racersPlaceholder": "Ieškoti dalyvių: vardas, numeris, grupė, klubas"
@@ -133,5 +135,10 @@
     "allRaces": "Visos varžybos",
     "goBack": "Atgal",
     "recentRaces": "Naujausios varžybos"
+  },
+  "auth": {
+    "signIn": "Prisijungti",
+    "signInWithGoogle": "Prisijungti per Google",
+    "signOut": "Atsijungti"
   }
 }

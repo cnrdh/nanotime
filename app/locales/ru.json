@@ -28,7 +28,8 @@
     "finish": "Финиш",
     "completed": "Финишировали",
     "noClub": "Без клуба",
-    "activeOnCourse": "Сейчас на трассе"
+    "activeOnCourse": "Сейчас на трассе",
+    "retry": "Повторить"
   },
   "nav": {
     "results": "Результаты",
@@ -44,7 +45,8 @@
     "ongoing": "Идут сейчас",
     "noRacesMatch": "Нет гонок, подходящих под фильтры",
     "loadingRaces": "Загрузка гонок…",
-    "unableToLoadRaces": "Не удалось загрузить гонки"
+    "unableToLoadRaces": "Не удалось загрузить гонки",
+    "networkError": "Проверьте подключение и повторите попытку"
   },
   "search": {
     "racersPlaceholder": "Поиск участников: имя, номер, класс, клуб"
@@ -133,5 +135,10 @@
     "allRaces": "Все гонки",
     "goBack": "Назад",
     "recentRaces": "Недавние гонки"
+  },
+  "auth": {
+    "signIn": "Войти",
+    "signInWithGoogle": "Войти через Google",
+    "signOut": "Выйти"
   }
 }

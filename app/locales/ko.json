@@ -28,7 +28,8 @@
     "finish": "결승",
     "completed": "완주",
     "noClub": "무소속",
-    "activeOnCourse": "현재 코스 주행 중"
+    "activeOnCourse": "현재 코스 주행 중",
+    "retry": "다시 시도"
   },
   "nav": {
     "results": "경기 결과",
@@ -44,7 +45,8 @@
     "ongoing": "진행 중",
     "noRacesMatch": "필터와 일치하는 대회가 없습니다",
     "loadingRaces": "대회 목록 불러오는 중…",
-    "unableToLoadRaces": "대회를 불러올 수 없습니다"
+    "unableToLoadRaces": "대회를 불러올 수 없습니다",
+    "networkError": "연결을 확인하고 다시 시도하세요"
   },
   "search": {
     "racersPlaceholder": "선수 검색: 이름, 배번, 부문, 클럽"
@@ -133,5 +135,10 @@
     "allRaces": "모든 경기",
     "goBack": "뒤로",
     "recentRaces": "최근 경기"
+  },
+  "auth": {
+    "signIn": "로그인",
+    "signInWithGoogle": "Google로 로그인",
+    "signOut": "로그아웃"
   }
 }

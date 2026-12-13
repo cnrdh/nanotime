@@ -28,7 +28,8 @@
     "finish": "Cél",
     "completed": "Teljesítve",
     "noClub": "Nincs klub",
-    "activeOnCourse": "Jelenleg a pályán"
+    "activeOnCourse": "Jelenleg a pályán",
+    "retry": "Újra"
   },
   "nav": {
     "results": "Eredmények",
@@ -44,7 +45,8 @@
     "ongoing": "Folyamatban",
     "noRacesMatch": "Egyetlen verseny sem felel meg a szűrőknek",
     "loadingRaces": "Versenyek betöltése…",
-    "unableToLoadRaces": "Nem sikerült betölteni a versenyeket"
+    "unableToLoadRaces": "Nem sikerült betölteni a versenyeket",
+    "networkError": "Ellenőrizze a kapcsolatot, és próbálja újra"
   },
   "search": {
     "racersPlaceholder": "Versenyzők keresése: név, rajtszám, kategória, klub"
@@ -133,5 +135,10 @@
     "allRaces": "Összes verseny",
     "goBack": "Vissza",
     "recentRaces": "Legutóbbi versenyek"
+  },
+  "auth": {
+    "signIn": "Bejelentkezés",
+    "signInWithGoogle": "Bejelentkezés Google-lal",
+    "signOut": "Kijelentkezés"
   }
 }

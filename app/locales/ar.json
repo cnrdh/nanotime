@@ -28,7 +28,8 @@
     "finish": "النهاية",
     "completed": "مكتمل",
     "noClub": "بدون نادٍ",
-    "activeOnCourse": "نشط على المضمار الآن"
+    "activeOnCourse": "نشط على المضمار الآن",
+    "retry": "إعادة المحاولة"
   },
   "nav": {
     "results": "النتائج",
@@ -44,7 +45,8 @@
     "ongoing": "جارية",
     "noRacesMatch": "لا توجد سباقات تطابق عوامل التصفية",
     "loadingRaces": "جارٍ تحميل السباقات…",
-    "unableToLoadRaces": "تعذر تحميل السباقات"
+    "unableToLoadRaces": "تعذر تحميل السباقات",
+    "networkError": "تحقق من الاتصال وحاول مرة أخرى"
   },
   "search": {
     "racersPlaceholder": "ابحث في المتسابقين: الاسم، رقم الصدر، الفئة، النادي"
@@ -133,5 +135,10 @@
     "allRaces": "جميع السباقات",
     "goBack": "رجوع",
     "recentRaces": "السباقات الأخيرة"
+  },
+  "auth": {
+    "signIn": "تسجيل الدخول",
+    "signInWithGoogle": "تسجيل الدخول عبر Google",
+    "signOut": "تسجيل الخروج"
   }
 }

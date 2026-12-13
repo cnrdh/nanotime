@@ -28,7 +28,8 @@
     "finish": "Arrivo",
     "completed": "Completato",
     "noClub": "Nessun club",
-    "activeOnCourse": "Attivo in pista ora"
+    "activeOnCourse": "Attivo in pista ora",
+    "retry": "Riprova"
   },
   "nav": {
     "results": "Risultati",
@@ -44,7 +45,8 @@
     "ongoing": "In corso",
     "noRacesMatch": "Nessuna gara corrisponde ai filtri",
     "loadingRaces": "Caricamento gare…",
-    "unableToLoadRaces": "Impossibile caricare le gare"
+    "unableToLoadRaces": "Impossibile caricare le gare",
+    "networkError": "Controlla la connessione e riprova"
   },
   "search": {
     "racersPlaceholder": "Cerca atleti: nome, pettorale, categoria, club"
@@ -133,5 +135,10 @@
     "allRaces": "Tutte le gare",
     "goBack": "Indietro",
     "recentRaces": "Gare recenti"
+  },
+  "auth": {
+    "signIn": "Accedi",
+    "signInWithGoogle": "Accedi con Google",
+    "signOut": "Esci"
   }
 }

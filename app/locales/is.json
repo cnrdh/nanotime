@@ -28,7 +28,8 @@
     "finish": "Mark",
     "completed": "Lokið",
     "noClub": "Án félags",
-    "activeOnCourse": "Virkur í braut núna"
+    "activeOnCourse": "Virkur í braut núna",
+    "retry": "Reyna aftur"
   },
   "nav": {
     "results": "Úrslit",
@@ -44,7 +45,8 @@
     "ongoing": "Í gangi",
     "noRacesMatch": "Engin mót passa við síur",
     "loadingRaces": "Hleð mótum…",
-    "unableToLoadRaces": "Gat ekki hlaðið mótum"
+    "unableToLoadRaces": "Gat ekki hlaðið mótum",
+    "networkError": "Athugaðu tenginguna og reyndu aftur"
   },
   "search": {
     "racersPlaceholder": "Leita í keppendum: nafn, rásnúmer, flokkur, félag"
@@ -133,5 +135,10 @@
     "allRaces": "Allar keppnir",
     "goBack": "Til baka",
     "recentRaces": "Nýlegar keppnir"
+  },
+  "auth": {
+    "signIn": "Skrá inn",
+    "signInWithGoogle": "Skrá inn með Google",
+    "signOut": "Skrá út"
   }
 }

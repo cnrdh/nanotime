@@ -28,7 +28,8 @@
     "finish": "Mål",
     "completed": "Fuldført",
     "noClub": "Uden klub",
-    "activeOnCourse": "Aktiv i sporet nu"
+    "activeOnCourse": "Aktiv i sporet nu",
+    "retry": "Prøv igen"
   },
   "nav": {
     "results": "Resultater",
@@ -44,7 +45,8 @@
     "ongoing": "Igangværende",
     "noRacesMatch": "Ingen løb matcher dine filtre",
     "loadingRaces": "Indlæser løb…",
-    "unableToLoadRaces": "Kunne ikke indlæse løb"
+    "unableToLoadRaces": "Kunne ikke indlæse løb",
+    "networkError": "Tjek forbindelsen og prøv igen"
   },
   "search": {
     "racersPlaceholder": "Søg i deltagere: navn, startnummer, klasse, klub"
@@ -133,5 +135,10 @@
     "allRaces": "Alle løb",
     "goBack": "Gå tilbage",
     "recentRaces": "Seneste løb"
+  },
+  "auth": {
+    "signIn": "Log ind",
+    "signInWithGoogle": "Log ind med Google",
+    "signOut": "Log ud"
   }
 }

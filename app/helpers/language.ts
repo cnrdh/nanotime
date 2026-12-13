@@ -152,12 +152,21 @@ const interpolate = (
   );
 };
 
+const fallbackDictFor = (lang: string): Map<string, string> => {
+  const exact = dictionaries.get(lang);
+  if (exact) return exact;
+  if (lang === "nn" || lang === "se") {
+    return dictionaries.get(defaultNorwegian) ?? dictionaries.get(defaultLang)!;
+  }
+  return dictionaries.get(defaultLang)!;
+};
+
 export const t = (
   key: MessageKey,
   lang: string = defaultLang,
   params?: Record<string, string | number>,
 ): string => {
-  const dict = dictionaries.get(lang) ?? dictionaries.get(defaultLang)!;
+  const dict = fallbackDictFor(lang);
   const raw = dict.get(key) ?? dictionaries.get(defaultLang)!.get(key) ?? key;
   return interpolate(raw, params);
 };

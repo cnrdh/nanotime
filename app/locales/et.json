@@ -28,7 +28,8 @@
     "finish": "Finiš",
     "completed": "Lõpetanud",
     "noClub": "Klubita",
-    "activeOnCourse": "Praegu rajal"
+    "activeOnCourse": "Praegu rajal",
+    "retry": "Proovi uuesti"
   },
   "nav": {
     "results": "Tulemused",
@@ -44,7 +45,8 @@
     "ongoing": "Käimas",
     "noRacesMatch": "Filtritele vastavaid võistlusi ei leitud",
     "loadingRaces": "Võistluste laadimine…",
-    "unableToLoadRaces": "Võistlusi ei õnnestunud laadida"
+    "unableToLoadRaces": "Võistlusi ei õnnestunud laadida",
+    "networkError": "Kontrolli ühendust ja proovi uuesti"
   },
   "search": {
     "racersPlaceholder": "Otsi võistlejaid: nimi, stardinr, klass, klubi"
@@ -133,5 +135,10 @@
     "allRaces": "Kõik võistlused",
     "goBack": "Tagasi",
     "recentRaces": "Viimased võistlused"
+  },
+  "auth": {
+    "signIn": "Logi sisse",
+    "signInWithGoogle": "Logi sisse Google’iga",
+    "signOut": "Logi välja"
   }
 }

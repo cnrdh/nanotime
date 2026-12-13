@@ -28,7 +28,8 @@
     "finish": "Финиш",
     "completed": "Аяктады",
     "noClub": "Клубсуз",
-    "activeOnCourse": "Азыр трассада"
+    "activeOnCourse": "Азыр трассада",
+    "retry": "Кайра аракет кылуу"
   },
   "nav": {
     "results": "Жыйынтыктар",
@@ -44,7 +45,8 @@
     "ongoing": "Учурда өтүп жаткан",
     "noRacesMatch": "Чыпкаларга туура келген жарыштар жок",
     "loadingRaces": "Жарыштар жүктөлүүдө…",
-    "unableToLoadRaces": "Жарыштарды жүктөө мүмкүн эмес"
+    "unableToLoadRaces": "Жарыштарды жүктөө мүмкүн эмес",
+    "networkError": "Байланышты текшерип, кайра аракет кылыңыз"
   },
   "search": {
     "racersPlaceholder": "Катышуучулардан издөө: аты, старт номери, тобу, клубу"
@@ -133,5 +135,10 @@
     "allRaces": "Бардык жарыштар",
     "goBack": "Артка",
     "recentRaces": "Акыркы жарыштар"
+  },
+  "auth": {
+    "signIn": "Кирүү",
+    "signInWithGoogle": "Google аркылуу кирүү",
+    "signOut": "Чыгуу"
   }
 }

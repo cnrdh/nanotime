@@ -28,7 +28,8 @@
     "finish": "Finišs",
     "completed": "Pabeigts",
     "noClub": "Bez kluba",
-    "activeOnCourse": "Pašlaik trasē"
+    "activeOnCourse": "Pašlaik trasē",
+    "retry": "Mēģināt vēlreiz"
   },
   "nav": {
     "results": "Rezultāti",
@@ -44,7 +45,8 @@
     "ongoing": "Notiek",
     "noRacesMatch": "Nevienas sacensības neatbilst filtriem",
     "loadingRaces": "Ielādē sacensības…",
-    "unableToLoadRaces": "Neizdevās ielādēt sacensības"
+    "unableToLoadRaces": "Neizdevās ielādēt sacensības",
+    "networkError": "Pārbaudiet savienojumu un mēģiniet vēlreiz"
   },
   "search": {
     "racersPlaceholder": "Meklēt dalībniekus: vārds, numurs, grupa, klubs"
@@ -133,5 +135,10 @@
     "allRaces": "Visas sacensības",
     "goBack": "Atpakaļ",
     "recentRaces": "Nesenās sacensības"
+  },
+  "auth": {
+    "signIn": "Pierakstīties",
+    "signInWithGoogle": "Pierakstīties ar Google",
+    "signOut": "Izrakstīties"
   }
 }

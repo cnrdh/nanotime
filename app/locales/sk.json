@@ -28,7 +28,8 @@
     "finish": "Cieľ",
     "completed": "Dokončené",
     "noClub": "Bez klubu",
-    "activeOnCourse": "Aktívny na trati"
+    "activeOnCourse": "Aktívny na trati",
+    "retry": "Skúsiť znova"
   },
   "nav": {
     "results": "Výsledky",
@@ -44,7 +45,8 @@
     "ongoing": "Prebiehajúce",
     "noRacesMatch": "Žiadne preteky nezodpovedajú filtrom",
     "loadingRaces": "Načítavajú sa preteky…",
-    "unableToLoadRaces": "Nepodarilo sa načítať preteky"
+    "unableToLoadRaces": "Nepodarilo sa načítať preteky",
+    "networkError": "Skontrolujte pripojenie a skúste znova"
   },
   "search": {
     "racersPlaceholder": "Hľadať pretekárov: meno, číslo, kategória, klub"
@@ -133,5 +135,10 @@
     "allRaces": "Všetky preteky",
     "goBack": "Späť",
     "recentRaces": "Nedávne preteky"
+  },
+  "auth": {
+    "signIn": "Prihlásiť sa",
+    "signInWithGoogle": "Prihlásiť sa cez Google",
+    "signOut": "Odhlásiť sa"
   }
 }

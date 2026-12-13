@@ -28,7 +28,8 @@
     "finish": "Maali",
     "completed": "Maalissa",
     "noClub": "Ei seuraa",
-    "activeOnCourse": "Ladulla nyt"
+    "activeOnCourse": "Ladulla nyt",
+    "retry": "Yritä uudelleen"
   },
   "nav": {
     "results": "Tulokset",
@@ -44,7 +45,8 @@
     "ongoing": "Käynnissä",
     "noRacesMatch": "Suodattimia vastaavia kilpailuja ei löytynyt",
     "loadingRaces": "Ladataan kilpailuja…",
-    "unableToLoadRaces": "Kilpailujen lataaminen epäonnistui"
+    "unableToLoadRaces": "Kilpailujen lataaminen epäonnistui",
+    "networkError": "Tarkista yhteys ja yritä uudelleen"
   },
   "search": {
     "racersPlaceholder": "Hae hiihtäjiä: nimi, lähtönumero, sarja, seura"
@@ -133,5 +135,10 @@
     "allRaces": "Kaikki kilpailut",
     "goBack": "Takaisin",
     "recentRaces": "Viimeisimmät kilpailut"
+  },
+  "auth": {
+    "signIn": "Kirjaudu sisään",
+    "signInWithGoogle": "Kirjaudu Googlella",
+    "signOut": "Kirjaudu ulos"
   }
 }

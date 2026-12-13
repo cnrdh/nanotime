@@ -28,7 +28,8 @@
     "finish": "ფინიში",
     "completed": "დასრულებული",
     "noClub": "კლუბის გარეშე",
-    "activeOnCourse": "ამჟამად ტრასაზე"
+    "activeOnCourse": "ამჟამად ტრასაზე",
+    "retry": "თავიდან ცდა"
   },
   "nav": {
     "results": "შედეგები",
@@ -44,7 +45,8 @@
     "ongoing": "მიმდინარე",
     "noRacesMatch": "ფილტრებს არცერთი შეჯიბრება არ შეესაბამება",
     "loadingRaces": "შეჯიბრებების ჩატვირთვა…",
-    "unableToLoadRaces": "შეჯიბრებების ჩატვირთვა ვერ მოხერხდა"
+    "unableToLoadRaces": "შეჯიბრებების ჩატვირთვა ვერ მოხერხდა",
+    "networkError": "შეამოწმეთ კავშირი და სცადეთ თავიდან"
   },
   "search": {
     "racersPlaceholder": "მონაწილეების ძიება: სახელი, ნომერი, კლასი, კლუბი"
@@ -133,5 +135,10 @@
     "allRaces": "ყველა შეჯიბრი",
     "goBack": "უკან",
     "recentRaces": "ბოლო შეჯიბრები"
+  },
+  "auth": {
+    "signIn": "შესვლა",
+    "signInWithGoogle": "შესვლა Google-ით",
+    "signOut": "გასვლა"
   }
 }

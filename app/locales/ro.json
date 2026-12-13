@@ -28,7 +28,8 @@
     "finish": "Sosire",
     "completed": "Finalizat",
     "noClub": "Fără club",
-    "activeOnCourse": "Activ pe traseu acum"
+    "activeOnCourse": "Activ pe traseu acum",
+    "retry": "Încearcă din nou"
   },
   "nav": {
     "results": "Rezultate",
@@ -44,7 +45,8 @@
     "ongoing": "În desfășurare",
     "noRacesMatch": "Nicio cursă nu corespunde filtrelor",
     "loadingRaces": "Se încarcă cursele…",
-    "unableToLoadRaces": "Nu s-au putut încărca cursele"
+    "unableToLoadRaces": "Nu s-au putut încărca cursele",
+    "networkError": "Verifică conexiunea și încearcă din nou"
   },
   "search": {
     "racersPlaceholder": "Caută concurenți: nume, număr, categorie, club"
@@ -133,5 +135,10 @@
     "allRaces": "Toate cursele",
     "goBack": "Înapoi",
     "recentRaces": "Curse recente"
+  },
+  "auth": {
+    "signIn": "Conectare",
+    "signInWithGoogle": "Conectare cu Google",
+    "signOut": "Deconectare"
   }
 }

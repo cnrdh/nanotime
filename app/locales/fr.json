@@ -28,7 +28,8 @@
     "finish": "Arrivée",
     "completed": "Terminé",
     "noClub": "Sans club",
-    "activeOnCourse": "En course actuellement"
+    "activeOnCourse": "En course actuellement",
+    "retry": "Réessayer"
   },
   "nav": {
     "results": "Résultats",
@@ -44,7 +45,8 @@
     "ongoing": "En cours",
     "noRacesMatch": "Aucune course ne correspond aux filtres",
     "loadingRaces": "Chargement des courses…",
-    "unableToLoadRaces": "Impossible de charger les courses"
+    "unableToLoadRaces": "Impossible de charger les courses",
+    "networkError": "Vérifiez votre connexion et réessayez"
   },
   "search": {
     "racersPlaceholder": "Rechercher des coureurs : nom, dossard, catégorie, club"
@@ -133,5 +135,10 @@
     "allRaces": "Toutes les courses",
     "goBack": "Retour",
     "recentRaces": "Courses récentes"
+  },
+  "auth": {
+    "signIn": "Se connecter",
+    "signInWithGoogle": "Se connecter avec Google",
+    "signOut": "Se déconnecter"
   }
 }

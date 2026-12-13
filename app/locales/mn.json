@@ -28,7 +28,8 @@
     "finish": "Бариа",
     "completed": "Дуусгасан",
     "noClub": "Клубгүй",
-    "activeOnCourse": "Одоо зам дээр байгаа"
+    "activeOnCourse": "Одоо зам дээр байгаа",
+    "retry": "Дахин оролдох"
   },
   "nav": {
     "results": "Үр дүн",
@@ -44,7 +45,8 @@
     "ongoing": "Явагдаж байгаа",
     "noRacesMatch": "Шүүлтүүрт тохирох уралдаан олдсонгүй",
     "loadingRaces": "Уралдаануудыг ачааллаж байна…",
-    "unableToLoadRaces": "Уралдаануудыг ачаалж чадсангүй"
+    "unableToLoadRaces": "Уралдаануудыг ачаалж чадсангүй",
+    "networkError": "Холболтоо шалгаад дахин оролдоно уу"
   },
   "search": {
     "racersPlaceholder": "Тамирчдаас хайх: нэр, дугаар, ангилал, клуб"
@@ -133,5 +135,10 @@
     "allRaces": "Бүх уралдаан",
     "goBack": "Буцах",
     "recentRaces": "Сүүлийн уралдаанууд"
+  },
+  "auth": {
+    "signIn": "Нэвтрэх",
+    "signInWithGoogle": "Google-ээр нэвтрэх",
+    "signOut": "Гарах"
   }
 }

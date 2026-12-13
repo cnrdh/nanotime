@@ -123,10 +123,9 @@ export class T0TopbarActions extends LitElement {
     const activeLabel = SUPPORTED_LANGUAGES.find((l) => l.code === lang)?.label ?? lang;
     const auth = this.context?.auth;
     const user = auth?.user ?? null;
-    const isNo = lang === "nb" || lang === "nn";
-    const signInTitle = isNo ? "Logg inn" : "Sign in";
-    const signInWithGoogle = isNo ? "Logg inn med Google" : "Sign in with Google";
-    const signOutLabel = isNo ? "Logg ut" : "Sign out";
+    const signInTitle = t("auth.signIn", lang);
+    const signInWithGoogle = t("auth.signInWithGoogle", lang);
+    const signOutLabel = t("auth.signOut", lang);
     const returnTo = encodeURIComponent(
       `${globalThis.location?.pathname ?? "/"}${globalThis.location?.search ?? ""}`,
     );

@@ -28,7 +28,8 @@
     "finish": "终点",
     "completed": "已完赛",
     "noClub": "无俱乐部",
-    "activeOnCourse": "当前在赛道上"
+    "activeOnCourse": "当前在赛道上",
+    "retry": "重试"
   },
   "nav": {
     "results": "成绩",
@@ -44,7 +45,8 @@
     "ongoing": "进行中",
     "noRacesMatch": "没有符合筛选条件的赛事",
     "loadingRaces": "正在加载赛事…",
-    "unableToLoadRaces": "无法加载赛事"
+    "unableToLoadRaces": "无法加载赛事",
+    "networkError": "请检查网络连接后重试"
   },
   "search": {
     "racersPlaceholder": "搜索选手：姓名、号码布、组别、俱乐部"
@@ -133,5 +135,10 @@
     "allRaces": "所有比赛",
     "goBack": "返回",
     "recentRaces": "近期比赛"
+  },
+  "auth": {
+    "signIn": "登录",
+    "signInWithGoogle": "使用 Google 登录",
+    "signOut": "退出登录"
   }
 }

@@ -28,7 +28,8 @@
     "finish": "Finish",
     "completed": "Yakunladi",
     "noClub": "Klubsiz",
-    "activeOnCourse": "Hozir trassada"
+    "activeOnCourse": "Hozir trassada",
+    "retry": "Qayta urinish"
   },
   "nav": {
     "results": "Natijalar",
@@ -44,7 +45,8 @@
     "ongoing": "Davom etayotgan",
     "noRacesMatch": "Filtrlarga mos poygalar topilmadi",
     "loadingRaces": "Poygalar yuklanmoqda…",
-    "unableToLoadRaces": "Poygalarni yuklab bo‘lmadi"
+    "unableToLoadRaces": "Poygalarni yuklab bo‘lmadi",
+    "networkError": "Ulanishni tekshiring va qayta urinib ko‘ring"
   },
   "search": {
     "racersPlaceholder": "Ishtirokchilardan qidirish: ism, start raqami, toifa, klub"
@@ -133,5 +135,10 @@
     "allRaces": "Barcha musobaqalar",
     "goBack": "Orqaga",
     "recentRaces": "Soʻnggi musobaqalar"
+  },
+  "auth": {
+    "signIn": "Kirish",
+    "signInWithGoogle": "Google orqali kirish",
+    "signOut": "Chiqish"
   }
 }

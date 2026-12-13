@@ -28,7 +28,8 @@
     "finish": "Цел",
     "completed": "Завршиле",
     "noClub": "Без клуб",
-    "activeOnCourse": "Активни на патеката сега"
+    "activeOnCourse": "Активни на патеката сега",
+    "retry": "Обиди се повторно"
   },
   "nav": {
     "results": "Резултати",
@@ -44,7 +45,8 @@
     "ongoing": "Во тек",
     "noRacesMatch": "Нема трки што одговараат на филтрите",
     "loadingRaces": "Се вчитуваат трки…",
-    "unableToLoadRaces": "Не може да се вчитаат трките"
+    "unableToLoadRaces": "Не може да се вчитаат трките",
+    "networkError": "Проверете ја врската и обидете се повторно"
   },
   "search": {
     "racersPlaceholder": "Пребарај натпреварувачи: име, старт. бр., класа, клуб"
@@ -133,5 +135,10 @@
     "allRaces": "Сите трки",
     "goBack": "Назад",
     "recentRaces": "Неодамнешни трки"
+  },
+  "auth": {
+    "signIn": "Најава",
+    "signInWithGoogle": "Најава со Google",
+    "signOut": "Одјава"
   }
 }

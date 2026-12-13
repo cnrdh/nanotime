@@ -28,7 +28,8 @@
     "finish": "Ziel",
     "completed": "Im Ziel",
     "noClub": "Ohne Verein",
-    "activeOnCourse": "Aktiv auf der Strecke"
+    "activeOnCourse": "Aktiv auf der Strecke",
+    "retry": "Erneut versuchen"
   },
   "nav": {
     "results": "Ergebnisse",
@@ -44,7 +45,8 @@
     "ongoing": "Laufend",
     "noRacesMatch": "Keine Rennen entsprechen den Filtern",
     "loadingRaces": "Rennen werden geladen…",
-    "unableToLoadRaces": "Rennen konnten nicht geladen werden"
+    "unableToLoadRaces": "Rennen konnten nicht geladen werden",
+    "networkError": "Verbindung prüfen und erneut versuchen"
   },
   "search": {
     "racersPlaceholder": "Läufer durchsuchen: Name, Startnr., Klasse, Verein"
@@ -133,5 +135,10 @@
     "allRaces": "Alle Rennen",
     "goBack": "Zurück",
     "recentRaces": "Letzte Rennen"
+  },
+  "auth": {
+    "signIn": "Anmelden",
+    "signInWithGoogle": "Mit Google anmelden",
+    "signOut": "Abmelden"
   }
 }

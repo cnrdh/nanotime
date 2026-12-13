@@ -28,7 +28,8 @@
     "finish": "Finish",
     "completed": "Voltooid",
     "noClub": "Geen club",
-    "activeOnCourse": "Nu actief op het parcours"
+    "activeOnCourse": "Nu actief op het parcours",
+    "retry": "Opnieuw proberen"
   },
   "nav": {
     "results": "Uitslagen",
@@ -44,7 +45,8 @@
     "ongoing": "Bezig",
     "noRacesMatch": "Geen wedstrijden komen overeen met je filters",
     "loadingRaces": "Wedstrijden laden…",
-    "unableToLoadRaces": "Kan wedstrijden niet laden"
+    "unableToLoadRaces": "Kan wedstrijden niet laden",
+    "networkError": "Controleer je verbinding en probeer opnieuw"
   },
   "search": {
     "racersPlaceholder": "Zoek skiërs: naam, startnummer, klasse, club"
@@ -133,5 +135,10 @@
     "allRaces": "Alle wedstrijden",
     "goBack": "Terug",
     "recentRaces": "Recente wedstrijden"
+  },
+  "auth": {
+    "signIn": "Inloggen",
+    "signInWithGoogle": "Inloggen met Google",
+    "signOut": "Uitloggen"
   }
 }

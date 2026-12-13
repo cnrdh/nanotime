@@ -28,7 +28,8 @@
     "finish": "Финал",
     "completed": "Завършили",
     "noClub": "Без клуб",
-    "activeOnCourse": "Активни по трасето в момента"
+    "activeOnCourse": "Активни по трасето в момента",
+    "retry": "Опитай отново"
   },
   "nav": {
     "results": "Резултати",
@@ -44,7 +45,8 @@
     "ongoing": "В ход",
     "noRacesMatch": "Няма състезания, отговарящи на филтрите",
     "loadingRaces": "Зареждане на състезания…",
-    "unableToLoadRaces": "Неуспешно зареждане на състезанията"
+    "unableToLoadRaces": "Неуспешно зареждане на състезанията",
+    "networkError": "Проверете връзката и опитайте отново"
   },
   "search": {
     "racersPlaceholder": "Търси състезатели: име, старт. №, клас, клуб"
@@ -133,5 +135,10 @@
     "allRaces": "Всички състезания",
     "goBack": "Назад",
     "recentRaces": "Последни състезания"
+  },
+  "auth": {
+    "signIn": "Вход",
+    "signInWithGoogle": "Вход с Google",
+    "signOut": "Изход"
   }
 }

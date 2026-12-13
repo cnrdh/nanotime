@@ -28,7 +28,8 @@
     "finish": "Mwisho",
     "completed": "Amemaliza",
     "noClub": "Hana klabu",
-    "activeOnCourse": "Yuko njiani sasa"
+    "activeOnCourse": "Yuko njiani sasa",
+    "retry": "Jaribu tena"
   },
   "nav": {
     "results": "Matokeo",
@@ -44,7 +45,8 @@
     "ongoing": "Zinaendelea",
     "noRacesMatch": "Hakuna mbio zinazolingana na vichujio vyako",
     "loadingRaces": "Inapakia mbio…",
-    "unableToLoadRaces": "Imeshindikana kupakia mbio"
+    "unableToLoadRaces": "Imeshindikana kupakia mbio",
+    "networkError": "Kagua muunganisho wako kisha jaribu tena"
   },
   "search": {
     "racersPlaceholder": "Tafuta wakimbiaji: jina, namba ya biba, kundi, klabu"
@@ -133,5 +135,10 @@
     "allRaces": "Mashindano yote",
     "goBack": "Rudi nyuma",
     "recentRaces": "Mashindano ya hivi karibuni"
+  },
+  "auth": {
+    "signIn": "Ingia",
+    "signInWithGoogle": "Ingia na Google",
+    "signOut": "Toka"
   }
 }

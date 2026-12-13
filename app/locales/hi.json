@@ -28,7 +28,8 @@
     "finish": "समापन",
     "completed": "पूर्ण",
     "noClub": "कोई क्लब नहीं",
-    "activeOnCourse": "अभी ट्रैक पर सक्रिय"
+    "activeOnCourse": "अभी ट्रैक पर सक्रिय",
+    "retry": "पुनः प्रयास करें"
   },
   "nav": {
     "results": "परिणाम",
@@ -44,7 +45,8 @@
     "ongoing": "जारी",
     "noRacesMatch": "आपके फ़िल्टर से कोई दौड़ मेल नहीं खाती",
     "loadingRaces": "दौड़ें लोड हो रही हैं…",
-    "unableToLoadRaces": "दौड़ें लोड करने में असमर्थ"
+    "unableToLoadRaces": "दौड़ें लोड करने में असमर्थ",
+    "networkError": "अपना कनेक्शन जांचें और पुनः प्रयास करें"
   },
   "search": {
     "racersPlaceholder": "खिलाड़ियों में खोजें: नाम, बिब, वर्ग, क्लब"
@@ -133,5 +135,10 @@
     "allRaces": "सभी रेस",
     "goBack": "वापस जाएं",
     "recentRaces": "हाल की रेस"
+  },
+  "auth": {
+    "signIn": "साइन इन",
+    "signInWithGoogle": "Google से साइन इन करें",
+    "signOut": "साइन आउट"
   }
 }

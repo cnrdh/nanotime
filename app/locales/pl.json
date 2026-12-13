@@ -28,7 +28,8 @@
     "finish": "Meta",
     "completed": "Ukończono",
     "noClub": "Bez klubu",
-    "activeOnCourse": "Aktywny na trasie"
+    "activeOnCourse": "Aktywny na trasie",
+    "retry": "Spróbuj ponownie"
   },
   "nav": {
     "results": "Wyniki",
@@ -44,7 +45,8 @@
     "ongoing": "W trakcie",
     "noRacesMatch": "Brak biegów spełniających filtry",
     "loadingRaces": "Ładowanie biegów…",
-    "unableToLoadRaces": "Nie udało się załadować biegów"
+    "unableToLoadRaces": "Nie udało się załadować biegów",
+    "networkError": "Sprawdź połączenie i spróbuj ponownie"
   },
   "search": {
     "racersPlaceholder": "Szukaj zawodników: imię, numer, kategoria, klub"
@@ -133,5 +135,10 @@
     "allRaces": "Wszystkie zawody",
     "goBack": "Wróć",
     "recentRaces": "Ostatnie zawody"
+  },
+  "auth": {
+    "signIn": "Zaloguj się",
+    "signInWithGoogle": "Zaloguj się przez Google",
+    "signOut": "Wyloguj się"
   }
 }

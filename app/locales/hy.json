@@ -28,7 +28,8 @@
     "finish": "Եզրագիծ",
     "completed": "Ավարտած",
     "noClub": "Առանց ակումբի",
-    "activeOnCourse": "Այժմ մրցուղում են"
+    "activeOnCourse": "Այժմ մրցուղում են",
+    "retry": "Կրկին փորձել"
   },
   "nav": {
     "results": "Արդյունքներ",
@@ -44,7 +45,8 @@
     "ongoing": "Ընթացող",
     "noRacesMatch": "Ֆիլտրերին համապատասխանող մրցումներ չկան",
     "loadingRaces": "Մրցումների բեռնում…",
-    "unableToLoadRaces": "Չհաջողվեց բեռնել մրցումները"
+    "unableToLoadRaces": "Չհաջողվեց բեռնել մրցումները",
+    "networkError": "Ստուգեք կապը և փորձեք կրկին"
   },
   "search": {
     "racersPlaceholder": "Փնտրել մասնակիցներում․ անուն, համար, կարգ, ակումբ"
@@ -133,5 +135,10 @@
     "allRaces": "Բոլոր մրցումները",
     "goBack": "Հետ",
     "recentRaces": "Վերջին մրցումները"
+  },
+  "auth": {
+    "signIn": "Մուտք",
+    "signInWithGoogle": "Մուտք Google-ով",
+    "signOut": "Ելք"
   }
 }

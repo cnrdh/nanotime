@@ -28,7 +28,8 @@
     "finish": "Finiş",
     "completed": "Tamamlandı",
     "noClub": "Klubsuz",
-    "activeOnCourse": "Hazırda trasda aktiv"
+    "activeOnCourse": "Hazırda trasda aktiv",
+    "retry": "Yenidən cəhd et"
   },
   "nav": {
     "results": "Nəticələr",
@@ -44,7 +45,8 @@
     "ongoing": "Davam edən",
     "noRacesMatch": "Filtrlərə uyğun yarış tapılmadı",
     "loadingRaces": "Yarışlar yüklənir…",
-    "unableToLoadRaces": "Yarışları yükləmək mümkün olmadı"
+    "unableToLoadRaces": "Yarışları yükləmək mümkün olmadı",
+    "networkError": "Bağlantını yoxlayın və yenidən cəhd edin"
   },
   "search": {
     "racersPlaceholder": "İştirakçılarda axtar: ad, nömrə, kateqoriya, klub"
@@ -133,5 +135,10 @@
     "allRaces": "Bütün yarışlar",
     "goBack": "Geri",
     "recentRaces": "Son yarışlar"
+  },
+  "auth": {
+    "signIn": "Daxil ol",
+    "signInWithGoogle": "Google ilə daxil ol",
+    "signOut": "Çıxış"
   }
 }

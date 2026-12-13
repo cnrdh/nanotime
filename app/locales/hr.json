@@ -28,7 +28,8 @@
     "finish": "Cilj",
     "completed": "Završeno",
     "noClub": "Bez kluba",
-    "activeOnCourse": "Trenutno na stazi"
+    "activeOnCourse": "Trenutno na stazi",
+    "retry": "Pokušaj ponovno"
   },
   "nav": {
     "results": "Rezultati",
@@ -44,7 +45,8 @@
     "ongoing": "U tijeku",
     "noRacesMatch": "Nijedna utrka ne odgovara filtrima",
     "loadingRaces": "Učitavanje utrka…",
-    "unableToLoadRaces": "Nije moguće učitati utrke"
+    "unableToLoadRaces": "Nije moguće učitati utrke",
+    "networkError": "Provjerite vezu i pokušajte ponovno"
   },
   "search": {
     "racersPlaceholder": "Pretraži natjecatelje: ime, startni broj, kategorija, klub"
@@ -133,5 +135,10 @@
     "allRaces": "Sve utrke",
     "goBack": "Natrag",
     "recentRaces": "Nedavne utrke"
+  },
+  "auth": {
+    "signIn": "Prijava",
+    "signInWithGoogle": "Prijava putem Googlea",
+    "signOut": "Odjava"
   }
 }

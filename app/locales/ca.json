@@ -28,7 +28,8 @@
     "finish": "Arribada",
     "completed": "Completat",
     "noClub": "Sense club",
-    "activeOnCourse": "Actiu al circuit ara"
+    "activeOnCourse": "Actiu al circuit ara",
+    "retry": "Torna-ho a provar"
   },
   "nav": {
     "results": "Resultats",
@@ -44,7 +45,8 @@
     "ongoing": "En curs",
     "noRacesMatch": "Cap cursa coincideix amb els filtres",
     "loadingRaces": "Carregant curses…",
-    "unableToLoadRaces": "No s'han pogut carregar les curses"
+    "unableToLoadRaces": "No s'han pogut carregar les curses",
+    "networkError": "Comprova la connexió i torna-ho a provar"
   },
   "search": {
     "racersPlaceholder": "Cerca corredors: nom, dorsal, categoria, club"
@@ -133,5 +135,10 @@
     "allRaces": "Totes les curses",
     "goBack": "Tornar",
     "recentRaces": "Curses recents"
+  },
+  "auth": {
+    "signIn": "Inicia sessió",
+    "signInWithGoogle": "Inicia sessió amb Google",
+    "signOut": "Tanca sessió"
   }
 }

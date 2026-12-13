@@ -28,7 +28,8 @@
     "finish": "Фініш",
     "completed": "Фінішували",
     "noClub": "Без клубу",
-    "activeOnCourse": "Зараз на трасі"
+    "activeOnCourse": "Зараз на трасі",
+    "retry": "Спробувати ще раз"
   },
   "nav": {
     "results": "Результати",
@@ -44,7 +45,8 @@
     "ongoing": "Тривають",
     "noRacesMatch": "Немає гонок за вибраними фільтрами",
     "loadingRaces": "Завантаження гонок…",
-    "unableToLoadRaces": "Не вдалося завантажити гонки"
+    "unableToLoadRaces": "Не вдалося завантажити гонки",
+    "networkError": "Перевірте з’єднання та спробуйте ще раз"
   },
   "search": {
     "racersPlaceholder": "Пошук учасників: ім'я, номер, клас, клуб"
@@ -133,5 +135,10 @@
     "allRaces": "Усі гонки",
     "goBack": "Назад",
     "recentRaces": "Останні гонки"
+  },
+  "auth": {
+    "signIn": "Увійти",
+    "signInWithGoogle": "Увійти через Google",
+    "signOut": "Вийти"
   }
 }

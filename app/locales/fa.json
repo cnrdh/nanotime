@@ -28,7 +28,8 @@
     "finish": "پایان",
     "completed": "تکمیل‌شده",
     "noClub": "بدون باشگاه",
-    "activeOnCourse": "هم‌اکنون در پیست"
+    "activeOnCourse": "هم‌اکنون در پیست",
+    "retry": "تلاش دوباره"
   },
   "nav": {
     "results": "نتایج",
@@ -44,7 +45,8 @@
     "ongoing": "در حال برگزاری",
     "noRacesMatch": "هیچ مسابقه‌ای با فیلترهای شما مطابقت ندارد",
     "loadingRaces": "در حال بارگذاری مسابقات…",
-    "unableToLoadRaces": "بارگذاری مسابقات انجام نشد"
+    "unableToLoadRaces": "بارگذاری مسابقات انجام نشد",
+    "networkError": "اتصال خود را بررسی کرده و دوباره تلاش کنید"
   },
   "search": {
     "racersPlaceholder": "جستجو در شرکت‌کنندگان: نام، شماره سینه، رده، باشگاه"
@@ -133,5 +135,10 @@
     "allRaces": "همه مسابقات",
     "goBack": "بازگشت",
     "recentRaces": "مسابقات اخیر"
+  },
+  "auth": {
+    "signIn": "ورود",
+    "signInWithGoogle": "ورود با Google",
+    "signOut": "خروج"
   }
 }

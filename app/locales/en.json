@@ -28,7 +28,8 @@
     "finish": "Finish",
     "completed": "Completed",
     "noClub": "No club",
-    "activeOnCourse": "Active on course now"
+    "activeOnCourse": "Active on course now",
+    "retry": "Retry"
   },
   "nav": {
     "results": "Results",
@@ -44,7 +45,8 @@
     "ongoing": "Ongoing",
     "noRacesMatch": "No races match your filters",
     "loadingRaces": "Loading races…",
-    "unableToLoadRaces": "Unable to load races"
+    "unableToLoadRaces": "Unable to load races",
+    "networkError": "Check your connection and try again"
   },
   "search": {
     "racersPlaceholder": "Search racers: name, bib, class, club"
@@ -133,5 +135,10 @@
     "allRaces": "All races",
     "goBack": "Go back",
     "recentRaces": "Recent races"
+  },
+  "auth": {
+    "signIn": "Sign in",
+    "signInWithGoogle": "Sign in with Google",
+    "signOut": "Sign out"
   }
 }

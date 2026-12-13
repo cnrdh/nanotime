@@ -28,7 +28,8 @@
     "finish": "Фініш",
     "completed": "Фінішавалі",
     "noClub": "Без клуба",
-    "activeOnCourse": "Зараз на трасе"
+    "activeOnCourse": "Зараз на трасе",
+    "retry": "Паспрабаваць зноў"
   },
   "nav": {
     "results": "Вынікі",
@@ -44,7 +45,8 @@
     "ongoing": "Ідуць зараз",
     "noRacesMatch": "Няма гонак, якія адпавядаюць фільтрам",
     "loadingRaces": "Загрузка гонак…",
-    "unableToLoadRaces": "Не ўдалося загрузіць гонкі"
+    "unableToLoadRaces": "Не ўдалося загрузіць гонкі",
+    "networkError": "Праверце злучэнне і паспрабуйце зноў"
   },
   "search": {
     "racersPlaceholder": "Пошук удзельнікаў: імя, нумар, клас, клуб"
@@ -133,5 +135,10 @@
     "allRaces": "Усе гонкі",
     "goBack": "Назад",
     "recentRaces": "Нядаўнія гонкі"
+  },
+  "auth": {
+    "signIn": "Увайсці",
+    "signInWithGoogle": "Увайсці праз Google",
+    "signOut": "Выйсці"
   }
 }

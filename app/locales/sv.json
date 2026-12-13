@@ -28,7 +28,8 @@
     "finish": "Mål",
     "completed": "Fullföljt",
     "noClub": "Utan klubb",
-    "activeOnCourse": "Aktiv i spåret nu"
+    "activeOnCourse": "Aktiv i spåret nu",
+    "retry": "Försök igen"
   },
   "nav": {
     "results": "Resultat",
@@ -44,7 +45,8 @@
     "ongoing": "Pågående",
     "noRacesMatch": "Inga tävlingar matchar dina filter",
     "loadingRaces": "Laddar tävlingar…",
-    "unableToLoadRaces": "Kunde inte ladda tävlingar"
+    "unableToLoadRaces": "Kunde inte ladda tävlingar",
+    "networkError": "Kontrollera anslutningen och försök igen"
   },
   "search": {
     "racersPlaceholder": "Sök åkare: namn, startnummer, klass, klubb"
@@ -133,5 +135,10 @@
     "allRaces": "Alla tävlingar",
     "goBack": "Gå tillbaka",
     "recentRaces": "Senaste tävlingar"
+  },
+  "auth": {
+    "signIn": "Logga in",
+    "signInWithGoogle": "Logga in med Google",
+    "signOut": "Logga ut"
   }
 }
