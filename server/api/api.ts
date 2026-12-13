@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
+import type { R2BucketLike } from "../storage/r2_snapshots.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import { LiveEventBus } from "../timing/live_bus.ts";
 import { type AuthConfig, createAuthRoutes } from "./auth.ts";
@@ -10,6 +11,12 @@ import { createRaceAthletesHandler } from "./race_athletes_handler.ts";
 import { createRaceEmitsHandler } from "./race_emits_handler.ts";
 import { createTimesHandler } from "./race_times_handlers.ts";
 import { createRacelistHandler } from "./racelist_handlers.ts";
+import {
+  createAppendSignalEventHandler,
+  createRawEmitChunkTextHandler,
+  createSignalChunkNdjsonHandler,
+  createSignalChunksHandler,
+} from "./signal_chunks_handler.ts";
 import {
   createLiveSnapshotHandler,
   createLiveWatchHandler,
@@ -25,12 +32,17 @@ export const createNanotimeApi = (
   storage: StorageBackend,
   bus: LiveEventBus = new LiveEventBus(),
   authConfig: AuthConfig = {},
+  r2?: R2BucketLike,
 ) => {
   return new Hono()
     .use("/*", cors())
     .route("/auth", createAuthRoutes(authConfig))
     .get("/", nanotimeRootHandler)
     .get("/race/list", createRacelistHandler(storage))
+    .get("/race/:id/chunks", createSignalChunksHandler(storage))
+    .get("/race/:id/signal/:name", createSignalChunkNdjsonHandler(storage))
+    .get("/race/:id/raw/emit/:name", createRawEmitChunkTextHandler(storage))
+    .post("/race/:id/signal", createAppendSignalEventHandler(storage, authConfig, r2))
     .get("/race/:id", createRaceGetHandler(storage))
     .get("/org/:id", createOrgGetHandler(storage))
     .get("/emits/:raceid/:serial", createRaceEmitsHandler(storage))

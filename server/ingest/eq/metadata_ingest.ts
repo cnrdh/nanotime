@@ -102,6 +102,21 @@ const parsePlannedStartTime = (raw: unknown): string => {
   }
 };
 
+const hasNonZeroSubsecond = (raw: unknown): boolean => {
+  if (typeof raw !== "string") return false;
+  const m = raw.trim().match(/\.(\d+)/);
+  return Boolean(m && /[1-9]/.test(m[1]));
+};
+
+const contestantHasGateStarttid = (contestant: EqContestantInput): boolean => {
+  for (const et of Object.values(contestant.EtappeDeltaker ?? {})) {
+    if (et?.Starttid !== undefined && et?.Starttid !== null) {
+      return hasNonZeroSubsecond(et.Starttid);
+    }
+  }
+  return false;
+};
+
 export const starterFromEqContestant = (
   contestant: EqContestantInput,
 ): Starter | null => {
@@ -220,14 +235,18 @@ export const ingestEqMetadata = async (
       const mergedTags = [
         ...new Set([...(incoming.tags ?? []), ...(existing.tags ?? [])]),
       ];
+      // EQ Timing overwrites EtappeDeltaker.Starttid with the actual start-gate
+      // timestamp (with fractional ms) once an athlete starts. Never clobber an
+      // existing planned start time once the athlete has started or when EQ's
+      // incoming Starttid already carries sub-second gate precision.
+      const keepPlannedStart = Boolean(existing.startplanned) && (
+        (existing.start !== undefined && existing.start !== null) ||
+        contestantHasGateStarttid(contestant)
+      );
       starters.push({
         ...incoming,
         tags: mergedTags,
-        ...(existing.startplanned &&
-            existing.start !== undefined &&
-            existing.start !== null
-          ? { startplanned: existing.startplanned }
-          : {}),
+        ...(keepPlannedStart ? { startplanned: existing.startplanned } : {}),
         ...(existing.start !== undefined && existing.start !== null
           ? { start: existing.start }
           : {}),

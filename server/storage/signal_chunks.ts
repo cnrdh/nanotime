@@ -1,0 +1,361 @@
+import { parseEmitText } from "../ingest/emit/parse.ts";
+import { timeSignalFromEmit } from "../ingest/emit/to_time_signal.ts";
+import { emitTimerSerials, raceCalendarDates } from "../timing/engine.ts";
+import {
+  compareSignalEvents,
+  emitLineToSignalEvent,
+  type RaceSignalEvent,
+  synthesizeEmitGateLine,
+  synthesizeEmitTagLine,
+} from "../timing/signal_event.ts";
+import type { Race, SignalChunk } from "../types.ts";
+import type { R2BucketLike } from "./r2_snapshots.ts";
+import type { StorageBackend } from "./types.ts";
+
+export const DEFAULT_CHUNK_LINES = 500;
+
+export const rawEmitChunkKey = (raceId: string, name: string): string =>
+  `v0/race/${raceId}/raw/emit/${name}`;
+
+export const signalChunkKey = (raceId: string, name: string): string =>
+  `v0/race/${raceId}/signal/${name}`;
+
+export type RaceLifecycleStatus = "upcoming" | "live" | "completed";
+
+export const getRaceLifecycleStatus = (
+  race: Race,
+  nowInstant: Temporal.Instant = Temporal.Now.instant(),
+): RaceLifecycleStatus => {
+  try {
+    const from = Temporal.ZonedDateTime.from(String(race.active.from))
+      .toInstant();
+    const until = Temporal.ZonedDateTime.from(
+      String(race.active.until ?? race.active.from),
+    ).toInstant();
+    if (Temporal.Instant.compare(nowInstant, from) < 0) return "upcoming";
+    if (Temporal.Instant.compare(nowInstant, until) > 0) return "completed";
+    return "live";
+  } catch {
+    return "completed";
+  }
+};
+
+/**
+ * First 12 hex characters of SHA-256 over UTF-8 text via standard Web Crypto
+ * (runtime-agnostic across Cloudflare Workers, Node 24+, browsers, and Go).
+ */
+export const sha256Short = async (text: string): Promise<string> => {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const arr = new Uint8Array(digest);
+  let hex = "";
+  for (let i = 0; i < 6; i++) {
+    hex += arr[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+};
+
+export const formatChunkName = async (
+  seq: number,
+  body: string,
+  ext: "txt" | "ndjson",
+): Promise<string> => {
+  const hash = await sha256Short(body);
+  return `${String(seq).padStart(6, "0")}-${hash}.${ext}`;
+};
+
+interface RawEmitEntry {
+  ns: bigint;
+  seq: bigint;
+  rawLine: string;
+  recordedAt?: string;
+}
+
+/**
+ * Collect all byte-identical raw Emit lines for a race in chronological order.
+ * Prefers stored raw `OriginalMessage` rows from `incidents`, and synthesizes
+ * canonical Emit text lines for any signals not present in `incidents`.
+ */
+export const collectRaceRawEmitEntries = async (
+  race: Race,
+  storage: StorageBackend,
+): Promise<RawEmitEntry[]> => {
+  const timeZone = race.active.timeZone || "Europe/Oslo";
+  const dates = raceCalendarDates(race);
+  const serials = emitTimerSerials(race);
+
+  const entries: RawEmitEntry[] = [];
+  const seenTagKeys = new Set<string>();
+  const seenGateKeys = new Set<string>();
+
+  if (dates.length > 0 && serials.length > 0) {
+    const incidentLists = await Promise.all(
+      dates.flatMap((dateParts) =>
+        serials.map((serial) =>
+          storage.listIncidentsOfDay({
+            serial,
+            year: dateParts.year,
+            month: dateParts.month,
+            day: dateParts.day,
+          })
+        )
+      ),
+    );
+
+    for (const list of incidentLists) {
+      for (const rec of list) {
+        const raw = rec.originalMessage?.trim();
+        if (!raw) continue;
+        const parsed = parseEmitText(raw);
+        const sig = timeSignalFromEmit(parsed, timeZone);
+        if (!sig) continue;
+        if ("tag" in sig) {
+          const key = `${sig.timer}\0${sig.tag}\0${sig.seq}\0${sig.ns}`;
+          if (seenTagKeys.has(key)) continue;
+          seenTagKeys.add(key);
+          entries.push({ ns: sig.ns, seq: sig.seq, rawLine: raw });
+        } else {
+          const key = `${sig.timer}\0${sig.prefix[0]}-${sig.prefix[1]}\0${sig.ns}`;
+          if (seenGateKeys.has(key)) continue;
+          seenGateKeys.add(key);
+          entries.push({ ns: sig.ns, seq: sig.seq, rawLine: raw });
+        }
+      }
+    }
+  }
+
+  const [tagSignals, gateSignals] = await Promise.all([
+    storage.listRaceTagSignals(race.id),
+    storage.listRaceGateSignals(race.id),
+  ]);
+
+  for (const sig of tagSignals) {
+    const key = `${sig.timer}\0${sig.tag}\0${sig.seq}\0${sig.ns}`;
+    if (seenTagKeys.has(key)) continue;
+    seenTagKeys.add(key);
+    entries.push({
+      ns: sig.ns,
+      seq: sig.seq,
+      rawLine: synthesizeEmitTagLine(sig, timeZone),
+    });
+  }
+
+  for (const sig of gateSignals) {
+    const key = `${sig.timer}\0${sig.prefix[0]}-${sig.prefix[1]}\0${sig.ns}`;
+    if (seenGateKeys.has(key)) continue;
+    seenGateKeys.add(key);
+    entries.push({
+      ns: sig.ns,
+      seq: sig.seq,
+      rawLine: synthesizeEmitGateLine(sig, timeZone),
+    });
+  }
+
+  entries.sort((a, b) =>
+    a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0
+  );
+
+  return entries;
+};
+
+export interface BuiltDualChunk {
+  seq: number;
+  rawName?: string;
+  rawBody?: string;
+  signalName: string;
+  signalBody: string;
+  lines: number;
+  fromNs?: string;
+  untilNs?: string;
+}
+
+/**
+ * Build paired immutable `raw/emit/*.txt` and nanotime-sorted `signal/*.ndjson`
+ * chunks from raw Emit entries + any non-Emit operator/manual events.
+ */
+export const buildRaceDualChunks = async (
+  race: Race,
+  storage: StorageBackend,
+  maxLinesPerChunk = DEFAULT_CHUNK_LINES,
+): Promise<BuiltDualChunk[]> => {
+  const timeZone = race.active.timeZone || "Europe/Oslo";
+  const [rawEntries, operatorEvents] = await Promise.all([
+    collectRaceRawEmitEntries(race, storage),
+    storage.listRaceEvents(race.id),
+  ]);
+
+  if (rawEntries.length === 0 && operatorEvents.length === 0) return [];
+
+  const size = Math.max(1, maxLinesPerChunk);
+
+  // 1. Build byte-identical raw/emit chunks & link each interpreted Emit event to `raw/emit/<name>#L<n>`
+  const rawChunks: { seq: number; name: string; body: string }[] = [];
+  const allEvents: RaceSignalEvent[] = [];
+
+  for (let i = 0; i < rawEntries.length; i += size) {
+    const seq = rawChunks.length + 1;
+    const slice = rawEntries.slice(i, i + size);
+    const body = slice.map((e) => e.rawLine).join("\n") + "\n";
+    const rawName = await formatChunkName(seq, body, "txt");
+    rawChunks.push({ seq, name: rawName, body });
+
+    for (let lineIdx = 0; lineIdx < slice.length; lineIdx++) {
+      const ev = emitLineToSignalEvent(slice[lineIdx].rawLine, timeZone, {
+        rawRef: `raw/emit/${rawName}#L${lineIdx + 1}`,
+        recordedAt: slice[lineIdx].recordedAt,
+      });
+      if (ev) allEvents.push(ev);
+    }
+  }
+
+  // 2. Merge operator/manual/camera/external events and sort strictly by nanotime `ns`
+  for (const opEv of operatorEvents) {
+    allEvents.push(opEv);
+  }
+  allEvents.sort(compareSignalEvents);
+
+  // 3. Slice nanotime-sorted interpreted signal events into immutable signal/*.ndjson chunks
+  const out: BuiltDualChunk[] = [];
+  for (let i = 0; i < allEvents.length; i += size) {
+    const seq = out.length + 1;
+    const slice = allEvents.slice(i, i + size);
+    const signalBody = slice.map((e) => JSON.stringify(e)).join("\n") + "\n";
+    const signalName = await formatChunkName(seq, signalBody, "ndjson");
+    const pairedRaw = rawChunks[seq - 1];
+    out.push({
+      seq,
+      ...(pairedRaw
+        ? { rawName: pairedRaw.name, rawBody: pairedRaw.body }
+        : {}),
+      signalName,
+      signalBody,
+      lines: slice.length,
+      fromNs: slice[0]?.ns,
+      untilNs: slice[slice.length - 1]?.ns,
+    });
+  }
+
+  return out;
+};
+
+/**
+ * Publish BOTH immutable `raw/emit/*.txt` and `signal/*.ndjson` chunks to R2
+ * and persist the `signal` chunk manifest in `race_signal_chunks`.
+ */
+export const publishRaceSignalChunks = async (
+  race: Race,
+  storage: StorageBackend,
+  bucket: R2BucketLike,
+  opts: { maxLinesPerChunk?: number; persistManifest?: boolean } = {},
+): Promise<{ chunks: SignalChunk[]; written: string[] }> => {
+  const built = await buildRaceDualChunks(race, storage, opts.maxLinesPerChunk);
+  const createdAt = new Date().toISOString();
+  const written: string[] = [];
+
+  for (const chunk of built) {
+    if (chunk.rawName && chunk.rawBody) {
+      const rKey = rawEmitChunkKey(race.id, chunk.rawName);
+      await bucket.put(rKey, chunk.rawBody, {
+        httpMetadata: {
+          contentType: "text/plain; charset=utf-8",
+          cacheControl: "public, max-age=31536000, immutable",
+        },
+      });
+      written.push(rKey);
+    }
+
+    const sKey = signalChunkKey(race.id, chunk.signalName);
+    await bucket.put(sKey, chunk.signalBody, {
+      httpMetadata: {
+        contentType: "application/x-ndjson; charset=utf-8",
+        cacheControl: "public, max-age=31536000, immutable",
+      },
+    });
+    written.push(sKey);
+  }
+
+  const manifest: SignalChunk[] = built.map((c) => ({
+    seq: c.seq,
+    name: c.signalName,
+    lines: c.lines,
+    ...(c.fromNs ? { fromNs: c.fromNs } : {}),
+    ...(c.untilNs ? { untilNs: c.untilNs } : {}),
+    ...(c.rawName ? { raw: c.rawName } : {}),
+    createdAt,
+  }));
+
+  if (opts.persistManifest !== false) {
+    await storage.replaceRaceSignalChunks(race.id, manifest);
+  }
+
+  return { chunks: manifest, written };
+};
+
+/**
+ * Append a live delta chunk:
+ * - If `rawEmitLines` is non-empty, writes byte-identical `raw/emit/{seq}-{sha256}.txt`
+ * - Interprets any raw Emit lines, merges with any `events` (e.g. operator camera/flag/tag edits),
+ *   sorts strictly by nanotime `ns`, writes `signal/{seq}-{sha256}.ndjson`,
+ *   and appends 1 row to `race_signal_chunks`.
+ */
+export const appendLiveSignalChunk = async (
+  race: Race,
+  input: { rawEmitLines?: string[]; events?: RaceSignalEvent[] },
+  storage: StorageBackend,
+  bucket: R2BucketLike,
+): Promise<SignalChunk | null> => {
+  const timeZone = race.active.timeZone || "Europe/Oslo";
+  const cleanedRaw = (input.rawEmitLines ?? [])
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const extraEvents = input.events ?? [];
+  if (cleanedRaw.length === 0 && extraEvents.length === 0) return null;
+
+  const existing = await storage.listRaceSignalChunks(race.id);
+  const nextSeq = existing.length > 0
+    ? existing[existing.length - 1].seq + 1
+    : 1;
+
+  let rawName: string | undefined;
+  const interpreted: RaceSignalEvent[] = [...extraEvents];
+
+  if (cleanedRaw.length > 0) {
+    const rawBody = cleanedRaw.join("\n") + "\n";
+    rawName = await formatChunkName(nextSeq, rawBody, "txt");
+    await bucket.put(rawEmitChunkKey(race.id, rawName), rawBody, {
+      httpMetadata: {
+        contentType: "text/plain; charset=utf-8",
+        cacheControl: "public, max-age=31536000, immutable",
+      },
+    });
+    const recordedAt = new Date().toISOString();
+    for (let i = 0; i < cleanedRaw.length; i++) {
+      const ev = emitLineToSignalEvent(cleanedRaw[i], timeZone, {
+        rawRef: `raw/emit/${rawName}#L${i + 1}`,
+        recordedAt,
+      });
+      if (ev) interpreted.push(ev);
+    }
+  }
+
+  if (interpreted.length === 0) return null;
+  interpreted.sort(compareSignalEvents);
+
+  const signalBody = interpreted.map((e) => JSON.stringify(e)).join("\n") + "\n";
+  const signalName = await formatChunkName(nextSeq, signalBody, "ndjson");
+
+  await bucket.put(signalChunkKey(race.id, signalName), signalBody, {
+    httpMetadata: {
+      contentType: "application/x-ndjson; charset=utf-8",
+      cacheControl: "public, max-age=31536000, immutable",
+    },
+  });
+
+  return await storage.appendRaceSignalChunk(race.id, {
+    name: signalName,
+    lines: interpreted.length,
+    fromNs: interpreted[0]?.ns,
+    untilNs: interpreted[interpreted.length - 1]?.ns,
+    ...(rawName ? { raw: rawName } : {}),
+  });
+};

@@ -1,7 +1,8 @@
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
-import type { Org, Race, Starter } from "../types.ts";
+import { compareSignalEvents, type RaceSignalEvent } from "../timing/signal_event.ts";
+import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
   EmitIncidentRecord,
   PollCheckpoint,
@@ -602,6 +603,70 @@ export class DenoKvStorage implements StorageBackend {
       return Number(entry.value.value);
     }
     return Number(entry.value);
+  }
+
+  async appendRaceSignalChunk(
+    raceId: string,
+    chunk: Omit<SignalChunk, "seq">,
+  ): Promise<SignalChunk> {
+    const existing = await this.listRaceSignalChunks(raceId);
+    const seq = existing.length > 0 ? existing[existing.length - 1].seq + 1 : 1;
+    const rec: SignalChunk = {
+      ...chunk,
+      seq,
+      createdAt: chunk.createdAt ?? new Date().toISOString(),
+    };
+    await this.#kv.set(["race_signal_chunk", raceId, seq], rec);
+    return rec;
+  }
+
+  async replaceRaceSignalChunks(raceId: string, chunks: SignalChunk[]): Promise<void> {
+    const existing = await this.listRaceSignalChunks(raceId);
+    for (const old of existing) {
+      await this.#kv.delete(["race_signal_chunk", raceId, old.seq]);
+    }
+    for (const c of chunks) {
+      await this.#kv.set(["race_signal_chunk", raceId, c.seq], c);
+    }
+  }
+
+  async listRaceSignalChunks(raceId: string, afterSeq = 0): Promise<SignalChunk[]> {
+    const out: SignalChunk[] = [];
+    for await (
+      const entry of this.#kv.list<SignalChunk>({
+        prefix: ["race_signal_chunk", raceId],
+      })
+    ) {
+      if (entry.value && entry.value.seq > afterSeq) {
+        out.push(entry.value);
+      }
+    }
+    out.sort((a, b) => a.seq - b.seq);
+    return out;
+  }
+
+  async saveRaceEvent(
+    raceId: string,
+    event: RaceSignalEvent,
+  ): Promise<{ inserted: boolean }> {
+    const key = ["race_event", raceId, event.id];
+    const existing = await this.#kv.get<RaceSignalEvent>(key);
+    if (existing.value !== null) return { inserted: false };
+    await this.#kv.set(key, event);
+    return { inserted: true };
+  }
+
+  async listRaceEvents(raceId: string): Promise<RaceSignalEvent[]> {
+    const out: RaceSignalEvent[] = [];
+    for await (
+      const entry of this.#kv.list<RaceSignalEvent>({
+        prefix: ["race_event", raceId],
+      })
+    ) {
+      if (entry.value) out.push(entry.value);
+    }
+    out.sort(compareSignalEvents);
+    return out;
   }
 
   async watchRace(

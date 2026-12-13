@@ -1,6 +1,7 @@
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
-import type { Org, Race, Starter } from "../types.ts";
+import type { RaceSignalEvent } from "../timing/signal_event.ts";
+import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 
 export interface EmitIncidentRecord {
   unitId: number;
@@ -112,6 +113,18 @@ export interface StorageBackend {
     onChange: () => void,
     signal?: AbortSignal,
   ): Promise<void>;
+
+  // Signal chunks (immutable R2 raw + interpreted signal manifest)
+  appendRaceSignalChunk(
+    raceId: string,
+    chunk: Omit<SignalChunk, "seq">,
+  ): Promise<SignalChunk>;
+  replaceRaceSignalChunks(raceId: string, chunks: SignalChunk[]): Promise<void>;
+  listRaceSignalChunks(raceId: string, afterSeq?: number): Promise<SignalChunk[]>;
+
+  // Immutable operator/camera/manual/external events (blame + replay)
+  saveRaceEvent(raceId: string, event: RaceSignalEvent): Promise<{ inserted: boolean }>;
+  listRaceEvents(raceId: string): Promise<RaceSignalEvent[]>;
 
   // Lifecycle
   close(): Promise<void>;

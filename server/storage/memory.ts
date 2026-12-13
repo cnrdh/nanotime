@@ -1,7 +1,8 @@
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
-import type { Org, Race, Starter } from "../types.ts";
+import { compareSignalEvents, type RaceSignalEvent } from "../timing/signal_event.ts";
+import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
   EmitIncidentRecord,
   PollCheckpoint,
@@ -240,6 +241,8 @@ export class InMemoryStorage implements StorageBackend {
   #gateSignals = new Map<string, GateSignal>();
   #results = new Map<string, Map<string, RaceResultRecord>>();
   #cursors = new Map<string, number>();
+  #signalChunks = new Map<string, SignalChunk[]>();
+  #events = new Map<string, Map<string, RaceSignalEvent>>();
   #watchers = new Map<string, Set<() => void>>();
   #closeListeners = new Set<() => void>();
 
@@ -496,6 +499,64 @@ export class InMemoryStorage implements StorageBackend {
 
   getRaceSignalCursor(raceId: string): Promise<number> {
     return Promise.resolve(this.#cursors.get(raceId) ?? 0);
+  }
+
+  appendRaceSignalChunk(
+    raceId: string,
+    chunk: Omit<SignalChunk, "seq">,
+  ): Promise<SignalChunk> {
+    const list = this.#signalChunks.get(raceId) ?? [];
+    const seq = list.length > 0 ? list[list.length - 1].seq + 1 : 1;
+    const rec: SignalChunk = {
+      ...chunk,
+      seq,
+      createdAt: chunk.createdAt ?? new Date().toISOString(),
+    };
+    list.push(rec);
+    this.#signalChunks.set(raceId, list);
+    this.#bumpCursor(raceId);
+    return Promise.resolve({ ...rec });
+  }
+
+  replaceRaceSignalChunks(raceId: string, chunks: SignalChunk[]): Promise<void> {
+    this.#signalChunks.set(
+      raceId,
+      chunks.map((c) => ({ ...c })).sort((a, b) => a.seq - b.seq),
+    );
+    this.#bumpCursor(raceId);
+    return Promise.resolve();
+  }
+
+  listRaceSignalChunks(raceId: string, afterSeq = 0): Promise<SignalChunk[]> {
+    const list = this.#signalChunks.get(raceId) ?? [];
+    return Promise.resolve(
+      list.filter((c) => c.seq > afterSeq).map((c) => ({ ...c })),
+    );
+  }
+
+  saveRaceEvent(
+    raceId: string,
+    event: RaceSignalEvent,
+  ): Promise<{ inserted: boolean }> {
+    let raceMap = this.#events.get(raceId);
+    if (!raceMap) {
+      raceMap = new Map();
+      this.#events.set(raceId, raceMap);
+    }
+    if (raceMap.has(event.id)) {
+      return Promise.resolve({ inserted: false });
+    }
+    raceMap.set(event.id, structuredClone(event));
+    this.#bumpCursor(raceId);
+    return Promise.resolve({ inserted: true });
+  }
+
+  listRaceEvents(raceId: string): Promise<RaceSignalEvent[]> {
+    const raceMap = this.#events.get(raceId);
+    if (!raceMap) return Promise.resolve([]);
+    const events = [...raceMap.values()].map((e) => structuredClone(e));
+    events.sort(compareSignalEvents);
+    return Promise.resolve(events);
   }
 
   watchRace(

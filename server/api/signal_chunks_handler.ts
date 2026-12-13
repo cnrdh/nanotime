@@ -1,0 +1,293 @@
+import type { Context } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { genId } from "../helpers/id.ts";
+import type { R2BucketLike } from "../storage/r2_snapshots.ts";
+import {
+  appendLiveSignalChunk,
+  buildRaceDualChunks,
+  getRaceLifecycleStatus,
+} from "../storage/signal_chunks.ts";
+import type { StorageBackend } from "../storage/types.ts";
+import type {
+  RaceSignalEvent,
+  SignalSource,
+} from "../timing/signal_event.ts";
+import type { StarterStatusFlag } from "../types.ts";
+import type { AuthConfig } from "./auth.ts";
+import { readSessionUser } from "./auth.ts";
+
+/**
+ * GET /api/race/:id/chunks?after=<seq>
+ * Returns the race's lifecycle status ("upcoming" | "live" | "completed") and
+ * any immutable signal chunk descriptors with `seq > after`.
+ */
+export const createSignalChunksHandler = (storage: StorageBackend) => {
+  return async (c: Context) => {
+    const raceId = c.req.param("id");
+    const race = await storage.getRace(raceId);
+    if (!race) {
+      throw new HTTPException(404, { message: "Race not found" });
+    }
+
+    const afterParam = Number(c.req.query("after") ?? "0");
+    const afterSeq = Number.isFinite(afterParam) && afterParam >= 0
+      ? Math.floor(afterParam)
+      : 0;
+
+    const status = getRaceLifecycleStatus(race);
+    let chunks = await storage.listRaceSignalChunks(raceId, afterSeq);
+
+    // Local dev fallback when race_signal_chunks hasn't been seeded yet
+    if (chunks.length === 0 && afterSeq === 0) {
+      const allStored = await storage.listRaceSignalChunks(raceId, 0);
+      if (allStored.length === 0) {
+        const built = await buildRaceDualChunks(race, storage);
+        chunks = built.map((b) => ({
+          seq: b.seq,
+          name: b.signalName,
+          lines: b.lines,
+          ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+          ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+          ...(b.rawName ? { raw: b.rawName } : {}),
+        }));
+      }
+    }
+
+    c.header(
+      "Cache-Control",
+      status === "live"
+        ? "no-store"
+        : "public, max-age=60, stale-while-revalidate=300",
+    );
+
+    return c.json({
+      raceId,
+      status,
+      chunks,
+    });
+  };
+};
+
+/**
+ * GET /api/race/:id/signal/:name
+ * Local-dev / fallback handler serving nanotime-sorted interpreted signal NDJSON.
+ */
+export const createSignalChunkNdjsonHandler = (storage: StorageBackend) => {
+  return async (c: Context) => {
+    const raceId = c.req.param("id");
+    const name = c.req.param("name");
+    const race = await storage.getRace(raceId);
+    if (!race) {
+      throw new HTTPException(404, { message: "Race not found" });
+    }
+
+    const built = await buildRaceDualChunks(race, storage);
+    const match = built.find((chunk) => chunk.signalName === name);
+    if (!match) {
+      throw new HTTPException(404, { message: "Signal chunk not found" });
+    }
+
+    c.header("Content-Type", "application/x-ndjson; charset=utf-8");
+    c.header("Cache-Control", "public, max-age=31536000, immutable");
+    return c.body(match.signalBody);
+  };
+};
+
+/**
+ * GET /api/race/:id/raw/emit/:name
+ * Local-dev / fallback handler serving byte-identical raw Emit source text.
+ */
+export const createRawEmitChunkTextHandler = (storage: StorageBackend) => {
+  return async (c: Context) => {
+    const raceId = c.req.param("id");
+    const name = c.req.param("name");
+    const race = await storage.getRace(raceId);
+    if (!race) {
+      throw new HTTPException(404, { message: "Race not found" });
+    }
+
+    const built = await buildRaceDualChunks(race, storage);
+    const match = built.find((chunk) => chunk.rawName === name);
+    if (!match?.rawBody) {
+      throw new HTTPException(404, { message: "Raw Emit chunk not found" });
+    }
+
+    c.header("Content-Type", "text/plain; charset=utf-8");
+    c.header("Cache-Control", "public, max-age=31536000, immutable");
+    return c.body(match.rawBody);
+  };
+};
+
+const VALID_SOURCES = new Set<SignalSource>([
+  "emit",
+  "camera",
+  "manual",
+  "photocell",
+  "rfid",
+  "system",
+]);
+const VALID_FLAGS = new Set<StarterStatusFlag>([
+  "DNS",
+  "DNF",
+  "DSQ",
+  "LPD",
+  "COM",
+]);
+
+/**
+ * POST /api/race/:id/signal
+ * Append an immutable operator/camera/manual/external signal event with
+ * authenticated blame (`by = session.email`) and optional immediate R2 chunk publish.
+ */
+export const createAppendSignalEventHandler = (
+  storage: StorageBackend,
+  authConfig: AuthConfig = {},
+  r2?: R2BucketLike,
+) => {
+  return async (c: Context) => {
+    const user = await readSessionUser(c, authConfig);
+    if (!user || !user.canPoll) {
+      throw new HTTPException(user ? 403 : 401, {
+        message: user ? "Operator role required" : "Authentication required",
+      });
+    }
+
+    const raceId = c.req.param("id");
+    const race = await storage.getRace(raceId);
+    if (!race) {
+      throw new HTTPException(404, { message: "Race not found" });
+    }
+
+    const body = (await c.req.json().catch(() => null)) as
+      | Record<string, unknown>
+      | null;
+    if (!body || typeof body !== "object") {
+      throw new HTTPException(400, { message: "Invalid JSON body" });
+    }
+
+    const op = String(body.op ?? "");
+    const nowInstant = Temporal.Now.instant();
+    const at = nowInstant.toString();
+    const nsRaw = body.ns !== undefined && body.ns !== null
+      ? String(body.ns).trim()
+      : nowInstant.epochNanoseconds.toString();
+    if (!/^\d{15,22}$/.test(nsRaw)) {
+      throw new HTTPException(400, {
+        message: "ns must be Unix epoch nanoseconds",
+      });
+    }
+
+    const srcCandidate = String(body.src ?? "manual") as SignalSource;
+    const src: SignalSource = VALID_SOURCES.has(srcCandidate)
+      ? srcCandidate
+      : "manual";
+    const note = typeof body.note === "string" && body.note.trim()
+      ? body.note.trim()
+      : undefined;
+    const id = typeof body.id === "string" && body.id.trim()
+      ? body.id.trim()
+      : genId();
+
+    const base = {
+      v: 1 as const,
+      id,
+      ns: nsRaw,
+      at,
+      by: user.email,
+      src,
+      ...(note ? { note } : {}),
+    };
+
+    let event: RaceSignalEvent;
+    if (op === "pass") {
+      const athleteId = typeof body.athleteId === "string"
+        ? body.athleteId.trim()
+        : undefined;
+      const tag = typeof body.tag === "string" ? body.tag.trim() : undefined;
+      if (!athleteId && !tag) {
+        throw new HTTPException(400, {
+          message: "pass event requires athleteId or tag",
+        });
+      }
+      event = {
+        ...base,
+        op: "pass",
+        ...(athleteId ? { athleteId } : {}),
+        ...(tag ? { tag } : {}),
+        ...(typeof body.bib === "number" ? { bib: body.bib } : {}),
+        ...(typeof body.timer === "string" ? { timer: body.timer.trim() } : {}),
+        ...(typeof body.station === "string"
+          ? { station: body.station.trim() }
+          : {}),
+      };
+    } else if (op === "start") {
+      const athleteId = String(body.athleteId ?? "").trim();
+      if (!athleteId) {
+        throw new HTTPException(400, {
+          message: "start event requires athleteId",
+        });
+      }
+      event = {
+        ...base,
+        op: "start",
+        athleteId,
+        ...(typeof body.bib === "number" ? { bib: body.bib } : {}),
+      };
+    } else if (op === "flag") {
+      const athleteId = String(body.athleteId ?? "").trim();
+      if (!athleteId) {
+        throw new HTTPException(400, {
+          message: "flag event requires athleteId",
+        });
+      }
+      const statusVal = body.status === null
+        ? null
+        : (String(body.status ?? "").toUpperCase() as StarterStatusFlag);
+      if (statusVal !== null && !VALID_FLAGS.has(statusVal)) {
+        throw new HTTPException(400, {
+          message: "flag status must be DNS, DNF, DSQ, LPD, COM, or null",
+        });
+      }
+      event = { ...base, op: "flag", athleteId, status: statusVal };
+    } else if (op === "tag") {
+      const athleteId = String(body.athleteId ?? "").trim();
+      if (!athleteId) {
+        throw new HTTPException(400, {
+          message: "tag event requires athleteId",
+        });
+      }
+      const add = Array.isArray(body.add)
+        ? body.add.map((x) => String(x).trim()).filter(Boolean)
+        : undefined;
+      const remove = Array.isArray(body.remove)
+        ? body.remove.map((x) => String(x).trim()).filter(Boolean)
+        : undefined;
+      event = {
+        ...base,
+        op: "tag",
+        athleteId,
+        ...(add?.length ? { add } : {}),
+        ...(remove?.length ? { remove } : {}),
+      };
+    } else if (op === "void") {
+      const target = String(body.target ?? "").trim();
+      if (!target) {
+        throw new HTTPException(400, {
+          message: "void event requires target",
+        });
+      }
+      event = { ...base, op: "void", target };
+    } else {
+      throw new HTTPException(400, {
+        message: "Unsupported op (expected pass, start, flag, tag, or void)",
+      });
+    }
+
+    await storage.saveRaceEvent(raceId, event);
+    const chunk = r2
+      ? await appendLiveSignalChunk(race, { events: [event] }, storage, r2)
+      : null;
+
+    return c.json({ ok: true, event, chunk }, 201);
+  };
+};

@@ -2,14 +2,23 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import "../helpers/temporal_polyfill.ts";
 import { Hono } from "hono";
+import { createNanotimeApi } from "../api/api.ts";
+import { signPayload } from "../api/auth.ts";
 import { InMemoryStorage } from "./memory.ts";
 import {
   publishRaceSnapshots,
   type R2BucketLike,
   type R2HttpMetadata,
   raceSnapshotKey,
+  serveR2RawEmitChunk,
+  serveR2SignalChunk,
   serveR2Snapshot,
 } from "./r2_snapshots.ts";
+import {
+  appendLiveSignalChunk,
+  rawEmitChunkKey,
+  signalChunkKey,
+} from "./signal_chunks.ts";
 import type { Race, Starter } from "../types.ts";
 
 class MockR2Bucket implements R2BucketLike {
@@ -100,12 +109,50 @@ describe("R2 per-race snapshots", () => {
     });
 
     const res = await publishRaceSnapshots(sampleRace, storage, bucket);
+    assert.equal(res.signalChunks?.length, 1);
+    const sigChunk = res.signalChunks![0];
+    assert.match(sigChunk.name, /^000001-[0-9a-f]{12}\.ndjson$/);
+    assert.match(sigChunk.raw ?? "", /^000001-[0-9a-f]{12}\.txt$/);
     assert.deepEqual(res.written.sort(), [
+      rawEmitChunkKey(sampleRace.id, sigChunk.raw!),
+      signalChunkKey(sampleRace.id, sigChunk.name),
       raceSnapshotKey(sampleRace.id, "live"),
       raceSnapshotKey(sampleRace.id, "meta"),
       raceSnapshotKey(sampleRace.id, "startlist"),
       raceSnapshotKey(sampleRace.id, "times"),
-    ]);
+    ].sort());
+
+    // meta.json embeds signalChunks so completed races need 0 DB calls
+    const metaObj = await bucket.get(raceSnapshotKey(sampleRace.id, "meta"));
+    const metaJson = JSON.parse(await metaObj!.text());
+    assert.equal(metaJson.race.signalChunks.length, 1);
+    assert.equal(metaJson.race.signalChunks[0].name, sigChunk.name);
+
+    // Byte-identical raw/emit chunk served with immutable Cache-Control
+    const rawRes = await serveR2RawEmitChunk(
+      bucket,
+      sampleRace.id,
+      sigChunk.raw!,
+    );
+    assert.equal(rawRes?.status, 200);
+    assert.match(rawRes?.headers.get("cache-control") ?? "", /immutable/);
+    const rawBody = await rawRes!.text();
+    assert.match(rawBody, /Y1001\tBM\tE10:15:00\.000\tN555111/);
+
+    // Interpreted signal chunk references raw line & carries blame
+    const sigRes = await serveR2SignalChunk(
+      bucket,
+      sampleRace.id,
+      sigChunk.name,
+    );
+    assert.equal(sigRes?.status, 200);
+    assert.match(sigRes?.headers.get("cache-control") ?? "", /immutable/);
+    const sigEvent = JSON.parse((await sigRes!.text()).trim());
+    assert.equal(sigEvent.op, "pass");
+    assert.equal(sigEvent.src, "emit");
+    assert.equal(sigEvent.by, "emit:1001");
+    assert.equal(sigEvent.tag, "555111");
+    assert.equal(sigEvent.raw, `raw/emit/${sigChunk.raw}#L1`);
 
     const app = new Hono();
     app.get("/times/:id", async (c) => {
@@ -149,5 +196,96 @@ describe("R2 per-race snapshots", () => {
       `v0/race/${sampleRace.id}/times.ndjson`,
     ]);
     assert.equal(bucket.store.size, 2);
+  });
+
+  it("appends incremental dual chunks + operator camera/blame events and serves ?after= deltas", async () => {
+    const storage = new InMemoryStorage();
+    const bucket = new MockR2Bucket();
+    await storage.saveRace(sampleRace);
+    await storage.saveRaceAthlete(sampleRace.id, sampleStarter);
+
+    const c1 = await appendLiveSignalChunk(
+      sampleRace,
+      {
+        rawEmitLines: [
+          "!1\tY1001\tBM\tE10:10:00.123\tN555111\tC66\tM1\tz2026-12-12 10:10:00",
+        ],
+      },
+      storage,
+      bucket,
+    );
+    assert.equal(c1?.seq, 1);
+    assert.ok(c1?.raw?.endsWith(".txt"));
+
+    const authConfig = {
+      authSecret: "test-secret-key",
+      operatorEmails: "op@nanotime.app",
+    };
+    const api = createNanotimeApi(storage, undefined, authConfig, bucket);
+
+    // Unauthenticated POST is rejected
+    const unauth = await api.request(`/race/${sampleRace.id}/signal`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        op: "pass",
+        src: "camera",
+        athleteId: "ath-1",
+        station: "finish",
+        ns: "1797067200000000000",
+        note: "Photo finish",
+      }),
+    });
+    assert.equal(unauth.status, 401);
+
+    // Authenticated operator appends an immutable camera finish with blame
+    const cookieVal = await signPayload(
+      {
+        sub: "u1",
+        email: "op@nanotime.app",
+        name: "Operator",
+        exp: Date.now() + 3_600_000,
+      },
+      authConfig.authSecret,
+    );
+    const created = await api.request(`/race/${sampleRace.id}/signal`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: `nanotime_session=${cookieVal}`,
+      },
+      body: JSON.stringify({
+        op: "pass",
+        src: "camera",
+        athleteId: "ath-1",
+        station: "finish",
+        ns: "1797067200000000000",
+        note: "Photo finish (dead chip)",
+      }),
+    });
+    assert.equal(created.status, 201);
+    const createdJson = (await created.json()) as {
+      event: { by: string; src: string; op: string; note: string };
+      chunk: { seq: number; name: string };
+    };
+    assert.equal(createdJson.event.by, "op@nanotime.app");
+    assert.equal(createdJson.event.src, "camera");
+    assert.equal(createdJson.event.note, "Photo finish (dead chip)");
+    assert.equal(createdJson.chunk.seq, 2);
+
+    // Delta manifest ?after=1 returns ONLY the operator chunk #2
+    const rDelta = await api.request(`/race/${sampleRace.id}/chunks?after=1`);
+    assert.equal(rDelta.status, 200);
+    const deltaBody = (await rDelta.json()) as {
+      chunks: { seq: number; name: string }[];
+    };
+    assert.equal(deltaBody.chunks.length, 1);
+    assert.equal(deltaBody.chunks[0].seq, 2);
+    assert.equal(deltaBody.chunks[0].name, createdJson.chunk.name);
+
+    // Verify stored event persists for full replay & compaction
+    const storedEvents = await storage.listRaceEvents(sampleRace.id);
+    assert.equal(storedEvents.length, 1);
+    assert.equal(storedEvents[0].by, "op@nanotime.app");
   });
 });

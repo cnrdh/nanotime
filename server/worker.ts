@@ -7,8 +7,11 @@ import { type D1DatabaseLike, D1Storage } from "./storage/d1.ts";
 import {
   publishRaceSnapshots,
   type R2BucketLike,
+  serveR2RawEmitChunk,
+  serveR2SignalChunk,
   serveR2Snapshot,
 } from "./storage/r2_snapshots.ts";
+import { appendLiveSignalChunk } from "./storage/signal_chunks.ts";
 import {
   buildTagBearerLookup,
   emitTimerSerials,
@@ -113,6 +116,7 @@ const pollRacesOnce = async (
     let fetched = 0;
     let inserted = 0;
     const errors: string[] = [];
+    const newRawLines: string[] = [];
 
     const settled = await Promise.allSettled(
       serials.map((serial) =>
@@ -126,6 +130,9 @@ const pollRacesOnce = async (
           },
           onIncident: ({ incident }) =>
             enqueueSignalWork(async () => {
+              if (incident.OriginalMessage?.trim()) {
+                newRawLines.push(incident.OriginalMessage.trim());
+              }
               await processIncidentIntoSignals({
                 race,
                 incident,
@@ -153,12 +160,24 @@ const pollRacesOnce = async (
       }
     }
 
-    if (r2 && (inserted > 0 || forcePublishAll)) {
-      await publishRaceSnapshots(race, storage, r2, {
-        only: forcePublishAll
-          ? ["meta", "startlist", "times", "live"]
-          : ["times", "live"],
-      });
+    if (r2) {
+      if (forcePublishAll) {
+        await publishRaceSnapshots(race, storage, r2, {
+          only: ["signal", "meta", "startlist", "times", "live"],
+        });
+      } else if (newRawLines.length > 0 || inserted > 0) {
+        if (newRawLines.length > 0) {
+          await appendLiveSignalChunk(
+            race,
+            { rawEmitLines: newRawLines },
+            storage,
+            r2,
+          );
+        }
+        await publishRaceSnapshots(race, storage, r2, {
+          only: ["times"],
+        });
+      }
     }
 
     summaries.push({
@@ -223,11 +242,27 @@ export default {
         adminEmails: env.NANOTIME_ADMIN_EMAILS,
         operatorEmails: env.NANOTIME_OPERATOR_EMAILS,
       };
-      const api = createNanotimeApi(storage, bus, authConfig);
+      const api = createNanotimeApi(storage, bus, authConfig, env.R2);
       const root = new Hono();
 
       // Serve per-race snapshots directly from R2 when available (0 D1 reads)
       if (env.R2) {
+        root.get("/api/race/:id/signal/:name", async (c, next) => {
+          const hit = await serveR2SignalChunk(
+            env.R2,
+            c.req.param("id"),
+            c.req.param("name"),
+          );
+          return hit ?? await next();
+        });
+        root.get("/api/race/:id/raw/emit/:name", async (c, next) => {
+          const hit = await serveR2RawEmitChunk(
+            env.R2,
+            c.req.param("id"),
+            c.req.param("name"),
+          );
+          return hit ?? await next();
+        });
         root.get("/api/race/:id", async (c, next) => {
           const id = c.req.param("id");
           if (id === "list") return await next();

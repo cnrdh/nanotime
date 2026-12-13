@@ -3,7 +3,7 @@ import { countryFlag, countryName, iocFlag } from "../helpers/country.ts";
 
 import { html, LitElement, PropertyValues } from "lit";
 import { customElement, state } from "lit/decorators.js";
-import type { Starter } from "t0/server/types.ts";
+import type { Race, Starter } from "t0/server/types.ts";
 import { consume } from "@lit/context";
 import {
   context,
@@ -12,6 +12,7 @@ import {
   T0RaceContext,
 } from "./context.ts";
 import {
+  apiUrl,
   byCat,
   byGroup,
   byGroupAndCatFastestFirst,
@@ -19,6 +20,10 @@ import {
   getX,
   getXNdjson,
 } from "../helpers/t0api.ts";
+import {
+  type ChunkManifestResponse,
+  inferRacePhase,
+} from "../timing/race_machine.ts";
 import { formatDurationHhMmSs } from "../helpers/duration.ts";
 import { isSectionActiveNow } from "../helpers/active.ts";
 import { t } from "../helpers/language.ts";
@@ -97,44 +102,52 @@ export class T0Result extends LitElement {
 
   #lastFiltersRef: unknown = null;
 
-  #refreshTimer: ReturnType<typeof setInterval> | null = null;
+  #refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  #lastChunkSeq = 0;
   #loadedRaceId = "";
 
   #isLiveRace(): boolean {
-    const rawFrom = this.race?.active?.from;
-    if (!rawFrom) return false;
-    try {
-      const from = Temporal.ZonedDateTime.from(String(rawFrom));
-      const tz = this.race?.active?.timeZone || from.timeZoneId || "Europe/Oslo";
-      const today = Temporal.Now.plainDateISO(tz);
-      const fromDate = from.toPlainDate();
-      const rawUntil = this.race?.active?.until;
-      const untilDate = rawUntil
-        ? Temporal.ZonedDateTime.from(String(rawUntil)).toPlainDate()
-        : fromDate;
-      return Temporal.PlainDate.compare(today, fromDate) >= 0 &&
-        Temporal.PlainDate.compare(today, untilDate) <= 0;
-    } catch {
-      return false;
-    }
+    if (!this.race?.active?.from) return false;
+    return inferRacePhase(this.race as Race) === "live";
   }
 
-  #ensureRefreshTimer() {
+  #scheduleRefresh() {
     if (this.#refreshTimer !== null) return;
     if (!this.#isLiveRace()) return;
-    this.#refreshTimer = setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      this.getTimes();
-    }, 1000);
+    this.#refreshTimer = setTimeout(async () => {
+      this.#refreshTimer = null;
+      if (!this.race?.id || !this.#isLiveRace()) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        this.#scheduleRefresh();
+        return;
+      }
+      try {
+        const res = await fetch(
+          apiUrl(`/race/${this.race.id}/chunks?after=${this.#lastChunkSeq}`),
+        );
+        if (res.ok) {
+          const data = (await res.json()) as ChunkManifestResponse;
+          if (data.chunks.length > 0) {
+            this.#lastChunkSeq = data.chunks[data.chunks.length - 1].seq;
+            await this.getTimes();
+          }
+          if (data.status !== "live") return;
+        }
+      } catch {
+        // retry on next tick
+      }
+      this.#scheduleRefresh();
+    }, 5000);
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
     if (this.#refreshTimer !== null) {
-      clearInterval(this.#refreshTimer);
+      clearTimeout(this.#refreshTimer);
       this.#refreshTimer = null;
     }
     this.#loadedRaceId = "";
+    this.#lastChunkSeq = 0;
   }
 
   override willUpdate(_p: PropertyValues<this>) {
@@ -149,8 +162,12 @@ export class T0Result extends LitElement {
   override updated(_p: PropertyValues<this>) {
     if (this.race?.id && this.#loadedRaceId !== this.race.id) {
       this.#loadedRaceId = this.race.id;
+      this.#lastChunkSeq = Math.max(
+        0,
+        ...(this.race.signalChunks ?? []).map((c) => c.seq),
+      );
       this.getTimes();
-      this.#ensureRefreshTimer();
+      this.#scheduleRefresh();
     }
   }
 

@@ -1,6 +1,7 @@
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
-import type { Org, Race, Starter } from "../types.ts";
+import type { RaceSignalEvent } from "../timing/signal_event.ts";
+import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
   EmitIncidentRecord,
   PollCheckpoint,
@@ -172,6 +173,43 @@ export class DualStorage implements StorageBackend {
 
   getRaceSignalCursor(raceId: string): Promise<number> {
     return this.#primary.getRaceSignalCursor(raceId);
+  }
+
+  async appendRaceSignalChunk(
+    raceId: string,
+    chunk: Omit<SignalChunk, "seq">,
+  ): Promise<SignalChunk> {
+    const [primaryRes] = await Promise.all([
+      this.#primary.appendRaceSignalChunk(raceId, chunk),
+      this.#secondary.appendRaceSignalChunk(raceId, chunk),
+    ]);
+    return primaryRes;
+  }
+
+  async replaceRaceSignalChunks(raceId: string, chunks: SignalChunk[]): Promise<void> {
+    await Promise.all([
+      this.#primary.replaceRaceSignalChunks(raceId, chunks),
+      this.#secondary.replaceRaceSignalChunks(raceId, chunks),
+    ]);
+  }
+
+  listRaceSignalChunks(raceId: string, afterSeq?: number): Promise<SignalChunk[]> {
+    return this.#primary.listRaceSignalChunks(raceId, afterSeq);
+  }
+
+  async saveRaceEvent(
+    raceId: string,
+    event: RaceSignalEvent,
+  ): Promise<{ inserted: boolean }> {
+    const [primaryRes] = await Promise.all([
+      this.#primary.saveRaceEvent(raceId, event),
+      this.#secondary.saveRaceEvent(raceId, event),
+    ]);
+    return primaryRes;
+  }
+
+  listRaceEvents(raceId: string): Promise<RaceSignalEvent[]> {
+    return this.#primary.listRaceEvents(raceId);
   }
 
   watchRace(

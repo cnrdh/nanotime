@@ -20,7 +20,7 @@ from local SQLite to a local directory or directly to a Cloudflare R2 bucket via
 Options:
   --sqlite <path>     SQLite DB path (default: server/t0.db)
   --race <id>         Only seed a single race ID (default: all races)
-  --only <list>       Comma-separated subset: meta,startlist,times,live
+  --only <list>       Comma-separated subset: signal,meta,startlist,times,live
   --out <dir>         Write snapshots to a local directory (e.g. ./r2-out)
   --bucket <name>     Upload to Cloudflare R2 bucket via wrangler (e.g. nanotime)
   --jurisdiction <j>  R2 jurisdiction (default: eu; pass "" for default global)
@@ -163,6 +163,7 @@ const main = async () => {
     for (const race of races) {
       const res = await publishRaceSnapshots(race, storage, bucket, {
         only: opts.only,
+        persistManifest: !opts.dryRun,
       });
       totalObjects += res.written.length;
     }

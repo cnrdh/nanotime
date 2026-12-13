@@ -18,6 +18,16 @@ export interface RaceTimingConfig {
   resolutionMs?: number;
 }
 
+export interface SignalChunk {
+  seq: number;
+  name: string;
+  lines: number;
+  fromNs?: string;
+  untilNs?: string;
+  raw?: string;
+  createdAt?: string;
+}
+
 export interface Race {
   id: string;
   eqEventId?: number;
@@ -30,6 +40,8 @@ export interface Race {
    * - `"r2://<bucket>/v0/race/<id>"`: frozen read-only R2 snapshot
    */
   dbUrl?: string | null;
+  /** Immutable Emit raw-text chunk manifest stored on R2 (`v0/race/{id}/emit/{name}`). */
+  signalChunks?: SignalChunk[];
   name: string;
   where: Where;
   orgs: (Org | OrgMinimal)[];

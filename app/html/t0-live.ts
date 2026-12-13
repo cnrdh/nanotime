@@ -19,7 +19,12 @@ import {
   T0AppContext,
   T0RaceContext,
 } from "./context.ts";
-import type { Starter } from "t0/server/types.ts";
+import type { Race, Starter } from "t0/server/types.ts";
+import {
+  type ChunkManifestResponse,
+  type RaceMachineFetchers,
+  RaceStateMachine,
+} from "../timing/race_machine.ts";
 
 interface LiveMessage {
   id: string;
@@ -93,10 +98,9 @@ export class T0Live extends LitElement {
   accessor race!: T0RaceContext;
 
   #src: EventSource | null = null;
-  #pollTimer: ReturnType<typeof setInterval> | null = null;
-  #pollAbort: AbortController | null = null;
-  #lastEtag: string | null = null;
-  #pollInFlight = false;
+  #machine: RaceStateMachine | null = null;
+  #machineUnsub: (() => void) | null = null;
+  #machineCursor = 0;
   #received = new Set<string>();
   #startedRaceId = "";
   #initialBurstDone = false;
@@ -187,14 +191,11 @@ export class T0Live extends LitElement {
   #stopSourcing() {
     this.#src?.close();
     this.#src = null;
-    if (this.#pollTimer !== null) {
-      clearInterval(this.#pollTimer);
-      this.#pollTimer = null;
-    }
-    this.#pollAbort?.abort();
-    this.#pollAbort = null;
-    this.#pollInFlight = false;
-    this.#lastEtag = null;
+    this.#machineUnsub?.();
+    this.#machineUnsub = null;
+    this.#machine?.stop();
+    this.#machine = null;
+    this.#machineCursor = 0;
     if (this.#burstTimer !== null) {
       clearTimeout(this.#burstTimer);
       this.#burstTimer = null;
@@ -268,59 +269,25 @@ export class T0Live extends LitElement {
     return true;
   }
 
-  async #fetchLiveSnapshot() {
-    if (this.#pollInFlight || !this.race?.id) return;
-    if (typeof document !== "undefined" && document.hidden && this.#initialBurstDone) {
-      return;
-    }
-    this.#pollInFlight = true;
-    const ac = new AbortController();
-    this.#pollAbort = ac;
-    try {
-      const headers: Record<string, string> = {};
-      if (this.#lastEtag) headers["if-none-match"] = this.#lastEtag;
-      const res = await fetchT0(`/live/${this.race.id}/snapshot`, {
-        headers,
-        signal: ac.signal,
-      });
-      if (res.status === 304) {
-        this.#connected = true;
-        return;
-      }
-      if (!res.ok) {
-        this.#connected = false;
-        return;
-      }
-      this.#connected = true;
-      const etag = res.headers.get("etag");
-      if (etag) this.#lastEtag = etag;
-
-      const text = await res.text();
-      let added = 0;
-      for (const line of text.split("\n")) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        try {
-          if (this.#ingestPayload(JSON.parse(trimmed))) added++;
-        } catch {
-          // ignore malformed line
-        }
-      }
-      if (!this.#initialBurstDone) {
-        this.#initialBurstDone = true;
-        console.debug(
-          `[t0-live] snapshot loaded: ${this.#total} msgs in ${(performance.now() - this.#sseStartMs).toFixed(1)}ms`,
+  #createMachineFetchers(): RaceMachineFetchers {
+    return {
+      fetchChunkManifest: async (raceId, afterSeq, signal) => {
+        const res = await fetch(
+          apiUrl(`/race/${raceId}/chunks?after=${afterSeq}`),
+          { signal },
         );
-      }
-      if (added > 0) this.#scheduleFlush();
-    } catch (err) {
-      if ((err as { name?: string })?.name !== "AbortError") {
-        this.#connected = false;
-      }
-    } finally {
-      this.#pollInFlight = false;
-      if (this.#pollAbort === ac) this.#pollAbort = null;
-    }
+        if (!res.ok) return null;
+        return (await res.json()) as ChunkManifestResponse;
+      },
+      fetchSignalChunkNdjson: async (raceId, name, signal) => {
+        const res = await fetchT0(`/race/${raceId}/signal/${name}`, { signal });
+        return res.ok ? await res.text() : null;
+      },
+      fetchLegacyLiveSnapshot: async (raceId, signal) => {
+        const res = await fetchT0(`/live/${raceId}/snapshot`, { signal });
+        return res.ok ? await res.text() : null;
+      },
+    };
   }
 
   #startLiveMessageSourcing() {
@@ -339,10 +306,35 @@ export class T0Live extends LitElement {
     this.#renderCount = 0;
 
     if (this.#mode === "live") {
-      void this.#fetchLiveSnapshot();
-      this.#pollTimer = setInterval(() => {
-        void this.#fetchLiveSnapshot();
-      }, 1000);
+      const machine = new RaceStateMachine(
+        this.race as Race,
+        this.race.athletes ?? [],
+      );
+      this.#machine = machine;
+      this.#machineCursor = 0;
+      this.#machineUnsub = machine.subscribe(() => {
+        this.#connected = machine.connected;
+        const events = machine.events;
+        let added = 0;
+        while (this.#machineCursor < events.length) {
+          const ev = events[this.#machineCursor++];
+          if (
+            this.#ingestPayload(
+              ev as unknown as Record<string, unknown>,
+              ev.eventId,
+            )
+          ) {
+            added++;
+          }
+        }
+        if (machine.hydrated && !this.#initialBurstDone) {
+          this.#initialBurstDone = true;
+        }
+        if (added > 0 || machine.hydrated) {
+          this.#scheduleFlush();
+        }
+      });
+      machine.start(this.#createMachineFetchers());
       return;
     }
 

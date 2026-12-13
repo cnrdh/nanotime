@@ -41,6 +41,12 @@ export const r2SnapshotUrl = (path: URL | string): URL | null => {
   if (resolved.search) return null;
   const p = resolved.pathname;
   let m: RegExpMatchArray | null;
+  if ((m = p.match(/^\/api\/race\/([^/]+)\/signal\/([\w.-]+)$/))) {
+    return new URL(`/v0/race/${m[1]}/signal/${m[2]}`, T0R2Origin);
+  }
+  if ((m = p.match(/^\/api\/race\/([^/]+)\/raw\/emit\/([\w.-]+)$/))) {
+    return new URL(`/v0/race/${m[1]}/raw/emit/${m[2]}`, T0R2Origin);
+  }
   if ((m = p.match(/^\/api\/race\/([^/]+)$/)) && m[1] !== "list") {
     return new URL(`/v0/race/${m[1]}/meta.json`, T0R2Origin);
   }

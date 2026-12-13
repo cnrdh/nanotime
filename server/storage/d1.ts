@@ -1,7 +1,8 @@
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
-import type { Org, Race, Starter } from "../types.ts";
+import { compareSignalEvents, type RaceSignalEvent } from "../timing/signal_event.ts";
+import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
   EmitIncidentRecord,
   PollCheckpoint,
@@ -800,6 +801,149 @@ export class D1Storage implements StorageBackend {
       .bind(raceId)
       .first<{ cursor: number }>();
     return row ? Number(row.cursor) : 0;
+  }
+
+  async appendRaceSignalChunk(
+    raceId: string,
+    chunk: Omit<SignalChunk, "seq">,
+  ): Promise<SignalChunk> {
+    const createdAt = chunk.createdAt ?? new Date().toISOString();
+    const row = await this.#db
+      .prepare("SELECT MAX(seq) AS maxSeq FROM race_signal_chunks WHERE race_id = ?")
+      .bind(raceId)
+      .first<{ maxSeq: number | null }>();
+    const seq = Number(row?.maxSeq ?? 0) + 1;
+    await this.#db
+      .prepare(
+        `INSERT INTO race_signal_chunks (
+          race_id, seq, name, line_count, from_ns, until_ns, raw_name, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        raceId,
+        seq,
+        chunk.name,
+        chunk.lines,
+        chunk.fromNs ?? null,
+        chunk.untilNs ?? null,
+        chunk.raw ?? null,
+        createdAt,
+      )
+      .run();
+    await this.#bumpCursor(raceId);
+    return {
+      seq,
+      name: chunk.name,
+      lines: chunk.lines,
+      ...(chunk.fromNs ? { fromNs: chunk.fromNs } : {}),
+      ...(chunk.untilNs ? { untilNs: chunk.untilNs } : {}),
+      ...(chunk.raw ? { raw: chunk.raw } : {}),
+      createdAt,
+    };
+  }
+
+  async replaceRaceSignalChunks(raceId: string, chunks: SignalChunk[]): Promise<void> {
+    const stmts = [
+      this.#db
+        .prepare("DELETE FROM race_signal_chunks WHERE race_id = ?")
+        .bind(raceId),
+      ...chunks.map((c) =>
+        this.#db
+          .prepare(
+            `INSERT INTO race_signal_chunks (
+              race_id, seq, name, line_count, from_ns, until_ns, raw_name, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            raceId,
+            c.seq,
+            c.name,
+            c.lines,
+            c.fromNs ?? null,
+            c.untilNs ?? null,
+            c.raw ?? null,
+            c.createdAt ?? new Date().toISOString(),
+          )
+      ),
+    ];
+    await this.#db.batch(stmts);
+    await this.#bumpCursor(raceId);
+  }
+
+  async listRaceSignalChunks(raceId: string, afterSeq = 0): Promise<SignalChunk[]> {
+    try {
+      const res = await this.#db
+        .prepare(
+          `SELECT seq, name, line_count, from_ns, until_ns, raw_name, created_at
+           FROM race_signal_chunks
+           WHERE race_id = ? AND seq > ?
+           ORDER BY seq ASC`,
+        )
+        .bind(raceId, afterSeq)
+        .all<{
+          seq: number;
+          name: string;
+          line_count: number;
+          from_ns: string | null;
+          until_ns: string | null;
+          raw_name: string | null;
+          created_at: string;
+        }>();
+      return (res.results ?? []).map((r) => ({
+        seq: Number(r.seq),
+        name: r.name,
+        lines: Number(r.line_count),
+        ...(r.from_ns ? { fromNs: r.from_ns } : {}),
+        ...(r.until_ns ? { untilNs: r.until_ns } : {}),
+        ...(r.raw_name ? { raw: r.raw_name } : {}),
+        createdAt: r.created_at,
+      }));
+    } catch (err) {
+      if (String(err).includes("no such table")) return [];
+      throw err;
+    }
+  }
+
+  async saveRaceEvent(
+    raceId: string,
+    event: RaceSignalEvent,
+  ): Promise<{ inserted: boolean }> {
+    const res = await this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO race_events (race_id, id, ns, at, op, by, src, data)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        raceId,
+        event.id,
+        event.ns,
+        event.at,
+        event.op,
+        event.by,
+        event.src,
+        JSON.stringify(event),
+      )
+      .run();
+    const inserted = Number(res.meta?.changes ?? 0) > 0;
+    if (inserted) await this.#bumpCursor(raceId);
+    return { inserted };
+  }
+
+  async listRaceEvents(raceId: string): Promise<RaceSignalEvent[]> {
+    try {
+      const res = await this.#db
+        .prepare("SELECT data FROM race_events WHERE race_id = ?")
+        .bind(raceId)
+        .all<{ data: string }>();
+      const events = (res.results ?? []).map(
+        (r) => JSON.parse(r.data) as RaceSignalEvent,
+      );
+      events.sort(compareSignalEvents);
+      return events;
+    } catch (err) {
+      if (String(err).includes("no such table")) return [];
+      throw err;
+    }
   }
 
   async watchRace(

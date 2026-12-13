@@ -78,6 +78,8 @@ const RACE_TABLES = [
   "race_gate_signals",
   "race_results",
   "race_signal_cursors",
+  "race_signal_chunks",
+  "race_events",
 ] as const;
 
 const R2_FILES = [

@@ -5,7 +5,12 @@ import {
   computeAthleteResult,
   listLivePassEventsFromStorage,
 } from "../timing/engine.ts";
-import type { Race } from "../types.ts";
+import type { Race, SignalChunk } from "../types.ts";
+import {
+  publishRaceSignalChunks,
+  rawEmitChunkKey,
+  signalChunkKey,
+} from "./signal_chunks.ts";
 import type { RaceResultRecord, StorageBackend } from "./types.ts";
 
 export interface R2HttpMetadata {
@@ -34,10 +39,17 @@ export interface R2BucketLike {
   get(key: string): Promise<R2ObjectBodyLike | null>;
 }
 
-export type RaceSnapshotKind = "meta" | "startlist" | "times" | "live";
+export type RaceSnapshotKind =
+  | "meta"
+  | "startlist"
+  | "times"
+  | "live"
+  | "signal";
+
+type SingleFileSnapshotKind = Exclude<RaceSnapshotKind, "signal">;
 
 const SNAPSHOT_META: Record<
-  RaceSnapshotKind,
+  SingleFileSnapshotKind,
   { file: string; contentType: string; cacheControl: string }
 > = {
   meta: {
@@ -64,7 +76,7 @@ const SNAPSHOT_META: Record<
 
 export const raceSnapshotKey = (
   raceId: string,
-  kind: RaceSnapshotKind,
+  kind: SingleFileSnapshotKind,
 ): string => `v0/race/${raceId}/${SNAPSHOT_META[kind].file}`;
 
 export const buildRaceTimesNdjson = async (
@@ -147,30 +159,52 @@ export const buildRaceTimesNdjson = async (
 export interface PublishRaceSnapshotsResult {
   raceId: string;
   written: string[];
+  signalChunks?: SignalChunk[];
 }
 
 export const publishRaceSnapshots = async (
   race: Race,
   storage: StorageBackend,
   bucket: R2BucketLike,
-  opts: { only?: RaceSnapshotKind[] } = {},
+  opts: { only?: RaceSnapshotKind[]; persistManifest?: boolean } = {},
 ): Promise<PublishRaceSnapshotsResult> => {
   const kinds: RaceSnapshotKind[] = opts.only ?? [
+    "signal",
     "meta",
     "startlist",
     "times",
     "live",
   ];
   const written: string[] = [];
+  let publishedChunks: SignalChunk[] | undefined;
+
+  // Publish immutable raw/emit/*.txt + signal/*.ndjson chunks BEFORE meta.json
+  // so meta.json embeds the exact SHA-256 chunk manifest.
+  if (kinds.includes("signal")) {
+    const sigRes = await publishRaceSignalChunks(race, storage, bucket, {
+      persistManifest: opts.persistManifest,
+    });
+    written.push(...sigRes.written);
+    publishedChunks = sigRes.chunks;
+  }
+
+  const singleKinds = kinds.filter(
+    (k): k is SingleFileSnapshotKind => k !== "signal",
+  );
 
   await Promise.all(
-    kinds.map(async (kind) => {
+    singleKinds.map(async (kind) => {
       const meta = SNAPSHOT_META[kind];
       const key = raceSnapshotKey(race.id, kind);
       let body = "";
 
       if (kind === "meta") {
-        body = stringify({ race });
+        const chunks = publishedChunks ??
+          (await storage.listRaceSignalChunks(race.id));
+        const raceWithChunks: Race = chunks.length > 0
+          ? { ...race, signalChunks: chunks }
+          : race;
+        body = stringify({ race: raceWithChunks });
       } else if (kind === "startlist") {
         const starters = await storage.listRaceAthletes(race.id);
         body = starters.length > 0
@@ -197,14 +231,18 @@ export const publishRaceSnapshots = async (
     }),
   );
 
-  return { raceId: race.id, written };
+  return {
+    raceId: race.id,
+    written,
+    ...(publishedChunks ? { signalChunks: publishedChunks } : {}),
+  };
 };
 
 export const serveR2Snapshot = async (
   c: Context,
   bucket: R2BucketLike | undefined,
   raceId: string,
-  kind: RaceSnapshotKind,
+  kind: SingleFileSnapshotKind,
 ): Promise<Response | null> => {
   if (!bucket) return null;
   const key = raceSnapshotKey(raceId, kind);
@@ -233,4 +271,42 @@ export const serveR2Snapshot = async (
   };
   if (etag) headers.etag = etag;
   return new Response(text, { status: 200, headers });
+};
+
+export const serveR2SignalChunk = async (
+  bucket: R2BucketLike | undefined,
+  raceId: string,
+  name: string,
+): Promise<Response | null> => {
+  if (!bucket || !/^[\w.-]+$/.test(name)) return null;
+  const obj = await bucket.get(signalChunkKey(raceId, name));
+  if (!obj) return null;
+  const text = await obj.text();
+  return new Response(text, {
+    status: 200,
+    headers: {
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "cache-control": "public, max-age=31536000, immutable",
+      "x-nanotime-source": "r2",
+    },
+  });
+};
+
+export const serveR2RawEmitChunk = async (
+  bucket: R2BucketLike | undefined,
+  raceId: string,
+  name: string,
+): Promise<Response | null> => {
+  if (!bucket || !/^[\w.-]+$/.test(name)) return null;
+  const obj = await bucket.get(rawEmitChunkKey(raceId, name));
+  if (!obj) return null;
+  const text = await obj.text();
+  return new Response(text, {
+    status: 200,
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "public, max-age=31536000, immutable",
+      "x-nanotime-source": "r2",
+    },
+  });
 };

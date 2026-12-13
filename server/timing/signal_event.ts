@@ -1,0 +1,193 @@
+import { parseEmitText } from "../ingest/emit/parse.ts";
+import { timeSignalFromEmit } from "../ingest/emit/to_time_signal.ts";
+import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
+import type { StarterStatusFlag } from "../types.ts";
+
+export type SignalSource =
+  | "emit"
+  | "camera"
+  | "manual"
+  | "photocell"
+  | "rfid"
+  | "system";
+
+export interface SignalEventBase {
+  /** Schema version. */
+  v: 1;
+  /** Unique immutable event identifier (hardware ID or ULID). */
+  id: string;
+  /** Event effective timestamp in Unix epoch nanoseconds (decimal string for BigInt safety). */
+  ns: string;
+  /** ISO-8601 UTC timestamp when this event was recorded/entered. */
+  at: string;
+  /** Attribution / blame: e.g. `"emit:876200564"` or operator email `"che@..."`. */
+  by: string;
+  /** Signal source category. */
+  src: SignalSource;
+  /** Optional reference to byte-identical raw source line, e.g. `"raw/emit/000001-a1b2c3d4e5f6.txt#L12"`. */
+  raw?: string;
+  /** Optional operator/audit note explaining manual edit or correction. */
+  note?: string;
+}
+
+export interface PassSignalEvent extends SignalEventBase {
+  op: "pass";
+  /** Hardware timer/station serial or logical station ID (`"finish"`, `"876200564"`, etc.). */
+  timer?: string;
+  /** Logical station role or name when entered directly (`"finish"`, `"pass"`, etc.). */
+  station?: string;
+  /** Transponder/chip ID (when from chip reader). */
+  tag?: string;
+  /** Athlete ID (when entered directly from camera/manual without a chip). */
+  athleteId?: string;
+  /** Athlete bib (informational / fallback when entered manually). */
+  bib?: number;
+  /** Emit post code (e.g. 248 for finish). */
+  code?: number;
+  /** Hardware message sequence number. */
+  seq?: string;
+}
+
+export interface GateSignalEvent extends SignalEventBase {
+  op: "gate";
+  timer: string;
+  port: [number, number];
+  code: number;
+  seq: string;
+}
+
+export interface StartOverrideEvent extends SignalEventBase {
+  op: "start";
+  athleteId: string;
+  bib?: number;
+}
+
+export interface TagLinkEvent extends SignalEventBase {
+  op: "tag";
+  athleteId: string;
+  add?: string[];
+  remove?: string[];
+}
+
+export interface FlagChangeEvent extends SignalEventBase {
+  op: "flag";
+  athleteId: string;
+  /** `null` clears a previously set flag. */
+  status: StarterStatusFlag | null;
+}
+
+export interface VoidSignalEvent extends SignalEventBase {
+  op: "void";
+  /** Target event `id` (or canonical signal key) being retracted. */
+  target: string;
+}
+
+export type RaceSignalEvent =
+  | PassSignalEvent
+  | GateSignalEvent
+  | StartOverrideEvent
+  | TagLinkEvent
+  | FlagChangeEvent
+  | VoidSignalEvent;
+
+export const compareSignalEvents = (
+  a: Pick<RaceSignalEvent, "ns" | "id" | "at">,
+  b: Pick<RaceSignalEvent, "ns" | "id" | "at">,
+): number => {
+  const ans = BigInt(a.ns);
+  const bns = BigInt(b.ns);
+  if (ans < bns) return -1;
+  if (ans > bns) return 1;
+  return a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
+};
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const pad3 = (n: number) => String(n).padStart(3, "0");
+
+const formatClockAndServerTs = (ns: bigint, timeZone: string) => {
+  const zdt = new Temporal.ZonedDateTime(ns, timeZone);
+  const clock =
+    `${pad2(zdt.hour)}:${pad2(zdt.minute)}:${pad2(zdt.second)}.${pad3(zdt.millisecond)}`;
+  const serverTs =
+    `${zdt.year}-${pad2(zdt.month)}-${pad2(zdt.day)} ${pad2(zdt.hour)}:${pad2(zdt.minute)}:${pad2(zdt.second)}`;
+  return { clock, serverTs };
+};
+
+export const synthesizeEmitTagLine = (
+  sig: TimeSignal,
+  timeZone: string,
+): string => {
+  const { clock, serverTs } = formatClockAndServerTs(sig.ns, timeZone);
+  const id = sig.id ? String(sig.id) : String(sig.seq);
+  const code = sig.code ?? 0;
+  return `!${id}\tY${sig.timer}\tBM\tE${clock}\tN${sig.tag}\tC${code}\tM${sig.seq}\tz${serverTs}`;
+};
+
+export const synthesizeEmitGateLine = (
+  sig: GateSignal,
+  timeZone: string,
+): string => {
+  const { clock, serverTs } = formatClockAndServerTs(sig.ns, timeZone);
+  const id = sig.id ? String(sig.id) : String(sig.seq);
+  return `!${id}\tY${sig.timer}\tBP\tF${sig.prefix[0]}-${sig.prefix[1]} ${clock}\tC${sig.code}\tM${sig.seq}\tz${serverTs}`;
+};
+
+const isoUtcFromNs = (ns: bigint): string =>
+  Temporal.Instant.fromEpochNanoseconds(ns).toString();
+
+export const emitLineToSignalEvent = (
+  rawLine: string,
+  timeZone: string,
+  opts: { rawRef?: string; recordedAt?: string } = {},
+): PassSignalEvent | GateSignalEvent | null => {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return null;
+  let sig: TimeSignal | GateSignal | null = null;
+  try {
+    const parsed = parseEmitText(trimmed);
+    sig = timeSignalFromEmit(parsed, timeZone);
+  } catch {
+    return null;
+  }
+  if (!sig) return null;
+
+  const at = opts.recordedAt ?? isoUtcFromNs(sig.ns);
+  const by = `emit:${sig.timer}`;
+  if ("tag" in sig) {
+    const id = sig.id
+      ? `emit:${sig.timer}:${sig.id}`
+      : `emit:${sig.timer}:${sig.tag}:${sig.seq}`;
+    return {
+      v: 1,
+      op: "pass",
+      id,
+      ns: sig.ns.toString(),
+      at,
+      by,
+      src: "emit",
+      timer: sig.timer,
+      tag: String(sig.tag),
+      ...(sig.code !== undefined ? { code: sig.code } : {}),
+      seq: sig.seq.toString(),
+      ...(opts.rawRef ? { raw: opts.rawRef } : {}),
+    };
+  }
+
+  const id = sig.id
+    ? `emit:${sig.timer}:${sig.id}`
+    : `emit:${sig.timer}:gate:${sig.seq}`;
+  return {
+    v: 1,
+    op: "gate",
+    id,
+    ns: sig.ns.toString(),
+    at,
+    by,
+    src: "emit",
+    timer: sig.timer,
+    port: [sig.prefix[0], sig.prefix[1]],
+    code: sig.code,
+    seq: sig.seq.toString(),
+    ...(opts.rawRef ? { raw: opts.rawRef } : {}),
+  };
+};

@@ -2,7 +2,8 @@ import { DatabaseSync } from "node:sqlite";
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
-import type { Org, Race, Starter } from "../types.ts";
+import { compareSignalEvents, type RaceSignalEvent } from "../timing/signal_event.ts";
+import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
   EmitIncidentRecord,
   PollCheckpoint,
@@ -364,7 +365,47 @@ export class SqliteStorage implements StorageBackend {
         race_id TEXT PRIMARY KEY,
         cursor INTEGER NOT NULL DEFAULT 0
       );
+
+      CREATE TABLE IF NOT EXISTS race_signal_chunks (
+        race_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        line_count INTEGER NOT NULL,
+        from_ns TEXT,
+        until_ns TEXT,
+        raw_name TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (race_id, seq)
+      );
+
+      CREATE TABLE IF NOT EXISTS race_events (
+        race_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        ns TEXT NOT NULL,
+        at TEXT NOT NULL,
+        op TEXT NOT NULL,
+        by TEXT NOT NULL,
+        src TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (race_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_race_events_race_ns
+        ON race_events (race_id, ns);
     `);
+    const chunkCols = new Set(
+      (this.#db.prepare("PRAGMA table_info(race_signal_chunks)").all() as { name: string }[])
+        .map((c) => c.name),
+    );
+    if (!chunkCols.has("from_ns")) {
+      this.#db.exec("ALTER TABLE race_signal_chunks ADD COLUMN from_ns TEXT;");
+    }
+    if (!chunkCols.has("until_ns")) {
+      this.#db.exec("ALTER TABLE race_signal_chunks ADD COLUMN until_ns TEXT;");
+    }
+    if (!chunkCols.has("raw_name")) {
+      this.#db.exec("ALTER TABLE race_signal_chunks ADD COLUMN raw_name TEXT;");
+    }
   }
 
   #bumpCursor(raceId: string): void {
@@ -875,6 +916,136 @@ export class SqliteStorage implements StorageBackend {
       .prepare("SELECT cursor FROM race_signal_cursors WHERE race_id = ?")
       .get(raceId) as { cursor: bigint } | undefined;
     return Promise.resolve(row ? Number(row.cursor) : 0);
+  }
+
+  appendRaceSignalChunk(
+    raceId: string,
+    chunk: Omit<SignalChunk, "seq">,
+  ): Promise<SignalChunk> {
+    const createdAt = chunk.createdAt ?? new Date().toISOString();
+    const inserted = this.#inTransaction(() => {
+      const row = this.#db
+        .prepare("SELECT MAX(seq) AS maxSeq FROM race_signal_chunks WHERE race_id = ?")
+        .get(raceId) as { maxSeq: bigint | number | null } | undefined;
+      const seq = Number(row?.maxSeq ?? 0) + 1;
+      this.#db
+        .prepare(
+          `INSERT INTO race_signal_chunks (
+            race_id, seq, name, line_count, from_ns, until_ns, raw_name, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          raceId,
+          seq,
+          chunk.name,
+          chunk.lines,
+          chunk.fromNs ?? null,
+          chunk.untilNs ?? null,
+          chunk.raw ?? null,
+          createdAt,
+        );
+      this.#bumpCursor(raceId);
+      return {
+        seq,
+        name: chunk.name,
+        lines: chunk.lines,
+        ...(chunk.fromNs ? { fromNs: chunk.fromNs } : {}),
+        ...(chunk.untilNs ? { untilNs: chunk.untilNs } : {}),
+        ...(chunk.raw ? { raw: chunk.raw } : {}),
+        createdAt,
+      };
+    });
+    return Promise.resolve(inserted);
+  }
+
+  replaceRaceSignalChunks(raceId: string, chunks: SignalChunk[]): Promise<void> {
+    this.#inTransaction(() => {
+      this.#db
+        .prepare("DELETE FROM race_signal_chunks WHERE race_id = ?")
+        .run(raceId);
+      const stmt = this.#db.prepare(
+        `INSERT INTO race_signal_chunks (
+          race_id, seq, name, line_count, from_ns, until_ns, raw_name, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const c of chunks) {
+        stmt.run(
+          raceId,
+          c.seq,
+          c.name,
+          c.lines,
+          c.fromNs ?? null,
+          c.untilNs ?? null,
+          c.raw ?? null,
+          c.createdAt ?? new Date().toISOString(),
+        );
+      }
+      this.#bumpCursor(raceId);
+    });
+    return Promise.resolve();
+  }
+
+  listRaceSignalChunks(raceId: string, afterSeq = 0): Promise<SignalChunk[]> {
+    const rows = this.#db
+      .prepare(
+        `SELECT seq, name, line_count, from_ns, until_ns, raw_name, created_at
+         FROM race_signal_chunks
+         WHERE race_id = ? AND seq > ?
+         ORDER BY seq ASC`,
+      )
+      .all(raceId, afterSeq) as {
+        seq: bigint | number;
+        name: string;
+        line_count: bigint | number;
+        from_ns: string | null;
+        until_ns: string | null;
+        raw_name: string | null;
+        created_at: string;
+      }[];
+    return Promise.resolve(
+      rows.map((r) => ({
+        seq: Number(r.seq),
+        name: r.name,
+        lines: Number(r.line_count),
+        ...(r.from_ns ? { fromNs: r.from_ns } : {}),
+        ...(r.until_ns ? { untilNs: r.until_ns } : {}),
+        ...(r.raw_name ? { raw: r.raw_name } : {}),
+        createdAt: r.created_at,
+      })),
+    );
+  }
+
+  saveRaceEvent(
+    raceId: string,
+    event: RaceSignalEvent,
+  ): Promise<{ inserted: boolean }> {
+    const res = this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO race_events (race_id, id, ns, at, op, by, src, data)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        raceId,
+        event.id,
+        event.ns,
+        event.at,
+        event.op,
+        event.by,
+        event.src,
+        JSON.stringify(event),
+      );
+    const inserted = Number(res.changes ?? 0) > 0;
+    if (inserted) this.#bumpCursor(raceId);
+    return Promise.resolve({ inserted });
+  }
+
+  listRaceEvents(raceId: string): Promise<RaceSignalEvent[]> {
+    const rows = this.#db
+      .prepare("SELECT data FROM race_events WHERE race_id = ?")
+      .all(raceId) as { data: string }[];
+    const events = rows.map((r) => JSON.parse(r.data) as RaceSignalEvent);
+    events.sort(compareSignalEvents);
+    return Promise.resolve(events);
   }
 
   async watchRace(

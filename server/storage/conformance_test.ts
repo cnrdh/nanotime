@@ -1,6 +1,6 @@
 import "../helpers/temporal_polyfill.ts";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -194,10 +194,15 @@ const backends: BackendFactory[] = [
   {
     name: "D1Storage (in-memory D1 mock with float64 coercion)",
     create: async () => {
-      const schemaSql = await readFile(
-        new URL("../../migrations/0001_init.sql", import.meta.url),
-        "utf8",
-      );
+      const migrationsDir = new URL("../../migrations/", import.meta.url);
+      const files = (await readdir(migrationsDir))
+        .filter((f) => f.endsWith(".sql"))
+        .sort();
+      const schemaSql = (
+        await Promise.all(
+          files.map((f) => readFile(new URL(f, migrationsDir), "utf8")),
+        )
+      ).join("\n");
       const mock = createMockD1Database(schemaSql);
       return {
         storage: new D1Storage(mock.db, { watchIntervalMs: 25 }),
