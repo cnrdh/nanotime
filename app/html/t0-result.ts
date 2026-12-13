@@ -668,6 +668,7 @@ export class T0Result extends LitElement {
                               leaderUsed,
                               this.#groupBy === "group",
                               isFinishView,
+                              resolveResultKm(this.race, m.group, this.#selectedStation),
                             )
                           );
                         })()}
@@ -688,6 +689,7 @@ export class T0Result extends LitElement {
                           leaderUsed,
                           this.#groupBy === "group",
                           isFinishView,
+                          resolveResultKm(this.race, m.group, this.#selectedStation),
                         )
                       );
                     })()}
@@ -770,6 +772,55 @@ const formatClockTooltip = (zdtStr?: string | null): string => {
   }
 };
 
+const resolveResultKm = (
+  race: T0RaceContext | undefined,
+  groupName: string | undefined,
+  selectedStation: string,
+): number | null => {
+  const groupSpec = groupName
+    ? (race?.groups ?? []).find((g) => g.name === groupName)
+    : undefined;
+  const timers = groupSpec?.timers ?? [];
+  if (timers.length > 0) {
+    if (selectedStation) {
+      const target = selectedStation.toLowerCase();
+      const match = timers.find((gt) => gt.name.toLowerCase() === target);
+      if (typeof match?.km === "number" && match.km > 0) return match.km;
+    } else {
+      const fin = timers.find((gt) => gt.role === "finish") ??
+        timers[timers.length - 1];
+      if (typeof fin?.km === "number" && fin.km > 0) return fin.km;
+    }
+  }
+  if (!selectedStation && groupName) {
+    const m = groupName.match(/(\d+(?:[.,]\d+)?)\s*(km|m)\b/i);
+    if (m) {
+      const val = Number(m[1].replace(",", "."));
+      if (Number.isFinite(val) && val > 0) {
+        return m[2].toLowerCase() === "m" ? val / 1000 : val;
+      }
+    }
+  }
+  return null;
+};
+
+const formatSpeedPace = (
+  used: Temporal.Duration | null,
+  km: number | null,
+  lang: string,
+): string => {
+  if (!used || !km || km <= 0) return "";
+  const ms = used.total({ unit: "milliseconds" });
+  if (!(ms > 0)) return "";
+  const kmh = km / (ms / 3_600_000);
+  if (!Number.isFinite(kmh) || kmh < 0.5 || kmh > 80) return "";
+  const secPerKm = Math.round((ms / 1000) / km);
+  const pm = Math.floor(secPerKm / 60);
+  const ps = secPerKm % 60;
+  const minkm = `${String(pm).padStart(2, "0")}:${String(ps).padStart(2, "0")}`;
+  return `${kmh.toFixed(1)} ${t("athlete.speedUnit", lang)} · ${minkm} /km`;
+};
+
 const computePctBehind = (
   used: Temporal.Duration | null,
   leaderUsed: Temporal.Duration | null,
@@ -788,12 +839,14 @@ const computePctBehind = (
 
 const gapInfographic = (
   pctInfo: { pct: number; label: string; isLeader: boolean } | null,
+  speedPace = "",
 ) => {
   if (!pctInfo) return null;
   const fillPct = pctInfo.isLeader
     ? 100
     : Math.min(100, Math.max(2, 100 - pctInfo.pct));
-  const title = pctInfo.isLeader ? "+0%" : pctInfo.label;
+  const pctText = pctInfo.isLeader ? "+0%" : pctInfo.label;
+  const title = speedPace ? `${pctText} · ${speedPace}` : pctText;
   return html`
     <span class="t0-gap-meter" title="${title}" aria-label="${title}">
       <span class="t0-gap-track" aria-hidden="true">
@@ -809,6 +862,7 @@ const resultRow = (
   leaderUsed: Temporal.Duration | null = null,
   showCat = false,
   showMedals = true,
+  km: number | null = null,
 ) => {
   const {
     bib,
@@ -834,6 +888,7 @@ const resultRow = (
     : "";
   const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
   const pctInfo = computePctBehind(used, leaderUsed);
+  const speedPace = formatSpeedPace(used, km, lang);
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
     ? formatFlagLabel(resultStatus, lang)
@@ -870,7 +925,7 @@ const resultRow = (
         ${behind
           ? html`<span class="text-sm sm:text-base t0-result-behind">${behind}</span>`
           : null}
-        ${gapInfographic(pctInfo)}
+        ${gapInfographic(pctInfo, speedPace)}
       </div>
     </div>
   `;
@@ -882,6 +937,7 @@ const resultCompactRow = (
   leaderUsed: Temporal.Duration | null = null,
   showCat = false,
   showMedals = true,
+  km: number | null = null,
 ) => {
   const { bib, gn, fn, club, team, country, cat, used, clockTime, resultStatus } =
     row;
@@ -897,11 +953,16 @@ const resultCompactRow = (
     : "";
   const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
   const pctInfo = computePctBehind(used, leaderUsed);
+  const speedPace = formatSpeedPace(used, km, lang);
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
     ? formatFlagLabel(resultStatus, lang)
     : null;
   const clockTip = formatClockTooltip(clockTime);
+  const timeTip = [clockTip, speedPace].filter(Boolean).join(" · ");
+  const behindTip = pctInfo && !pctInfo.isLeader
+    ? [pctInfo.label, speedPace].filter(Boolean).join(" · ")
+    : "";
   return html`
     <tr
       class="t0-table-row"
@@ -924,14 +985,14 @@ const resultCompactRow = (
       </td>
       <td
         class="mono t0-col-num t0-col-nowrap t0-result-behind"
-        title="${pctInfo && !pctInfo.isLeader ? pctInfo.label : ""}"
+        title="${behindTip}"
         style="font-variant-numeric: tabular-nums;"
       >
         ${behind ?? ""}
       </td>
       <td
         class="mono t0-col-num t0-col-nowrap ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : "font-medium"}"
-        title="${clockTip}"
+        title="${timeTip}"
         style="font-variant-numeric: tabular-nums;"
       >
         ${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}
