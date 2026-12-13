@@ -212,7 +212,9 @@ export const extractTimerStations = (eq: EqEventInput): EmitStation[] => {
       if (nestedList.length > 0) {
         const isFinish = isFinishCode(code) ||
           nestedList.some((n) => Boolean(n?.Er_stopp));
-        const role = isFinish ? "finish" : "pass";
+        const isStart = !isFinish &&
+          nestedList.some((n) => Boolean(n?.Er_start));
+        const role = isFinish ? "finish" : isStart ? "start" : "pass";
         const required = isFinish ? true : undefined;
         const firstNamed = nestedList.find((n) => n?.Navn?.trim())?.Navn?.trim();
         const name = firstNamed ||

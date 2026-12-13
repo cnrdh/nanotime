@@ -18,6 +18,8 @@ import {
   processIncidentIntoSignals,
 } from "./timing/engine.ts";
 import { LiveEventBus } from "./timing/live_bus.ts";
+import type { RaceSignalEvent } from "./timing/signal_event.ts";
+import { matchStartGateSignalsBatch } from "./timing/start_gate.ts";
 import type { Race } from "./types.ts";
 
 export interface WorkerEnv {
@@ -117,12 +119,26 @@ const pollRacesOnce = async (
     let inserted = 0;
     const errors: string[] = [];
     const newRawLines: string[] = [];
+    const newSignalEvents: RaceSignalEvent[] = [];
+    let raceMinDate: string | undefined;
+    try {
+      const tz = race.active?.timeZone || "Europe/Oslo";
+      if (race.active?.from) {
+        raceMinDate = Temporal.ZonedDateTime.from(String(race.active.from))
+          .withTimeZone(tz)
+          .toPlainDate()
+          .toString();
+      }
+    } catch {
+      // ignore unparseable race.active.from
+    }
 
     const settled = await Promise.allSettled(
       serials.map((serial) =>
         pollEmitIncidents({
           serial,
           storage,
+          from: raceMinDate,
           once: true,
           maxPages: 10,
           onError: (err) => {
@@ -130,15 +146,46 @@ const pollRacesOnce = async (
           },
           onIncident: ({ incident, inserted: incidentInserted }) =>
             enqueueSignalWork(async () => {
-              if (incidentInserted && incident.OriginalMessage?.trim()) {
-                newRawLines.push(incident.OriginalMessage.trim());
-              }
-              await processIncidentIntoSignals({
+              const outcome = await processIncidentIntoSignals({
                 race,
                 incident,
                 storage,
                 tagBearers,
               });
+              if (
+                incidentInserted &&
+                outcome.kind !== "ignored" &&
+                incident.OriginalMessage?.trim()
+              ) {
+                newRawLines.push(incident.OriginalMessage.trim());
+              }
+              if (outcome.kind === "gate" && outcome.inserted) {
+                const batch = await matchStartGateSignalsBatch({
+                  race,
+                  storage,
+                  signals: [outcome.signal],
+                });
+                for (const item of batch.results) {
+                  if (
+                    item.outcome.status === "matched" &&
+                    item.outcome.starter
+                  ) {
+                    const updatedStarter = item.outcome.starter;
+                    if (item.outcome.startEvent) {
+                      newSignalEvents.push(item.outcome.startEvent);
+                    }
+                    for (const tag of new Set(updatedStarter.tags ?? [])) {
+                      const list = tagBearers.get(String(tag));
+                      if (list) {
+                        const idx = list.findIndex(
+                          (a) => a.id === updatedStarter.id,
+                        );
+                        if (idx >= 0) list[idx] = updatedStarter;
+                      }
+                    }
+                  }
+                }
+              }
             }),
         })
       ),
@@ -165,11 +212,15 @@ const pollRacesOnce = async (
         await publishRaceSnapshots(race, storage, r2, {
           only: ["signal", "meta", "startlist", "times", "live"],
         });
-      } else if (newRawLines.length > 0 || inserted > 0) {
-        if (newRawLines.length > 0) {
+      } else if (
+        newRawLines.length > 0 ||
+        newSignalEvents.length > 0 ||
+        inserted > 0
+      ) {
+        if (newRawLines.length > 0 || newSignalEvents.length > 0) {
           await appendLiveSignalChunk(
             race,
-            { rawEmitLines: newRawLines },
+            { rawEmitLines: newRawLines, events: newSignalEvents },
             storage,
             r2,
           );

@@ -1,34 +1,16 @@
-import type { TimeSignal } from "../../server/kv/time_signal.ts";
-import { computeAthleteResult, resolveStartNs } from "../../server/timing/engine.ts";
 import {
-  compareSignalEvents,
-  type RaceSignalEvent,
-  type PassSignalEvent,
-} from "../../server/timing/signal_event.ts";
+  type ReducedAthleteSignal,
+  type ReducedLiveEvent,
+  type ReducedRaceState,
+  reduceRaceState,
+  zdtIsoFromNs,
+} from "../../server/timing/reduce_race.ts";
+import { type RaceSignalEvent } from "../../server/timing/signal_event.ts";
 import type { Race, SignalChunk, Starter } from "../../server/types.ts";
 
 export type RacePhase = "upcoming" | "live" | "completed";
 
-export interface ClientLiveEvent {
-  eventId: string;
-  ns: string;
-  UnitId: number;
-  IncidentNumber: number;
-  IncidentTimeStamp: string;
-  used: string | null;
-  src: RaceSignalEvent["src"];
-  by: string;
-  at: string;
-  note?: string;
-  raw?: string;
-  station: {
-    id: string;
-    name: string;
-    role: string;
-    km?: number;
-  };
-  athlete: Starter;
-}
+export type ClientLiveEvent = ReducedLiveEvent;
 
 export interface ClientAthletePass {
   id?: string;
@@ -45,20 +27,7 @@ export interface ClientAthletePass {
   elapsed?: string | null;
 }
 
-export interface ClientAthleteSignal {
-  eventId: string;
-  timer: string;
-  tag?: string;
-  ns: string;
-  z: string;
-  seq?: string;
-  src: RaceSignalEvent["src"];
-  by: string;
-  at: string;
-  note?: string;
-  raw?: string;
-  voided?: boolean;
-}
+export type ClientAthleteSignal = ReducedAthleteSignal;
 
 export interface ClientAthleteTimeEntry {
   id: string;
@@ -98,17 +67,6 @@ export interface RaceMachineFetchers {
   ) => Promise<string | null>;
 }
 
-const pad2 = (n: number) => String(n).padStart(2, "0");
-const pad3 = (n: number) => String(n).padStart(3, "0");
-
-const clockFromNs = (ns: bigint, timeZone: string): string => {
-  const zdt = new Temporal.ZonedDateTime(ns, timeZone);
-  return `${pad2(zdt.hour)}:${pad2(zdt.minute)}:${pad2(zdt.second)}.${pad3(zdt.millisecond)}`;
-};
-
-const zdtIsoFromNs = (ns: bigint, timeZone: string): string =>
-  new Temporal.ZonedDateTime(ns, timeZone).toString();
-
 export const inferRacePhase = (
   race: Race,
   nowInstant: Temporal.Instant = Temporal.Now.instant(),
@@ -127,91 +85,13 @@ export const inferRacePhase = (
   }
 };
 
-const resolveStation = (
-  race: Race,
-  timer?: string,
-  stationHint?: string,
-): ClientLiveEvent["station"] => {
-  if (timer) {
-    const t = (race.timers ?? []).find(
-      (x) =>
-        String(x.id) === timer ||
-        String((x as { serial?: number }).serial ?? "") === timer,
-    );
-    if (t) {
-      return {
-        id: String(t.id ?? timer),
-        name: t.name ?? timer,
-        role: t.role ?? "pass",
-      };
-    }
-  }
-  if (stationHint) {
-    const lower = stationHint.toLowerCase();
-    const t = (race.timers ?? []).find(
-      (x) =>
-        String(x.id).toLowerCase() === lower ||
-        (x.role ?? "").toLowerCase() === lower ||
-        (x.name ?? "").toLowerCase() === lower,
-    );
-    if (t) {
-      return {
-        id: String(t.id ?? stationHint),
-        name: t.name ?? stationHint,
-        role: t.role ?? "pass",
-      };
-    }
-    return {
-      id: stationHint,
-      name: lower === "finish" ? "Mål" : stationHint,
-      role: lower === "finish" ? "finish" : "pass",
-    };
-  }
-  return { id: timer ?? "pass", name: timer ?? "Pass", role: "pass" };
-};
-
-/**
- * Resolve a timer ID for manual/camera passes that specify `station` (e.g. "finish")
- * instead of a hardware Emit serial so `computeAthleteResult` matches the right split.
- */
-const resolveTimerIdForPass = (
-  race: Race,
-  athlete: Starter,
-  ev: PassSignalEvent,
-): string => {
-  if (ev.timer) return String(ev.timer);
-  const hint = (ev.station ?? "finish").toLowerCase();
-  const group = (race.groups ?? []).find((g) => g.name === athlete.group);
-  for (const gt of group?.timers ?? []) {
-    if (
-      (gt.role ?? "").toLowerCase() === hint ||
-      (gt.name ?? "").toLowerCase() === hint ||
-      String(gt.id ?? "").toLowerCase() === hint
-    ) {
-      if (gt.ids && gt.ids.length > 0) return String(gt.ids[0]);
-    }
-  }
-  for (const t of race.timers ?? []) {
-    if (
-      (t.role ?? "").toLowerCase() === hint ||
-      (t.name ?? "").toLowerCase() === hint ||
-      String(t.id).toLowerCase() === hint
-    ) {
-      const serial = (t as { serial?: number }).serial;
-      return String(serial ?? t.id);
-    }
-  }
-  return ev.station ?? "finish";
-};
-
 /**
  * Unified Client-Side Race State Machine.
  *
  * Consumes immutable nanotime-sorted `RaceSignalEvent` streams (from R2
  * `signal/*.ndjson` chunks today, or Golang SSE deltas in C3) and derives all
  * UI views — Results, Direkte (live feed), Startlist, Athlete Sheet, and Debug
- * — from one single in-memory source of truth using the server's exact
- * `computeAthleteResult()` logic.
+ * — via the exact shared pure `reduceRaceState()` reducer used on the server.
  */
 export class RaceStateMachine {
   readonly race: Race;
@@ -221,23 +101,23 @@ export class RaceStateMachine {
   lastChunkSeq = 0;
   connected = false;
   version = 0;
+  /** Incremented whenever retroactive edits or out-of-order passes alter prior event order/contents. */
+  rebuildGeneration = 0;
 
-  readonly #athletesById = new Map<string, Starter>();
-  readonly #athletesByBib = new Map<number, Starter>();
-  readonly #tagToAthletes = new Map<string, Starter[]>();
+  readonly #initialStarters: readonly Starter[];
   readonly #seenEventIds = new Set<string>();
-  readonly #voidedTargets = new Set<string>();
   readonly #seenChunkNames = new Set<string>();
   readonly #listeners = new Set<() => void>();
-  readonly #signalLog: RaceSignalEvent[] = [];
-  readonly #events: ClientLiveEvent[] = [];
+  readonly #rawEvents: RaceSignalEvent[] = [];
+  readonly #legacyEvents: ClientLiveEvent[] = [];
   readonly #legacyResults = new Map<string, ClientAthleteTimeEntry>();
 
   #hasSignalChunks = false;
+  #reducedVersion = -1;
+  #reduced: ReducedRaceState | null = null;
   #resultsCacheVersion = -1;
   #resultsCache = new Map<string, ClientAthleteTimeEntry>();
-  #athletesCacheVersion = -1;
-  #athletesCache: Starter[] = [];
+  #lastEventTailNs: bigint | null = null;
 
   #timer: ReturnType<typeof setTimeout> | null = null;
   #abort: AbortController | null = null;
@@ -253,70 +133,58 @@ export class RaceStateMachine {
     this.phase = inferRacePhase(race);
     this.#hasSignalChunks = Array.isArray(race.signalChunks) &&
       race.signalChunks.length > 0;
-
-    for (const a of athletes) {
-      const copy: Starter = { ...a, tags: [...(a.tags ?? [])] };
-      this.#athletesById.set(copy.id, copy);
-      if (copy.bib !== undefined) this.#athletesByBib.set(copy.bib, copy);
-      for (const tag of copy.tags ?? []) {
-        this.#linkTag(copy, String(tag));
-      }
-    }
+    // Deep-copy once so initial starter snapshots remain strictly immutable across replays
+    this.#initialStarters = athletes.map((a) => ({
+      ...a,
+      tags: [...(a.tags ?? [])],
+    }));
   }
 
-  #linkTag(athlete: Starter, tag: string) {
-    const key = tag.trim();
-    if (!key) return;
-    const list = this.#tagToAthletes.get(key) ?? [];
-    if (!list.some((x) => x.id === athlete.id)) {
-      list.push(athlete);
-      this.#tagToAthletes.set(key, list);
+  #getReduced(): ReducedRaceState {
+    if (this.#reduced && this.#reducedVersion === this.version) {
+      return this.#reduced;
     }
-  }
-
-  #unlinkTag(athlete: Starter, tag: string) {
-    const key = tag.trim();
-    const list = this.#tagToAthletes.get(key);
-    if (!list) return;
-    const next = list.filter((x) => x.id !== athlete.id);
-    if (next.length > 0) this.#tagToAthletes.set(key, next);
-    else this.#tagToAthletes.delete(key);
+    this.#reduced = reduceRaceState({
+      race: this.race,
+      initialStarters: this.#initialStarters,
+      events: this.#rawEvents,
+      includeLiveEvents: true,
+    });
+    this.#reducedVersion = this.version;
+    return this.#reduced;
   }
 
   /** Whether this race has raw/interpreted signal chunks (vs legacy precomputed-only import). */
   get hasSignalSource(): boolean {
-    return this.#hasSignalChunks || this.#signalLog.length > 0;
+    return this.#hasSignalChunks || this.#rawEvents.length > 0;
   }
 
   /** Nanotime-ordered interpreted signal log (all sources, immutable, with blame). */
   get signalLog(): readonly RaceSignalEvent[] {
-    return this.#signalLog;
+    return this.#getReduced().signalLog;
   }
 
   /** Derived live pass feed (excluding voided events). */
   get events(): readonly ClientLiveEvent[] {
-    return this.#events;
-  }
-
-  /** Current athlete state after applying start/tag/flag events. */
-  getAthlete(id: string): Starter | undefined {
-    return this.#athletesById.get(id);
-  }
-
-  /** All starters sorted by bib, reflecting live start/tag/flag edits. */
-  getAthletes(): readonly Starter[] {
-    if (this.#athletesCacheVersion !== this.version) {
-      this.#athletesCache = [...this.#athletesById.values()].sort(
-        (a, b) => (a.bib ?? 0) - (b.bib ?? 0),
-      );
-      this.#athletesCacheVersion = this.version;
+    if (!this.hasSignalSource && this.#legacyEvents.length > 0) {
+      return this.#legacyEvents;
     }
-    return this.#athletesCache;
+    return this.#getReduced().liveEvents;
+  }
+
+  /** Current athlete state after replaying non-voided start/tag/flag/gate events. */
+  getAthlete(id: string): Starter | undefined {
+    return this.#getReduced().athletesById.get(id);
+  }
+
+  /** All starters sorted by bib, reflecting live start/tag/flag/gate edits. */
+  getAthletes(): readonly Starter[] {
+    return this.#getReduced().athletes;
   }
 
   /**
-   * Memoized per-athlete results map computed via the server's exact
-   * `computeAthleteResult()` engine (or legacy precomputed `times.ndjson` for
+   * Memoized per-athlete results map computed via the shared pure
+   * `reduceRaceState()` engine (or legacy precomputed `times.ndjson` for
    * external imports that have no signal chunks).
    */
   getResults(): Map<string, ClientAthleteTimeEntry> {
@@ -335,77 +203,24 @@ export class RaceStateMachine {
       return out;
     }
 
-    // Group pass events by athlete ID (via direct athleteId, bib, or current tag links)
-    const signalsByAthlete = new Map<
-      string,
-      { active: TimeSignal[]; audit: ClientAthleteSignal[] }
-    >();
+    const reduced = this.#getReduced();
 
-    const bucketFor = (athleteId: string) => {
-      let b = signalsByAthlete.get(athleteId);
-      if (!b) {
-        b = { active: [], audit: [] };
-        signalsByAthlete.set(athleteId, b);
-      }
-      return b;
-    };
-
-    for (const ev of this.#signalLog) {
-      if (ev.op !== "pass") continue;
-      const isVoided = this.#voidedTargets.has(ev.id);
-      const bearers = this.#resolvePassBearers(ev);
-      if (bearers.length === 0) continue;
-
-      const nsBig = BigInt(ev.ns);
-      const z = zdtIsoFromNs(nsBig, this.timeZone);
-      const seqBig = BigInt(ev.seq ?? 0);
-
-      for (const athlete of bearers) {
-        const b = bucketFor(athlete.id);
-        const timerId = resolveTimerIdForPass(this.race, athlete, ev);
-        b.audit.push({
-          eventId: ev.id,
-          timer: timerId,
-          ...(ev.tag ? { tag: ev.tag } : {}),
-          ns: ev.ns,
-          z,
-          ...(ev.seq !== undefined ? { seq: ev.seq } : {}),
-          src: ev.src,
-          by: ev.by,
-          at: ev.at,
-          ...(ev.note ? { note: ev.note } : {}),
-          ...(ev.raw ? { raw: ev.raw } : {}),
-          ...(isVoided ? { voided: true } : {}),
-        });
-
-        if (!isVoided) {
-          b.active.push({
-            tag: ev.tag ?? `manual:${athlete.id}`,
-            timer: timerId,
-            seq: seqBig,
-            ns: nsBig,
-            id: ev.id,
-            ...(ev.code !== undefined ? { code: ev.code } : {}),
-          });
-        }
-      }
-    }
-
-    for (const athlete of this.#athletesById.values()) {
-      const bucket = signalsByAthlete.get(athlete.id);
-      const activeSignals = bucket?.active ?? [];
+    for (const athlete of reduced.athletes) {
+      const result = reduced.resultsByAthleteId.get(athlete.id);
+      const activeCount = reduced.activeSignalCountByAthleteId.get(athlete.id) ?? 0;
       const legacyFallback = this.#legacyResults.get(athlete.id);
 
-      if (activeSignals.length === 0 && !this.hasSignalSource && legacyFallback) {
+      if (
+        activeCount === 0 &&
+        !reduced.touchedAthleteIds.has(athlete.id) &&
+        !this.hasSignalSource &&
+        legacyFallback
+      ) {
         out.set(athlete.id, legacyFallback);
         continue;
       }
 
-      const result = computeAthleteResult({
-        race: this.race,
-        athlete,
-        signals: activeSignals,
-      });
+      if (!result) continue;
 
       const start = result.startNs !== null
         ? zdtIsoFromNs(result.startNs, this.timeZone)
@@ -441,7 +256,7 @@ export class RaceStateMachine {
         finish,
         used: result.usedDurationIso,
         passes,
-        allSignals: bucket?.audit ?? [],
+        allSignals: reduced.auditSignalsByAthleteId.get(athlete.id) ?? [],
       });
     }
 
@@ -457,10 +272,11 @@ export class RaceStateMachine {
 
   /** All immutable signal events affecting an athlete (passes, starts, tags, flags, voids). */
   getAthleteAudit(athleteId: string): RaceSignalEvent[] {
-    const athlete = this.#athletesById.get(athleteId);
+    const reduced = this.#getReduced();
+    const athlete = reduced.athletesById.get(athleteId);
     const tagSet = new Set((athlete?.tags ?? []).map(String));
     const bib = athlete?.bib;
-    return this.#signalLog.filter((ev) => {
+    return reduced.signalLog.filter((ev) => {
       if (ev.op === "pass") {
         if (ev.athleteId === athleteId) return true;
         if (bib !== undefined && ev.bib === bib) return true;
@@ -490,147 +306,47 @@ export class RaceStateMachine {
     }
   }
 
-  #resolvePassBearers(ev: PassSignalEvent): Starter[] {
-    if (ev.athleteId) {
-      const a = this.#athletesById.get(ev.athleteId);
-      return a ? [a] : [];
-    }
-    if (ev.bib !== undefined) {
-      const a = this.#athletesByBib.get(ev.bib);
-      return a ? [a] : [];
-    }
-    if (ev.tag) {
-      return this.#tagToAthletes.get(ev.tag) ?? [];
-    }
-    return [];
-  }
-
-  #appendDerivedPass(ev: PassSignalEvent): number {
-    if (this.#voidedTargets.has(ev.id)) return 0;
-    const sigNs = BigInt(ev.ns);
-    const bearers = this.#resolvePassBearers(ev);
-    if (bearers.length === 0) return 0;
-
-    const station = resolveStation(this.race, ev.timer, ev.station);
-    let added = 0;
-
-    for (const athlete of bearers) {
-      const { startNs } = resolveStartNs(this.race, athlete);
-      // Skip pre-start warm-up chip reads (manual/camera passes are explicit)
-      if (ev.src === "emit" && startNs !== null && sigNs <= startNs) {
-        continue;
-      }
-
-      const used = startNs !== null && sigNs >= startNs
-        ? Temporal.Instant.fromEpochNanoseconds(startNs)
-          .until(Temporal.Instant.fromEpochNanoseconds(sigNs), {
-            largestUnit: "hours",
-          })
-          .toString()
-        : null;
-
-      this.#events.push({
-        eventId: bearers.length === 1 ? ev.id : `${ev.id}:${athlete.id}`,
-        ns: ev.ns,
-        UnitId: Number(ev.timer ?? 0) || 0,
-        IncidentNumber: Number(ev.seq ?? 0) || 0,
-        IncidentTimeStamp: clockFromNs(sigNs, this.timeZone),
-        used,
-        src: ev.src,
-        by: ev.by,
-        at: ev.at,
-        ...(ev.note ? { note: ev.note } : {}),
-        ...(ev.raw ? { raw: ev.raw } : {}),
-        station,
-        athlete,
-      });
-      added++;
-    }
-    return added;
-  }
-
-  #rebuildLiveEvents() {
-    this.#events.length = 0;
-    this.#signalLog.sort(compareSignalEvents);
-    for (const ev of this.#signalLog) {
-      if (ev.op === "pass") {
-        this.#appendDerivedPass(ev);
-      }
-    }
-  }
-
   /**
    * Apply interpreted `RaceSignalEvent` objects (from R2 `signal/*.ndjson`,
    * operator edits via `POST /api/race/:id/signal`, or future Golang SSE deltas).
-   * Idempotent on `event.id`, preserves total `ns` order, and handles
-   * retroactive `tag` / `start` / `void` edits deterministically.
+   * Idempotent on `event.id`, replays cleanly from immutable initial starters
+   * so retroactive `tag` / `start` / `gate` / `flag` / `void` edits are exact.
    */
   applySignalEvents(incoming: RaceSignalEvent[]): number {
     const fresh: RaceSignalEvent[] = [];
+    let isRetroactive = false;
+
     for (const ev of incoming) {
       if (!ev || !ev.id || this.#seenEventIds.has(ev.id)) continue;
       this.#seenEventIds.add(ev.id);
       fresh.push(ev);
+
+      if (ev.op !== "pass") {
+        isRetroactive = true;
+      } else {
+        try {
+          const evNs = BigInt(ev.ns);
+          if (this.#lastEventTailNs !== null && evNs < this.#lastEventTailNs) {
+            isRetroactive = true;
+          }
+          if (this.#lastEventTailNs === null || evNs > this.#lastEventTailNs) {
+            this.#lastEventTailNs = evNs;
+          }
+        } catch {
+          isRetroactive = true;
+        }
+      }
     }
     if (fresh.length === 0) return 0;
 
-    fresh.sort(compareSignalEvents);
-    let addedPasses = 0;
-    let needsLiveRebuild = false;
-
     for (const ev of fresh) {
-      this.#signalLog.push(ev);
-
-      if (ev.op === "void") {
-        this.#voidedTargets.add(ev.target);
-        needsLiveRebuild = true;
-        continue;
-      }
-
-      if (ev.op === "tag") {
-        const ath = this.#athletesById.get(ev.athleteId);
-        if (ath) {
-          for (const t of ev.add ?? []) this.#linkTag(ath, t);
-          for (const t of ev.remove ?? []) this.#unlinkTag(ath, t);
-          const tagSet = new Set(ath.tags ?? []);
-          for (const t of ev.add ?? []) tagSet.add(t);
-          for (const t of ev.remove ?? []) tagSet.delete(t);
-          ath.tags = [...tagSet];
-          needsLiveRebuild = true;
-        }
-        continue;
-      }
-
-      if (ev.op === "flag") {
-        const ath = this.#athletesById.get(ev.athleteId);
-        if (ath) {
-          if (ev.status === null) delete ath.status;
-          else ath.status = ev.status;
-        }
-        continue;
-      }
-
-      if (ev.op === "start") {
-        const ath = this.#athletesById.get(ev.athleteId) ??
-          (ev.bib !== undefined ? this.#athletesByBib.get(ev.bib) : undefined);
-        if (ath) {
-          ath.start = BigInt(ev.ns);
-          needsLiveRebuild = true;
-        }
-        continue;
-      }
-
-      if (ev.op === "pass") {
-        addedPasses += this.#appendDerivedPass(ev);
-      }
+      this.#rawEvents.push(ev);
     }
-
-    if (needsLiveRebuild) {
-      this.#rebuildLiveEvents();
+    if (isRetroactive) {
+      this.rebuildGeneration++;
     }
-
     this.version++;
-    return addedPasses > 0 ? addedPasses : fresh.length;
+    return fresh.length;
   }
 
   /** Apply an operator event immediately and notify all subscribed UI views. */
@@ -699,7 +415,7 @@ export class RaceStateMachine {
           `${p.UnitId ?? ""}:${p.IncidentNumber ?? ""}:${p.Id ?? ""}`;
         if (this.#seenEventIds.has(`legacy:${evId}`)) continue;
         this.#seenEventIds.add(`legacy:${evId}`);
-        this.#events.push({
+        this.#legacyEvents.push({
           eventId: evId,
           ns: "0",
           UnitId: Number(p.UnitId ?? 0),
@@ -728,11 +444,11 @@ export class RaceStateMachine {
     chunks: SignalChunk[],
     fetchers: RaceMachineFetchers,
     signal?: AbortSignal,
-  ): Promise<number> {
+  ): Promise<{ added: number; hadFailure: boolean }> {
     const pending = chunks
       .filter((c) => !this.#seenChunkNames.has(c.name))
       .sort((a, b) => a.seq - b.seq);
-    if (pending.length === 0) return 0;
+    if (pending.length === 0) return { added: 0, hadFailure: false };
 
     this.#hasSignalChunks = true;
     const bodies = await Promise.all(
@@ -742,15 +458,28 @@ export class RaceStateMachine {
     );
 
     let totalAdded = 0;
+    let hadFailure = false;
     for (let i = 0; i < pending.length; i++) {
       const chunk = pending[i];
       const text = bodies[i];
-      if (text === null) continue;
+      if (text === null) {
+        hadFailure = true;
+        continue;
+      }
       this.#seenChunkNames.add(chunk.name);
-      if (chunk.seq > this.lastChunkSeq) this.lastChunkSeq = chunk.seq;
       totalAdded += this.applySignalNdjson(text);
     }
-    return totalAdded;
+
+    // Advance lastChunkSeq contiguously across all manifest chunks so a failed earlier
+    // chunk is retried on the next poll, and once recovered, already-seen later chunks count too.
+    const allSorted = [...chunks].sort((a, b) => a.seq - b.seq);
+    for (const chunk of allSorted) {
+      if (!this.#seenChunkNames.has(chunk.name)) break;
+      if (chunk.seq > this.lastChunkSeq) {
+        this.lastChunkSeq = chunk.seq;
+      }
+    }
+    return { added: totalAdded, hadFailure };
   }
 
   async #loadLegacyFallbacks(
@@ -798,13 +527,18 @@ export class RaceStateMachine {
         Array.isArray(this.race.signalChunks) &&
         this.race.signalChunks.length > 0
       ) {
-        added += await this.#loadChunks(
+        const { added: chunkAdded, hadFailure } = await this.#loadChunks(
           this.race.signalChunks,
           fetchers,
           ac.signal,
         );
-        this.hydrated = true;
-        this.connected = true;
+        added += chunkAdded;
+        if (!hadFailure) {
+          this.hydrated = true;
+          this.connected = true;
+        } else {
+          this.connected = false;
+        }
         this.#notify();
         return added;
       }
@@ -817,17 +551,22 @@ export class RaceStateMachine {
 
       if (manifest) {
         this.phase = manifest.status;
-        this.connected = true;
+        let hadFailure = false;
         if (manifest.chunks.length > 0) {
-          added += await this.#loadChunks(
+          const res = await this.#loadChunks(
             manifest.chunks,
             fetchers,
             ac.signal,
           );
+          added += res.added;
+          hadFailure = res.hadFailure;
         } else if (!this.hydrated && this.lastChunkSeq === 0) {
           added += await this.#loadLegacyFallbacks(fetchers, ac.signal);
         }
-        this.hydrated = true;
+        this.connected = !hadFailure;
+        if (!hadFailure) {
+          this.hydrated = true;
+        }
         this.#notify();
         return added;
       }

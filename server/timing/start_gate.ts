@@ -2,6 +2,7 @@ import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
 import type { RaceResultRecord, StorageBackend } from "../storage/types.ts";
 import type { EmitStation, Race, Starter } from "../types.ts";
 import { computeAthleteResult, computePlannedStartNs } from "./engine.ts";
+import { canonicalEmitId, type StartOverrideEvent } from "./signal_event.ts";
 
 export interface StartGateMatchOptions {
   /** Maximum allowed deviation (ms) when maxEarlyMs/maxLateMs are omitted. Default: 5000. */
@@ -33,6 +34,7 @@ export type StartGateMatchResult =
     alreadyMatched: boolean;
     starter?: Starter;
     result?: RaceResultRecord;
+    startEvent?: StartOverrideEvent;
   }
   | {
     status: "ignored_signal";
@@ -330,6 +332,19 @@ export const matchStartGateSignal = async ({
     signals: athleteSignals,
   });
 
+  const cleanGateId = canonicalEmitId(signal.id) || signal.seq.toString();
+  const startEvent: StartOverrideEvent = {
+    v: 1,
+    op: "start",
+    id: `gate-match:${signal.timer}:${cleanGateId}`,
+    ns: signal.ns.toString(),
+    at: Temporal.Now.instant().toString(),
+    by: `emit:${signal.timer}`,
+    src: "photocell",
+    athleteId: updatedStarter.id,
+    ...(updatedStarter.bib !== undefined ? { bib: updatedStarter.bib } : {}),
+  };
+
   if (!options?.dryRun) {
     await storage.updateRaceGateSignalMatch(race.id, signal.timer, signal.id, {
       athleteId: updatedStarter.id,
@@ -337,6 +352,7 @@ export const matchStartGateSignal = async ({
     });
     await storage.saveRaceAthlete(race.id, updatedStarter);
     await storage.saveRaceResult(result);
+    await storage.saveRaceEvent(race.id, startEvent);
   }
 
   return {
@@ -346,6 +362,7 @@ export const matchStartGateSignal = async ({
     alreadyMatched: false,
     starter: updatedStarter,
     result,
+    startEvent,
   };
 };
 

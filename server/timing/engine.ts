@@ -19,6 +19,7 @@ import type {
 } from "../storage/types.ts";
 import type { EmitStation, Race, Starter, Timer } from "../types.ts";
 import type { LiveEventBus, LivePassEvent } from "./live_bus.ts";
+import { reduceRaceStateFromStorage } from "./reduce_race.ts";
 
 export interface CalendarDateParts {
   year: number;
@@ -250,15 +251,22 @@ export const computeAthleteResult = ({
 
   const usedIndices = new Set<number>();
   let prevNs = startNs ?? 0n;
-  let prevTimerNorm: string | null = null;
-  const MIN_SAME_STATION_LAP_NS = 30_000_000_000n; // 30s debounce for dual-chip / double-read on same loop
+  let prevStationIds: Set<string> | null = null;
+  const MIN_SAME_STATION_LAP_NS = 30_000_000_000n; // 30s debounce for dual-chip / parallel backup loops on same station
+
+  const stationIdSetFor = (spec: { ids?: readonly (string | number)[] }) => {
+    const s = new Set<string>();
+    for (const rawId of spec.ids ?? []) {
+      s.add(String(rawId));
+      s.add(normalizeTimerId(String(rawId)));
+    }
+    return s;
+  };
+
+  const groupTimerIdSets = groupTimers.map((gt) => stationIdSetFor(gt));
 
   const passes: RacePassRecord[] = groupTimers.map((timerSpec, specIdx) => {
-    const stationIds = new Set<string>();
-    for (const rawId of timerSpec.ids ?? []) {
-      stationIds.add(String(rawId));
-      stationIds.add(normalizeTimerId(String(rawId)));
-    }
+    const stationIds = groupTimerIdSets[specIdx];
 
     const laterFinishSpecs = timerSpec.role !== "finish"
       ? groupTimers.slice(specIdx + 1).filter((gt) => gt.role === "finish")
@@ -273,6 +281,38 @@ export const computeAthleteResult = ({
         ? finishSignals.find((s) => s.ns > prevNs)
         : undefined;
 
+    // If this intermediate split shares a station with a later finish (multi-lap course),
+    // also bound it before any unused signal on a *subsequent distinct* intermediate split
+    // so a missed lap cannot greedily steal the final finish crossing.
+    let upperBoundLaterSplitNs: bigint | undefined;
+    if (sharesTimerWithLaterFinish) {
+      for (let laterIdx = specIdx + 1; laterIdx < groupTimers.length; laterIdx++) {
+        if (groupTimers[laterIdx].role === "finish") break;
+        const laterIds = groupTimerIdSets[laterIdx];
+        const overlapsCurrent = [...laterIds].some((id) => stationIds.has(id));
+        if (overlapsCurrent) continue;
+        for (let i = 0; i < afterStart.length; i++) {
+          if (usedIndices.has(i)) continue;
+          const sig = afterStart[i];
+          const sigNorm = normalizeTimerId(sig.timer);
+          const sameAsPrev = prevStationIds !== null &&
+            (prevStationIds.has(sig.timer) || prevStationIds.has(sigNorm));
+          const minLaterNs = sameAsPrev
+            ? prevNs + MIN_SAME_STATION_LAP_NS
+            : prevNs + 1n;
+          if (
+            sig.ns >= minLaterNs &&
+            (laterIds.has(sig.timer) || laterIds.has(sigNorm))
+          ) {
+            if (upperBoundLaterSplitNs === undefined || sig.ns < upperBoundLaterSplitNs) {
+              upperBoundLaterSplitNs = sig.ns;
+            }
+            break;
+          }
+        }
+      }
+    }
+
     let matchIdx = -1;
     for (let i = 0; i < afterStart.length; i++) {
       if (usedIndices.has(i)) continue;
@@ -280,8 +320,13 @@ export const computeAthleteResult = ({
       if (upperBoundFinishSig && sig.ns >= upperBoundFinishSig.ns) {
         break;
       }
+      if (upperBoundLaterSplitNs !== undefined && sig.ns >= upperBoundLaterSplitNs) {
+        break;
+      }
       const sigNorm = normalizeTimerId(sig.timer);
-      const minAllowedNs = prevTimerNorm !== null && sigNorm === prevTimerNorm
+      const isSameStationAsPrev = prevStationIds !== null &&
+        (prevStationIds.has(sig.timer) || prevStationIds.has(sigNorm));
+      const minAllowedNs = isSameStationAsPrev
         ? prevNs + MIN_SAME_STATION_LAP_NS
         : prevNs + 1n;
       if (
@@ -298,7 +343,7 @@ export const computeAthleteResult = ({
       usedIndices.add(matchIdx);
       passSig = afterStart[matchIdx];
       prevNs = passSig.ns;
-      prevTimerNorm = normalizeTimerId(passSig.timer);
+      prevStationIds = stationIds;
     }
 
     const elapsedIso = startNs !== null && passSig
@@ -479,6 +524,33 @@ export type ProcessIncidentOutcome =
     signal: GateSignal & { raceId: string };
   };
 
+export const isSignalWithinRaceDates = (
+  race: Race,
+  ns: bigint,
+): boolean => {
+  if (!race.active?.from) return true;
+  try {
+    const timeZone = race.active.timeZone || "Europe/Oslo";
+    const fromDate = toZonedDateTime(race.active.from, timeZone).toPlainDate();
+    const untilDate = race.active.until
+      ? toZonedDateTime(race.active.until, timeZone).toPlainDate()
+      : fromDate;
+    const endDate = Temporal.PlainDate.compare(untilDate, fromDate) >= 0
+      ? untilDate
+      : fromDate;
+    const windowStartNs = fromDate
+      .toZonedDateTime({ timeZone, plainTime: "00:00:00" })
+      .epochNanoseconds;
+    const windowEndNs = endDate
+      .add({ days: 1 })
+      .toZonedDateTime({ timeZone, plainTime: "00:00:00" })
+      .epochNanoseconds;
+    return ns >= windowStartNs && ns < windowEndNs;
+  } catch {
+    return true;
+  }
+};
+
 export const processIncidentIntoSignals = async ({
   race,
   incident,
@@ -498,7 +570,7 @@ export const processIncidentIntoSignals = async ({
   const emit = parseEmitText(originalMessage);
   const parsed = timeSignalFromEmit(emit, race.active.timeZone || "Europe/Oslo");
 
-  if (!parsed) {
+  if (!parsed || !isSignalWithinRaceDates(race, parsed.ns)) {
     return { kind: "ignored", inserted: false };
   }
 
@@ -590,37 +662,23 @@ export const recomputeRaceResults = async (
   storage: StorageBackend,
   athleteId?: string,
 ): Promise<RaceResultRecord[]> => {
-  const athletes = await storage.listRaceAthletes(race.id, athleteId);
+  const athletes = await storage.listRaceAthletes(race.id);
   if (athletes.length === 0) return [];
 
-  const signalsByTag = new Map<string, TimeSignal[]>();
-  if (athleteId === undefined) {
-    const allSignals = await storage.listRaceTagSignals(race.id);
-    for (const sig of allSignals) {
-      const list = signalsByTag.get(sig.tag) ?? [];
-      list.push(sig);
-      signalsByTag.set(sig.tag, list);
-    }
-  }
+  const reduced = await reduceRaceStateFromStorage(race, storage, {
+    athletes,
+    includeGates: false,
+    includeLiveEvents: false,
+  });
+
+  const targets = athleteId !== undefined
+    ? reduced.athletes.filter((a) => a.id === athleteId)
+    : reduced.athletes;
 
   const results: RaceResultRecord[] = [];
-  for (const athlete of athletes) {
-    const athleteSignals: TimeSignal[] = [];
-    for (const tag of new Set(athlete.tags ?? [])) {
-      const tagKey = String(tag);
-      if (athleteId === undefined) {
-        athleteSignals.push(...(signalsByTag.get(tagKey) ?? []));
-      } else {
-        athleteSignals.push(
-          ...(await storage.listRaceTagSignals(race.id, tagKey)),
-        );
-      }
-    }
-    const result = computeAthleteResult({
-      race,
-      athlete,
-      signals: athleteSignals,
-    });
+  for (const athlete of targets) {
+    const result = reduced.resultsByAthleteId.get(athlete.id);
+    if (!result) continue;
     await storage.saveRaceResult(result);
     results.push(result);
   }

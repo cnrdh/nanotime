@@ -316,12 +316,18 @@ export class T0Live extends LitElement {
       );
       this.#machine = machine;
       this.#machineCursor = 0;
+      let lastRebuildGen = machine.rebuildGeneration;
 
       const syncFromMachine = () => {
         this.#connected = machine.connected;
         const events = machine.events;
-        // If a retroactive void/tag/start rebuilt machine.events, reset cursor cleanly
-        if (events.length < this.#machineCursor) {
+        // If a retroactive void/tag/start/gate or out-of-order pass rebuilt machine.events,
+        // reset cursor cleanly even if the event count stayed the same.
+        if (
+          machine.rebuildGeneration !== lastRebuildGen ||
+          events.length < this.#machineCursor
+        ) {
+          lastRebuildGen = machine.rebuildGeneration;
           this.#received.clear();
           this.#messages = new Map();
           this.#messagesByGroup = new Map();

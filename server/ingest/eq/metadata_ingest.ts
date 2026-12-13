@@ -71,11 +71,14 @@ export class FetchEqMetadataClient implements EqMetadataClient {
   }
 }
 
-const parsePlannedStartTime = (raw: unknown): string => {
+const parsePlannedStartTime = (
+  raw: unknown,
+  timeZone = "Europe/Oslo",
+): string => {
   if (raw instanceof Date) {
     if (Number.isNaN(raw.getTime())) return "";
     return Temporal.Instant.fromEpochMilliseconds(raw.getTime())
-      .toZonedDateTimeISO("UTC")
+      .toZonedDateTimeISO(timeZone)
       .toPlainTime()
       .round({ smallestUnit: "second", roundingMode: "trunc" })
       .toString();
@@ -85,20 +88,24 @@ const parsePlannedStartTime = (raw: unknown): string => {
   if (!trimmed || trimmed.startsWith("0001-01-01")) return "";
 
   const normalized = trimmed.replace(" ", "T");
-  try {
-    return Temporal.PlainTime.from(normalized)
-      .round({ smallestUnit: "second", roundingMode: "trunc" })
-      .toString();
-  } catch {
+  // When Starttid carries an explicit UTC Z or offset, convert to the race's local timezone first!
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(normalized)) {
     try {
       return Temporal.Instant.from(normalized)
-        .toZonedDateTimeISO("UTC")
+        .toZonedDateTimeISO(timeZone)
         .toPlainTime()
         .round({ smallestUnit: "second", roundingMode: "trunc" })
         .toString();
     } catch {
       return "";
     }
+  }
+  try {
+    return Temporal.PlainTime.from(normalized)
+      .round({ smallestUnit: "second", roundingMode: "trunc" })
+      .toString();
+  } catch {
+    return "";
   }
 };
 
@@ -119,6 +126,7 @@ const contestantHasGateStarttid = (contestant: EqContestantInput): boolean => {
 
 export const starterFromEqContestant = (
   contestant: EqContestantInput,
+  timeZone = "Europe/Oslo",
 ): Starter | null => {
   if (!contestant || typeof contestant !== "object") return null;
   if (contestant.Status && contestant.Status.Visible === false) return null;
@@ -137,7 +145,7 @@ export const starterFromEqContestant = (
   const etappeEntries = Object.values(contestant.EtappeDeltaker ?? {});
   let startplanned = "";
   for (const et of etappeEntries) {
-    const parsed = parsePlannedStartTime(et?.Starttid);
+    const parsed = parsePlannedStartTime(et?.Starttid, timeZone);
     if (parsed) {
       startplanned = parsed;
       break;
@@ -219,15 +227,25 @@ export const ingestEqMetadata = async (
     client.getContestants(eventId),
   ]);
 
-  const race = raceFromEqEvent(eqEvent, raceId);
+  const existingRace = await storage.getRace(raceId);
+  const incomingRace = raceFromEqEvent(eqEvent, raceId);
+  const race: Race = {
+    ...incomingRace,
+    ...(existingRace?.timing !== undefined ? { timing: existingRace.timing } : {}),
+    ...(existingRace?.signalChunks !== undefined
+      ? { signalChunks: existingRace.signalChunks }
+      : {}),
+    ...(existingRace?.dbUrl !== undefined ? { dbUrl: existingRace.dbUrl } : {}),
+  };
   await storage.saveRace(race);
 
+  const raceTimeZone = race.active?.timeZone || "Europe/Oslo";
   const existingAthletes = await storage.listRaceAthletes(race.id);
   const existingById = new Map(existingAthletes.map((a) => [a.id, a]));
 
   const starters: Starter[] = [];
   for (const contestant of Object.values(contestantsMap ?? {})) {
-    const incoming = starterFromEqContestant(contestant);
+    const incoming = starterFromEqContestant(contestant, raceTimeZone);
     if (!incoming) continue;
     if (onlyWithBib && (!incoming.bib || incoming.bib <= 0)) continue;
     const existing = existingById.get(incoming.id);

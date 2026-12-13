@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import type { TimeSignal } from "../kv/time_signal.ts";
 import { createStorage, type StorageKind } from "../storage/factory.ts";
 import type { RaceResultRecord, StorageBackend } from "../storage/types.ts";
-import { computeAthleteResult } from "../timing/engine.ts";
+import { reduceRaceStateFromStorage } from "../timing/reduce_race.ts";
 import { findTodaysActiveRaces } from "./poll_race.ts";
 import {
   compareNanotimeVsEq,
@@ -343,40 +343,32 @@ export const runVerifyCli = async (
     }
 
     const athletes = await storage.listRaceAthletes(race.id);
-    const storedResults = await storage.listRaceResults(race.id);
+    const [reduced, storedResults] = await Promise.all([
+      reduceRaceStateFromStorage(race, storage, {
+        athletes,
+        includeGates: false,
+        includeLiveEvents: false,
+      }),
+      storage.listRaceResults(race.id),
+    ]);
     const storedByAthleteId = new Map<string, RaceResultRecord>(
       storedResults.map((r) => [r.athleteId, r]),
     );
-
-    const signalsByTag = new Map<string, TimeSignal[]>();
-    const allSignals = await storage.listRaceTagSignals(race.id);
-    for (const sig of allSignals) {
-      const list = signalsByTag.get(sig.tag) ?? [];
-      list.push(sig);
-      signalsByTag.set(sig.tag, list);
-    }
 
     const nanotimeResults: RaceResultRecord[] = [];
     const seenAthleteIds = new Set<string>();
 
     for (const athlete of athletes) {
       seenAthleteIds.add(athlete.id);
-      const athleteSignals: TimeSignal[] = [];
-      for (const tag of new Set(athlete.tags ?? [])) {
-        athleteSignals.push(...(signalsByTag.get(String(tag)) ?? []));
-      }
+      const activeCount = reduced.activeSignalCountByAthleteId.get(athlete.id) ?? 0;
+      const touched = reduced.touchedAthleteIds.has(athlete.id);
       const stored = storedByAthleteId.get(athlete.id);
-      if (athleteSignals.length === 0 && stored && !athlete.status) {
+      if (activeCount === 0 && !touched && stored && !athlete.status) {
         nanotimeResults.push(stored);
         continue;
       }
-      nanotimeResults.push(
-        computeAthleteResult({
-          race,
-          athlete,
-          signals: athleteSignals,
-        }),
-      );
+      const res = reduced.resultsByAthleteId.get(athlete.id);
+      if (res) nanotimeResults.push(res);
     }
 
     for (const stored of storedResults) {

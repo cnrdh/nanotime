@@ -113,13 +113,29 @@ const formatClockAndServerTs = (ns: bigint, timeZone: string) => {
   return { clock, serverTs };
 };
 
+export const canonicalEmitId = (rawId: string | undefined | null): string => {
+  if (!rawId) return "";
+  const s = String(rawId).trim();
+  if (!s) return "";
+  return s.startsWith("emit:") ? s.slice(5) : s;
+};
+
+const syntheticEmitBangId = (
+  rawId: string | undefined | null,
+  seq: bigint,
+): string => {
+  const clean = canonicalEmitId(rawId);
+  if (/^[1-9]\d*$/.test(clean)) return clean;
+  // Emit `!` incident ID must be a positive integer (> 0); shift 0-based seq to 1
+  return seq > 0n ? seq.toString() : "1";
+};
+
 export const synthesizeEmitTagLine = (
   sig: TimeSignal,
   timeZone: string,
 ): string => {
   const { clock, serverTs } = formatClockAndServerTs(sig.ns, timeZone);
-  const rawId = sig.id ? String(sig.id) : "";
-  const id = /^\d+$/.test(rawId) ? rawId : String(sig.seq);
+  const id = syntheticEmitBangId(sig.id, sig.seq);
   const code = sig.code ?? 0;
   return `!${id}\tY${sig.timer}\tBM\tE${clock}\tN${sig.tag}\tC${code}\tM${sig.seq}\tz${serverTs}`;
 };
@@ -129,8 +145,7 @@ export const synthesizeEmitGateLine = (
   timeZone: string,
 ): string => {
   const { clock, serverTs } = formatClockAndServerTs(sig.ns, timeZone);
-  const rawId = sig.id ? String(sig.id) : "";
-  const id = /^\d+$/.test(rawId) ? rawId : String(sig.seq);
+  const id = syntheticEmitBangId(sig.id, sig.seq);
   return `!${id}\tY${sig.timer}\tBP\tF${sig.prefix[0]}-${sig.prefix[1]} ${clock}\tC${sig.code}\tM${sig.seq}\tz${serverTs}`;
 };
 
@@ -155,9 +170,10 @@ export const emitLineToSignalEvent = (
 
   const at = opts.recordedAt ?? isoUtcFromNs(sig.ns);
   const by = `emit:${sig.timer}`;
+  const cleanId = canonicalEmitId(sig.id);
   if ("tag" in sig) {
-    const id = sig.id
-      ? `emit:${sig.timer}:${sig.id}`
+    const id = cleanId
+      ? `emit:${sig.timer}:${cleanId}`
       : `emit:${sig.timer}:${sig.tag}:${sig.seq}`;
     return {
       v: 1,
@@ -175,8 +191,8 @@ export const emitLineToSignalEvent = (
     };
   }
 
-  const id = sig.id
-    ? `emit:${sig.timer}:${sig.id}`
+  const id = cleanId
+    ? `emit:${sig.timer}:${cleanId}`
     : `emit:${sig.timer}:gate:${sig.seq}`;
   return {
     v: 1,

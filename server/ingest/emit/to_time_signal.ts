@@ -85,6 +85,9 @@ export const tagSignalFromEmit = (
   const { Y, M, N, C, z, E } = emit as Partial<EmitTagMessage>;
   const emitId = (emit as Partial<EmitTagMessage>)["!"];
 
+  // Optional `C` (Emit post code) may be omitted or an empty tab (`\tC\t` -> NaN) on some start/pass stations.
+  const hasExplicitCode = C !== undefined && !Number.isNaN(C);
+
   if (
     typeof emitId !== "number" ||
     !Number.isSafeInteger(emitId) ||
@@ -98,7 +101,7 @@ export const tagSignalFromEmit = (
     typeof N !== "number" ||
     !Number.isSafeInteger(N) ||
     N <= 0 ||
-    (C !== undefined &&
+    (hasExplicitCode &&
       (typeof C !== "number" || !Number.isSafeInteger(C) || C < 0))
   ) {
     return null;
@@ -114,7 +117,7 @@ export const tagSignalFromEmit = (
     ns,
     seq: BigInt(M),
   };
-  if (typeof C === "number" && Number.isInteger(C)) {
+  if (hasExplicitCode && typeof C === "number" && Number.isInteger(C)) {
     signal.code = C;
   }
   return signal;
@@ -134,6 +137,7 @@ export const gateTypeStatusRegex = /(?<start_finish>[01])-(?<status>[01])\s/;
 export const extractPlainDateTime = (
   _time: string | undefined | null,
   _date: string | undefined | null,
+  timeZone?: string,
 ): Temporal.PlainDateTime | null => {
   if (typeof _time !== "string" || typeof _date !== "string") {
     return null;
@@ -156,24 +160,44 @@ export const extractPlainDateTime = (
   const milli = msec ? Number(msec.padEnd(3, "0")) : 0;
 
   try {
-    let date = Temporal.PlainDate.from(trimmedDate);
+    const normalizedDate = trimmedDate.replace(" ", "T");
+    const hasTimeInZ = /[T ]\d{2}:\d{2}/.test(trimmedDate);
+    const hasOffsetOrZ = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(normalizedDate);
+
+    let zDt: Temporal.PlainDateTime | null = null;
+    let date: Temporal.PlainDate;
+
+    if (hasTimeInZ && hasOffsetOrZ) {
+      const zdt = Temporal.Instant.from(normalizedDate).toZonedDateTimeISO(
+        timeZone || "UTC",
+      );
+      zDt = zdt.toPlainDateTime();
+      date = zDt.toPlainDate();
+    } else if (hasTimeInZ) {
+      zDt = Temporal.PlainDateTime.from(normalizedDate);
+      date = zDt.toPlainDate();
+    } else {
+      date = Temporal.PlainDate.from(normalizedDate);
+    }
+
     const time = Temporal.PlainTime.from(
       { hour, minute, second, millisecond: milli },
       { overflow: "reject" },
     );
     let candidate = date.toPlainDateTime(time);
 
-    // Guard midnight transit rollover when server timestamp `z` includes time
-    // (e.g., incident E=23:59:58 arrives at server z=next-day 00:00:01).
-    if (/[T ]\d{2}:\d{2}/.test(trimmedDate)) {
-      const zDt = Temporal.PlainDateTime.from(trimmedDate.replace(" ", "T"));
+    // Guard midnight transit rollover when server timestamp `z` includes time:
+    // - Incident E=23:59:58 arriving at server z=next-day 00:00:01 (candidate >12h in future -> -1 day)
+    // - Clock skew E=00:00:01 arriving at server z=prev-day 23:59:59 (candidate >23h behind -> +1 day)
+    //   Note: threshold is -23h (not -12h) so same-day offline uploads delayed 12-23h stay on race day!
+    if (zDt) {
       const diffSeconds = zDt.until(candidate, {
         largestUnit: "seconds",
       }).seconds;
       if (diffSeconds > 12 * 3600) {
         date = date.subtract({ days: 1 });
         candidate = date.toPlainDateTime(time);
-      } else if (diffSeconds < -12 * 3600) {
+      } else if (diffSeconds < -23 * 3600) {
         date = date.add({ days: 1 });
         candidate = date.toPlainDateTime(time);
       }
@@ -190,7 +214,7 @@ export const extractNsFromEmit = (
   _date: string | undefined | null,
   timeZone: string,
 ): bigint | null => {
-  const dt = extractPlainDateTime(_time, _date);
+  const dt = extractPlainDateTime(_time, _date, timeZone);
   if (!dt) return null;
   try {
     return dt.toZonedDateTime(timeZone).epochNanoseconds;

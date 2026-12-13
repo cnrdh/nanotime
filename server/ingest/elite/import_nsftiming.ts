@@ -223,20 +223,41 @@ export const importNsfTimingRace = async ({
   const rawAthletes = await fetchJson<NonNullable<NsfStartlistEntry["Athlete"]>[]>(
     `/api/livePG/GetAthletes/${nsfId}`,
   );
-  const startlistPage = await fetchJson<{
-    TotalCount: number;
-    PageSize: number;
-    Data: NsfStartlistEntry[];
-  }>(`/api/livePG/GetStartlist/${nsfId}`).catch(() => ({
-    TotalCount: 0,
-    PageSize: 50,
-    Data: [] as NsfStartlistEntry[],
-  }));
+  // Fetch all startlist pages (NSF Timing paginates GetStartlist at 50/page by default)
+  const startlistEntries: NsfStartlistEntry[] = [];
   const startlistByAthId = new Map<string, NsfStartlistEntry>();
-  for (const e of startlistPage.Data ?? []) {
-    startlistByAthId.set(e.AthleteID, e);
+  try {
+    let page = 1;
+    let totalCount = Infinity;
+    const maxPages = 100;
+    while (startlistEntries.length < totalCount && page <= maxPages) {
+      const sep = page === 1 ? "" : `?page=${page}`;
+      const startlistPage = await fetchJson<{
+        TotalCount?: number;
+        PageSize?: number;
+        Data?: NsfStartlistEntry[];
+      }>(`/api/livePG/GetStartlist/${nsfId}${sep}`);
+      const rows = startlistPage.Data ?? [];
+      if (typeof startlistPage.TotalCount === "number") {
+        totalCount = startlistPage.TotalCount;
+      } else {
+        totalCount = rows.length;
+      }
+      if (rows.length === 0) break;
+      let addedOnPage = 0;
+      for (const e of rows) {
+        if (!startlistByAthId.has(e.AthleteID)) {
+          startlistByAthId.set(e.AthleteID, e);
+          startlistEntries.push(e);
+          addedOnPage++;
+        }
+      }
+      if (addedOnPage === 0) break;
+      page++;
+    }
+  } catch {
+    // Future race without startlist yet
   }
-  const startlistEntries = startlistPage.Data ?? [];
 
   // Fetch all times (best-effort; future races may return empty object)
   let timesByLevel: Record<string, Record<string, NsfTimeEntry[]>> = {};
@@ -352,10 +373,28 @@ export const importNsfTimingRace = async ({
     .filter((s): s is string => Boolean(s && !s.startsWith("0001-")))
     .sort();
   const firstStartStr = startTimes[0] ?? `${raceDateStr}T10:00:00`;
+  const lastStartStr = startTimes.at(-1) ?? firstStartStr;
   const fromZdt = Temporal.PlainDateTime.from(firstStartStr).toZonedDateTime(
     timeZone,
   );
-  const untilZdt = fromZdt.add({ hours: 6 });
+  const lastStartPlus4h = Temporal.PlainDateTime.from(lastStartStr)
+    .toZonedDateTime(timeZone)
+    .add({ hours: 4 });
+  const minUntilZdt = fromZdt.add({ hours: 6 });
+  let untilZdt = Temporal.ZonedDateTime.compare(lastStartPlus4h, minUntilZdt) > 0
+    ? lastStartPlus4h
+    : minUntilZdt;
+  if (rawRace.ToDate && !rawRace.ToDate.startsWith("0001-")) {
+    try {
+      const toEnd = Temporal.PlainDate.from(rawRace.ToDate.slice(0, 10))
+        .toZonedDateTime({ timeZone, plainTime: "23:59:59" });
+      if (Temporal.ZonedDateTime.compare(toEnd, untilZdt) > 0) {
+        untilZdt = toEnd;
+      }
+    } catch {
+      // ignore unparseable ToDate
+    }
+  }
 
   const race: Race = {
     id: raceId,
@@ -490,6 +529,9 @@ export const importNsfTimingRace = async ({
       }
     }
 
+    const isDisqualifiedOrDnf = starter.status === "DNS" ||
+      starter.status === "DNF" ||
+      starter.status === "DSQ";
     const record: RaceResultRecord = {
       raceId: race.id,
       athleteId: starter.id,
@@ -497,9 +539,9 @@ export const importNsfTimingRace = async ({
       status: starter.status ?? (usedNs !== null ? "FIN" : "STARTED"),
       startSource: starter.start !== undefined ? "gate" : "planned",
       startNs,
-      finishNs,
-      usedNs,
-      usedDurationIso,
+      finishNs: isDisqualifiedOrDnf ? null : finishNs,
+      usedNs: isDisqualifiedOrDnf ? null : usedNs,
+      usedDurationIso: isDisqualifiedOrDnf ? null : usedDurationIso,
       passes,
       updatedAt: Temporal.Now.instant().toString(),
     };

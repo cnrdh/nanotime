@@ -2,9 +2,9 @@ import type { Context } from "hono";
 import { stringify } from "../helpers/json.ts";
 import type { TimeSignal } from "../kv/time_signal.ts";
 import {
-  computeAthleteResult,
   listLivePassEventsFromStorage,
 } from "../timing/engine.ts";
+import { reduceRaceStateFromStorage } from "../timing/reduce_race.ts";
 import type { Race, SignalChunk } from "../types.ts";
 import {
   publishRaceSignalChunks,
@@ -88,31 +88,26 @@ export const buildRaceTimesNdjson = async (
   const athletes = await storage.listRaceAthletes(race.id);
   if (athletes.length === 0) return "";
 
-  const [allSignals, storedResults] = await Promise.all([
-    storage.listRaceTagSignals(race.id),
+  const [reduced, storedResults] = await Promise.all([
+    reduceRaceStateFromStorage(race, storage, {
+      athletes,
+      includeGates: false,
+      includeLiveEvents: false,
+    }),
     storage.listRaceResults(race.id),
   ]);
 
-  const signalsByTag = new Map<string, TimeSignal[]>();
-  for (const sig of allSignals) {
-    const list = signalsByTag.get(sig.tag) ?? [];
-    list.push(sig);
-    signalsByTag.set(sig.tag, list);
-  }
   const storedResultsByAthlete = new Map<string, RaceResultRecord>(
     storedResults.map((r) => [r.athleteId, r]),
   );
 
   const lines: string[] = [];
   for (const athlete of athletes) {
-    const athleteSignals: TimeSignal[] = [];
-    for (const tag of new Set(athlete.tags ?? [])) {
-      athleteSignals.push(...(signalsByTag.get(String(tag)) ?? []));
-    }
-
+    const activeCount = reduced.activeSignalCountByAthleteId.get(athlete.id) ?? 0;
+    const touched = reduced.touchedAthleteIds.has(athlete.id);
     const stored = storedResultsByAthlete.get(athlete.id);
-    const result = athleteSignals.length > 0 || !stored
-      ? computeAthleteResult({ race, athlete, signals: athleteSignals })
+    const result = activeCount > 0 || touched || !stored
+      ? reduced.resultsByAthleteId.get(athlete.id)!
       : stored;
 
     const start = result.startNs !== null

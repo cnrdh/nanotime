@@ -2,9 +2,8 @@ import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { streamText } from "hono/streaming";
 import { stringify } from "../helpers/json.ts";
-import type { TimeSignal } from "../kv/time_signal.ts";
 import type { RaceResultRecord, StorageBackend } from "../storage/types.ts";
-import { computeAthleteResult } from "../timing/engine.ts";
+import { reduceRaceStateFromStorage } from "../timing/reduce_race.ts";
 
 export const createTimesHandler = (storage: StorageBackend) => {
   return async (c: Context) => {
@@ -16,51 +15,37 @@ export const createTimesHandler = (storage: StorageBackend) => {
     }
 
     const timeZone = race.active.timeZone || "Europe/Oslo";
-    const athletes = await storage.listRaceAthletes(raceid, athleteid);
+    const allAthletes = await storage.listRaceAthletes(raceid);
+    const targetAthletes = athleteid !== undefined
+      ? allAthletes.filter((a) => a.id === athleteid)
+      : allAthletes;
 
-    const signalsByTag = new Map<string, TimeSignal[]>();
-    const storedResultsByAthlete = new Map<string, RaceResultRecord>();
-
-    if (athletes.length > 0) {
-      const [allSignals, storedResults] = await Promise.all([
-        athleteid === undefined
-          ? storage.listRaceTagSignals(raceid)
-          : Promise.resolve<TimeSignal[] | null>(null),
+    const [reduced, storedResults] = targetAthletes.length > 0
+      ? await Promise.all([
+        reduceRaceStateFromStorage(race, storage, {
+          athletes: allAthletes,
+          includeGates: false,
+          includeLiveEvents: false,
+        }),
         storage.listRaceResults(raceid),
-      ]);
+      ])
+      : [null, [] as RaceResultRecord[]];
 
-      if (allSignals) {
-        for (const sig of allSignals) {
-          const list = signalsByTag.get(sig.tag) ?? [];
-          list.push(sig);
-          signalsByTag.set(sig.tag, list);
-        }
-      }
-      for (const res of storedResults) {
-        storedResultsByAthlete.set(res.athleteId, res);
-      }
-    }
+    const storedResultsByAthlete = new Map<string, RaceResultRecord>(
+      storedResults.map((r) => [r.athleteId, r]),
+    );
 
     return streamText(c, async (stream) => {
       const isSingle = athleteid !== undefined;
       const lines: string[] = [];
 
-      for (const athlete of athletes) {
-        const athleteSignals: TimeSignal[] = [];
-        for (const tag of new Set(athlete.tags ?? [])) {
-          const tagKey = String(tag);
-          if (!isSingle) {
-            athleteSignals.push(...(signalsByTag.get(tagKey) ?? []));
-          } else {
-            athleteSignals.push(
-              ...(await storage.listRaceTagSignals(raceid, tagKey)),
-            );
-          }
-        }
-
+      for (const athlete of targetAthletes) {
+        if (!reduced) continue;
+        const activeCount = reduced.activeSignalCountByAthleteId.get(athlete.id) ?? 0;
+        const touched = reduced.touchedAthleteIds.has(athlete.id);
         const stored = storedResultsByAthlete.get(athlete.id);
-        const result = athleteSignals.length > 0 || !stored
-          ? computeAthleteResult({ race, athlete, signals: athleteSignals })
+        const result = activeCount > 0 || touched || !stored
+          ? reduced.resultsByAthleteId.get(athlete.id)!
           : stored;
 
         const start = isSingle && result.startNs !== null
@@ -93,27 +78,35 @@ export const createTimesHandler = (storage: StorageBackend) => {
         let allSignals: unknown[] | undefined;
 
         if (isSingle) {
-          const sortedAllSignals = [...athleteSignals]
-            .sort((a, b) =>
-              a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0
-            );
+          const auditSignals = reduced.auditSignalsByAthleteId.get(athlete.id) ?? [];
 
-          times = sortedAllSignals
-            .filter((s) => result.startNs === null || s.ns > result.startNs)
+          times = auditSignals
+            .filter((s) =>
+              !s.voided &&
+              (result.startNs === null || BigInt(s.ns) > result.startNs)
+            )
             .map((s) => ({
               timer: s.timer,
-              tag: s.tag,
-              ns: s.ns,
-              z: new Temporal.ZonedDateTime(s.ns, timeZone),
+              tag: s.tag ?? "",
+              ns: BigInt(s.ns),
+              z: new Temporal.ZonedDateTime(BigInt(s.ns), timeZone),
             }));
 
-          allSignals = sortedAllSignals.map((s) => ({
+          allSignals = auditSignals.map((s) => ({
+            eventId: s.eventId,
             timer: s.timer,
-            tag: s.tag,
-            seq: s.seq,
+            ...(s.tag ? { tag: s.tag } : {}),
+            ...(s.seq !== undefined ? { seq: s.seq } : {}),
             ns: s.ns,
-            time: new Temporal.ZonedDateTime(s.ns, timeZone).toString(),
-            preStart: result.startNs !== null && s.ns <= result.startNs,
+            z: s.z,
+            time: s.z,
+            src: s.src,
+            by: s.by,
+            at: s.at,
+            ...(s.note ? { note: s.note } : {}),
+            ...(s.raw ? { raw: s.raw } : {}),
+            ...(s.voided ? { voided: true } : {}),
+            preStart: result.startNs !== null && BigInt(s.ns) <= result.startNs,
           }));
         }
 

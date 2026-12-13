@@ -1,0 +1,613 @@
+import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
+import type { RaceResultRecord, StorageBackend } from "../storage/types.ts";
+import type { EmitStation, Race, Starter } from "../types.ts";
+import {
+  computeAthleteResult,
+  computePlannedStartNs,
+  resolveStartNs,
+} from "./engine.ts";
+import {
+  canonicalEmitId,
+  compareSignalEvents,
+  type GateSignalEvent,
+  type PassSignalEvent,
+  type RaceSignalEvent,
+} from "./signal_event.ts";
+
+export interface ReducedStationInfo {
+  id: string;
+  name: string;
+  role: string;
+  km?: number;
+}
+
+export interface ReducedLiveEvent {
+  eventId: string;
+  ns: string;
+  UnitId: number;
+  IncidentNumber: number;
+  IncidentTimeStamp: string;
+  used: string | null;
+  src: RaceSignalEvent["src"];
+  by: string;
+  at: string;
+  note?: string;
+  raw?: string;
+  station: ReducedStationInfo;
+  athlete: Starter;
+}
+
+export interface ReducedAthleteSignal {
+  eventId: string;
+  timer: string;
+  tag?: string;
+  ns: string;
+  z: string;
+  seq?: string;
+  src: RaceSignalEvent["src"];
+  by: string;
+  at: string;
+  note?: string;
+  raw?: string;
+  voided?: boolean;
+}
+
+export interface PureGateMatchOptions {
+  /** Maximum allowed deviation (ms) when maxEarlyMs/maxLateMs are omitted. Default: 5000. */
+  maxDeviationMs?: number;
+  maxEarlyMs?: number;
+  maxLateMs?: number;
+  stationSerials?: string[];
+  /** Expected port status `s` in `Fg-s` (`port[1]`). Default: 1 (F0-1). */
+  portStatus?: number;
+}
+
+export interface ReduceRaceStateParams {
+  race: Race;
+  initialStarters: readonly Starter[];
+  events: readonly RaceSignalEvent[];
+  gateOptions?: PureGateMatchOptions;
+  /** When false, skip building the live pass feed (useful for server results-only recompute). Default: true. */
+  includeLiveEvents?: boolean;
+}
+
+export interface ReducedRaceState {
+  signalLog: RaceSignalEvent[];
+  voidedTargets: Set<string>;
+  athletesById: Map<string, Starter>;
+  athletes: Starter[];
+  resultsByAthleteId: Map<string, RaceResultRecord>;
+  auditSignalsByAthleteId: Map<string, ReducedAthleteSignal[]>;
+  activeSignalCountByAthleteId: Map<string, number>;
+  touchedAthleteIds: Set<string>;
+  liveEvents: ReducedLiveEvent[];
+}
+
+const DEFAULT_MAX_DEVIATION_MS = 5000;
+const DEFAULT_PORT_STATUS = 1;
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const pad3 = (n: number) => String(n).padStart(3, "0");
+
+export const zdtIsoFromNs = (ns: bigint, timeZone: string): string =>
+  new Temporal.ZonedDateTime(ns, timeZone).toString();
+
+export const clockFromNs = (ns: bigint, timeZone: string): string => {
+  const z = new Temporal.ZonedDateTime(ns, timeZone);
+  return `${pad2(z.hour)}:${pad2(z.minute)}:${pad2(z.second)}.${pad3(z.millisecond)}`;
+};
+
+const normalizeTimerId = (raw: string): string => {
+  const stripped = raw.startsWith("emit:") ? raw.slice(5) : raw;
+  return stripped.split(":")[0];
+};
+
+const addStationVariants = (set: Set<string>, raw: string): void => {
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  set.add(trimmed);
+  const norm = normalizeTimerId(trimmed);
+  if (norm) set.add(norm);
+};
+
+const resolveAllowedGateStations = (
+  race: Race,
+  stationSerials?: string[],
+): Set<string> => {
+  const allowed = new Set<string>();
+  if (stationSerials !== undefined) {
+    for (const serial of stationSerials) {
+      addStationVariants(allowed, String(serial));
+    }
+    return allowed;
+  }
+  for (const timer of race.timers ?? []) {
+    if (timer.role === "finish" || timer.role === "start") {
+      addStationVariants(allowed, String(timer.id));
+      const serial = (timer as Partial<EmitStation>).serial;
+      if (serial !== undefined && serial !== null) {
+        addStationVariants(allowed, String(serial));
+      }
+    }
+  }
+  return allowed;
+};
+
+const msToNs = (ms: number): bigint => {
+  if (!Number.isFinite(ms) || ms < 0) return 0n;
+  return Number.isInteger(ms)
+    ? BigInt(ms) * 1_000_000n
+    : BigInt(Math.round(ms * 1_000_000));
+};
+
+export const resolveStationInfo = (
+  race: Race,
+  timer?: string,
+  stationHint?: string,
+): ReducedStationInfo => {
+  const timerId = timer ? String(timer) : "";
+  const norm = timerId ? normalizeTimerId(timerId) : "";
+  const raceTimer = (race.timers ?? []).find(
+    (t) =>
+      String(t.id) === timerId ||
+      String(t.id) === norm ||
+      String((t as Partial<EmitStation>).serial ?? "") === norm,
+  );
+  if (raceTimer) {
+    return {
+      id: String(raceTimer.id),
+      name: raceTimer.name || String(raceTimer.id),
+      role: raceTimer.role || "pass",
+    };
+  }
+  for (const g of race.groups ?? []) {
+    for (const gt of g.timers ?? []) {
+      const ids = (gt.ids ?? []).map(String);
+      if (
+        (timerId && (ids.includes(timerId) || ids.includes(norm))) ||
+        (stationHint &&
+          (gt.id === stationHint ||
+            gt.role === stationHint ||
+            gt.name === stationHint))
+      ) {
+        return {
+          id: gt.id ?? ids[0] ?? timerId,
+          name: gt.name,
+          role: gt.role || "pass",
+          ...(gt.km !== undefined ? { km: gt.km } : {}),
+        };
+      }
+    }
+  }
+  if (stationHint === "finish") {
+    return { id: "finish", name: "Mål", role: "finish" };
+  }
+  return {
+    id: timerId || stationHint || "manual",
+    name: stationHint || timerId || "Pass",
+    role: stationHint === "start" ? "start" : "pass",
+  };
+};
+
+export const resolveTimerIdForPass = (
+  race: Race,
+  athlete: Starter,
+  ev: PassSignalEvent,
+): string => {
+  if (ev.timer) return String(ev.timer);
+  const group = (race.groups ?? []).find((g) => g.name === athlete.group);
+  const hint = ev.station ?? "finish";
+  const matchedSpec = (group?.timers ?? []).find(
+    (gt) =>
+      gt.id === hint ||
+      gt.role === hint ||
+      gt.name?.toLowerCase() === hint.toLowerCase(),
+  );
+  if (matchedSpec?.ids?.length) {
+    return String(matchedSpec.ids[0]);
+  }
+  const raceTimer = (race.timers ?? []).find(
+    (t) => t.role === hint || t.id === hint,
+  );
+  if (raceTimer) {
+    return String((raceTimer as Partial<EmitStation>).serial ?? raceTimer.id);
+  }
+  return hint;
+};
+
+/**
+ * Pure, deterministic single-source-of-truth reducer shared by both the
+ * browser `RaceStateMachine` and server result/snapshot/verification paths.
+ *
+ * Guarantees:
+ * - Never mutates `initialStarters` or input `events`.
+ * - Deduplicates events by `ev.id` and sorts canonically via `compareSignalEvents`.
+ * - Replays `tag`, `flag`, `start`, `gate`, and `pass` cleanly from `initialStarters`
+ *   so `op: "void"` genuinely retracts any event type (including `start`, `tag`, `flag`, `gate`, `pass`, and even a prior `void`).
+ * - Applies explicit `op: "start"` overrides before automatic `op: "gate"` matching so
+ *   operator overrides always win and voiding an override restores gate matching.
+ */
+export const reduceRaceState = ({
+  race,
+  initialStarters,
+  events,
+  gateOptions,
+  includeLiveEvents = true,
+}: ReduceRaceStateParams): ReducedRaceState => {
+  const timeZone = race.active?.timeZone || "Europe/Oslo";
+
+  // 1. Deduplicate by event.id and sort canonically
+  const seenIds = new Set<string>();
+  const signalLog: RaceSignalEvent[] = [];
+  for (const ev of events) {
+    if (!ev || !ev.id || seenIds.has(ev.id)) continue;
+    seenIds.add(ev.id);
+    signalLog.push(ev);
+  }
+  signalLog.sort(compareSignalEvents);
+
+  // 2. Resolve active voids (reverse walk so a later void can retract an earlier void)
+  const voidedTargets = new Set<string>();
+  for (let i = signalLog.length - 1; i >= 0; i--) {
+    const ev = signalLog[i];
+    if (ev.op !== "void") continue;
+    if (voidedTargets.has(ev.id)) continue;
+    voidedTargets.add(ev.target);
+  }
+
+  // 3. Deep-copy initial starters into fresh working maps
+  const athletesById = new Map<string, Starter>();
+  const athletesByBib = new Map<number, Starter>();
+  const tagToAthletes = new Map<string, Starter[]>();
+  const touchedAthleteIds = new Set<string>();
+
+  const linkTag = (athlete: Starter, tag: string) => {
+    const key = tag.trim();
+    if (!key) return;
+    const list = tagToAthletes.get(key) ?? [];
+    if (!list.some((x) => x.id === athlete.id)) {
+      list.push(athlete);
+      tagToAthletes.set(key, list);
+    }
+  };
+
+  const unlinkTag = (athlete: Starter, tag: string) => {
+    const key = tag.trim();
+    const list = tagToAthletes.get(key);
+    if (!list) return;
+    const next = list.filter((x) => x.id !== athlete.id);
+    if (next.length > 0) tagToAthletes.set(key, next);
+    else tagToAthletes.delete(key);
+  };
+
+  for (const a of initialStarters) {
+    const copy: Starter = { ...a, tags: [...(a.tags ?? [])] };
+    athletesById.set(copy.id, copy);
+    if (copy.bib !== undefined) athletesByBib.set(copy.bib, copy);
+    for (const tag of copy.tags ?? []) {
+      linkTag(copy, String(tag));
+    }
+  }
+
+  // 4. Pass 1a: Replay non-voided tag, flag, and explicit start overrides in canonical order
+  const activeGateEvents: GateSignalEvent[] = [];
+  for (const ev of signalLog) {
+    if (voidedTargets.has(ev.id)) continue;
+
+    if (ev.op === "tag") {
+      const ath = athletesById.get(ev.athleteId);
+      if (ath) {
+        for (const t of ev.add ?? []) linkTag(ath, t);
+        for (const t of ev.remove ?? []) unlinkTag(ath, t);
+        const tagSet = new Set(ath.tags ?? []);
+        for (const t of ev.add ?? []) tagSet.add(t);
+        for (const t of ev.remove ?? []) tagSet.delete(t);
+        ath.tags = [...tagSet];
+        touchedAthleteIds.add(ath.id);
+      }
+      continue;
+    }
+
+    if (ev.op === "flag") {
+      const ath = athletesById.get(ev.athleteId);
+      if (ath) {
+        if (ev.status === null) delete ath.status;
+        else ath.status = ev.status;
+        touchedAthleteIds.add(ath.id);
+      }
+      continue;
+    }
+
+    if (ev.op === "start") {
+      const ath = athletesById.get(ev.athleteId) ??
+        (ev.bib !== undefined ? athletesByBib.get(ev.bib) : undefined);
+      if (ath) {
+        ath.start = BigInt(ev.ns);
+        touchedAthleteIds.add(ath.id);
+      }
+      continue;
+    }
+
+    if (ev.op === "gate") {
+      activeGateEvents.push(ev);
+    }
+  }
+
+  // 5. Pass 1b: Pure start-gate matching for active op: "gate" events
+  if (activeGateEvents.length > 0) {
+    const portStatus = gateOptions?.portStatus ?? DEFAULT_PORT_STATUS;
+    const allowedStations = resolveAllowedGateStations(
+      race,
+      gateOptions?.stationSerials,
+    );
+    const maxDeviationMs = gateOptions?.maxDeviationMs ?? DEFAULT_MAX_DEVIATION_MS;
+    const maxEarlyNs = msToNs(gateOptions?.maxEarlyMs ?? maxDeviationMs);
+    const maxLateNs = msToNs(gateOptions?.maxLateMs ?? maxDeviationMs);
+
+    const allAthletes = [...athletesById.values()];
+    const startedSet = new Set<string>(
+      allAthletes
+        .filter((s) => s.start !== undefined && s.start !== null)
+        .map((s) => s.id),
+    );
+    const plannedStartCache = new Map<string, bigint | null>();
+    for (const ath of allAthletes) {
+      plannedStartCache.set(ath.id, computePlannedStartNs(race, ath));
+    }
+
+    for (const ev of activeGateEvents) {
+      if (ev.port[0] !== 0 || ev.port[1] !== portStatus) continue;
+      const normTimer = normalizeTimerId(ev.timer);
+      if (!allowedStations.has(ev.timer) && !allowedStations.has(normTimer)) {
+        continue;
+      }
+
+      const gateNs = BigInt(ev.ns);
+      let best: { athlete: Starter; absNs: bigint } | null = null;
+      let tied = false;
+
+      for (const ath of allAthletes) {
+        if (startedSet.has(ath.id) || ath.start != null) continue;
+        const plannedNs = plannedStartCache.get(ath.id) ?? null;
+        if (plannedNs === null) continue;
+        const deltaNs = gateNs - plannedNs;
+        if (deltaNs < -maxEarlyNs || deltaNs > maxLateNs) continue;
+        const absNs = deltaNs < 0n ? -deltaNs : deltaNs;
+
+        if (!best || absNs < best.absNs) {
+          best = { athlete: ath, absNs };
+          tied = false;
+        } else if (absNs === best.absNs) {
+          tied = true;
+        }
+      }
+
+      if (best && !tied) {
+        best.athlete.start = gateNs;
+        startedSet.add(best.athlete.id);
+        touchedAthleteIds.add(best.athlete.id);
+      }
+    }
+  }
+
+  // 6. Pass 2: Resolve pass events against final tag links & build live feed + audit + results
+  const resolvePassBearers = (ev: PassSignalEvent): Starter[] => {
+    if (ev.athleteId) {
+      const a = athletesById.get(ev.athleteId);
+      return a ? [a] : [];
+    }
+    if (ev.bib !== undefined) {
+      const a = athletesByBib.get(ev.bib);
+      return a ? [a] : [];
+    }
+    if (ev.tag) {
+      return tagToAthletes.get(ev.tag) ?? [];
+    }
+    return [];
+  };
+
+  const signalsByAthlete = new Map<
+    string,
+    { active: TimeSignal[]; audit: ReducedAthleteSignal[] }
+  >();
+  const bucketFor = (athleteId: string) => {
+    let b = signalsByAthlete.get(athleteId);
+    if (!b) {
+      b = { active: [], audit: [] };
+      signalsByAthlete.set(athleteId, b);
+    }
+    return b;
+  };
+
+  const liveEvents: ReducedLiveEvent[] = [];
+
+  for (const ev of signalLog) {
+    if (ev.op !== "pass") continue;
+    const isVoided = voidedTargets.has(ev.id);
+    const bearers = resolvePassBearers(ev);
+    if (bearers.length === 0) continue;
+
+    const nsBig = BigInt(ev.ns);
+    const z = zdtIsoFromNs(nsBig, timeZone);
+    const seqBig = BigInt(ev.seq ?? 0);
+    const station = includeLiveEvents && !isVoided
+      ? resolveStationInfo(race, ev.timer, ev.station)
+      : null;
+
+    for (const athlete of bearers) {
+      const b = bucketFor(athlete.id);
+      const timerId = resolveTimerIdForPass(race, athlete, ev);
+      b.audit.push({
+        eventId: ev.id,
+        timer: timerId,
+        ...(ev.tag ? { tag: ev.tag } : {}),
+        ns: ev.ns,
+        z,
+        ...(ev.seq !== undefined ? { seq: ev.seq } : {}),
+        src: ev.src,
+        by: ev.by,
+        at: ev.at,
+        ...(ev.note ? { note: ev.note } : {}),
+        ...(ev.raw ? { raw: ev.raw } : {}),
+        ...(isVoided ? { voided: true } : {}),
+      });
+
+      if (!isVoided) {
+        touchedAthleteIds.add(athlete.id);
+        b.active.push({
+          tag: ev.tag ?? `manual:${athlete.id}`,
+          timer: timerId,
+          seq: seqBig,
+          ns: nsBig,
+          id: ev.id,
+          ...(ev.code !== undefined ? { code: ev.code } : {}),
+        });
+
+        if (includeLiveEvents && station) {
+          const { startNs } = resolveStartNs(race, athlete);
+          // Skip pre-start warm-up Emit chip reads (manual/camera passes are explicit)
+          if (ev.src === "emit" && startNs !== null && nsBig <= startNs) {
+            continue;
+          }
+          const used = startNs !== null && nsBig >= startNs
+            ? Temporal.Instant.fromEpochNanoseconds(startNs)
+              .until(Temporal.Instant.fromEpochNanoseconds(nsBig), {
+                largestUnit: "hours",
+              })
+              .toString()
+            : null;
+          liveEvents.push({
+            eventId: bearers.length === 1 ? ev.id : `${ev.id}:${athlete.id}`,
+            ns: ev.ns,
+            UnitId: Number(ev.timer ?? 0) || 0,
+            IncidentNumber: Number(ev.seq ?? 0) || 0,
+            IncidentTimeStamp: clockFromNs(nsBig, timeZone),
+            used,
+            src: ev.src,
+            by: ev.by,
+            at: ev.at,
+            ...(ev.note ? { note: ev.note } : {}),
+            ...(ev.raw ? { raw: ev.raw } : {}),
+            station,
+            athlete,
+          });
+        }
+      }
+    }
+  }
+
+  // 7. Compute per-athlete RaceResultRecords
+  const resultsByAthleteId = new Map<string, RaceResultRecord>();
+  const auditSignalsByAthleteId = new Map<string, ReducedAthleteSignal[]>();
+  const activeSignalCountByAthleteId = new Map<string, number>();
+
+  for (const athlete of athletesById.values()) {
+    const bucket = signalsByAthlete.get(athlete.id);
+    const active = bucket?.active ?? [];
+    auditSignalsByAthleteId.set(athlete.id, bucket?.audit ?? []);
+    activeSignalCountByAthleteId.set(athlete.id, active.length);
+    resultsByAthleteId.set(
+      athlete.id,
+      computeAthleteResult({
+        race,
+        athlete,
+        signals: active,
+      }),
+    );
+  }
+
+  const athletes = [...athletesById.values()].sort(
+    (a, b) => (a.bib ?? 0) - (b.bib ?? 0) || a.id.localeCompare(b.id),
+  );
+
+  return {
+    signalLog,
+    voidedTargets,
+    athletesById,
+    athletes,
+    resultsByAthleteId,
+    auditSignalsByAthleteId,
+    activeSignalCountByAthleteId,
+    touchedAthleteIds,
+    liveEvents,
+  };
+};
+
+const isoUtcFromNs = (ns: bigint): string =>
+  Temporal.Instant.fromEpochNanoseconds(ns).toString();
+
+export const timeSignalToPassEvent = (sig: TimeSignal): PassSignalEvent => {
+  const cleanId = canonicalEmitId(sig.id);
+  const id = cleanId
+    ? `emit:${sig.timer}:${cleanId}`
+    : `emit:${sig.timer}:${sig.tag}:${sig.seq}`;
+  return {
+    v: 1,
+    op: "pass",
+    id,
+    ns: sig.ns.toString(),
+    at: isoUtcFromNs(sig.ns),
+    by: `emit:${sig.timer}`,
+    src: "emit",
+    timer: sig.timer,
+    tag: String(sig.tag),
+    ...(sig.code !== undefined ? { code: sig.code } : {}),
+    seq: sig.seq.toString(),
+  };
+};
+
+export const gateSignalToGateEvent = (sig: GateSignal): GateSignalEvent => {
+  const cleanId = canonicalEmitId(sig.id);
+  const id = cleanId
+    ? `emit:${sig.timer}:${cleanId}`
+    : `emit:${sig.timer}:gate:${sig.seq}`;
+  return {
+    v: 1,
+    op: "gate",
+    id,
+    ns: sig.ns.toString(),
+    at: isoUtcFromNs(sig.ns),
+    by: `emit:${sig.timer}`,
+    src: "emit",
+    timer: sig.timer,
+    port: [sig.prefix[0], sig.prefix[1]],
+    code: sig.code,
+    seq: sig.seq.toString(),
+  };
+};
+
+/**
+ * Loads hardware tag/gate signals + immutable operator `race_events` from storage
+ * and runs the exact same `reduceRaceState()` used by the browser client.
+ */
+export const reduceRaceStateFromStorage = async (
+  race: Race,
+  storage: StorageBackend,
+  opts: {
+    athletes?: Starter[];
+    includeGates?: boolean;
+    includeLiveEvents?: boolean;
+    gateOptions?: PureGateMatchOptions;
+  } = {},
+): Promise<ReducedRaceState> => {
+  const [athletes, tagSignals, gateSignals, raceEvents] = await Promise.all([
+    opts.athletes ? Promise.resolve(opts.athletes) : storage.listRaceAthletes(race.id),
+    storage.listRaceTagSignals(race.id),
+    opts.includeGates ? storage.listRaceGateSignals(race.id) : Promise.resolve<GateSignal[]>([]),
+    storage.listRaceEvents(race.id),
+  ]);
+
+  const events: RaceSignalEvent[] = [
+    ...tagSignals.map(timeSignalToPassEvent),
+    ...gateSignals.map(gateSignalToGateEvent),
+    ...raceEvents,
+  ];
+
+  return reduceRaceState({
+    race,
+    initialStarters: athletes,
+    events,
+    gateOptions: opts.gateOptions,
+    includeLiveEvents: opts.includeLiveEvents ?? false,
+  });
+};
