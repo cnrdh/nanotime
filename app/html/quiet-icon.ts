@@ -35,12 +35,22 @@ const ICONS: Record<string, string> = {
     '<path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M11.5 3a17 17 0 0 0 0 18"/><path d="M12.5 3a17 17 0 0 1 0 18"/>',
 };
 
+const ICON_STYLE =
+  ":host{display:inline-grid;place-items:center;width:1em;height:1em;line-height:1}svg{display:block;width:1em;height:1em}";
+
 /**
- * Lightweight inline Tabler icon element replacing `@qbtf/quietui-fork/components/icon/icon.js`.
- * Zero network fetches, zero layout shift, ~2.5 KB brotli total for all 17 icons.
+ * Lightweight inline Tabler icon element using Shadow DOM so mutating the SVG
+ * inside `attributeChangedCallback`/`connectedCallback` never shifts Lit's
+ * light-DOM TreeWalker node indices.
  */
 class QuietIcon extends HTMLElement {
   static observedAttributes = ["name"];
+  #root: ShadowRoot;
+
+  constructor() {
+    super();
+    this.#root = this.attachShadow({ mode: "open" });
+  }
 
   connectedCallback() {
     this.#render();
@@ -54,11 +64,11 @@ class QuietIcon extends HTMLElement {
     const name = this.getAttribute("name") ?? "";
     const paths = ICONS[name];
     if (!paths) {
-      this.innerHTML = "";
+      this.#root.innerHTML = `<style>${ICON_STYLE}</style>`;
       return;
     }
-    this.innerHTML =
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+    this.#root.innerHTML =
+      `<style>${ICON_STYLE}</style><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
   }
 }
 
