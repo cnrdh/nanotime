@@ -11,7 +11,7 @@ import {
 import { fetchT0 } from "../helpers/t0api.ts";
 import { formatDurationHhMmSs } from "../helpers/duration.ts";
 import { t } from "../helpers/language.ts";
-import { chipCheck } from "./filter_bar.ts";
+import { chipCheck, raceSearchBox } from "./filter_bar.ts";
 import type { Race, Starter } from "t0/server/types.ts";
 import type { RaceSignalEvent } from "t0/server/timing/signal_event.ts";
 import {
@@ -326,6 +326,13 @@ export class T0Debug extends LitElement {
   @state()
   accessor #rawVersion = 0;
 
+  get #filtersOpen(): boolean {
+    return this.race?.filters?.filtersOpen ?? true;
+  }
+  set #filtersOpen(filtersOpen: boolean) {
+    this.race?.updateFilters?.({ filtersOpen });
+  }
+
   override createRenderRoot() {
     return this;
   }
@@ -522,152 +529,178 @@ export class T0Debug extends LitElement {
       ? "var(--color-warn)"
       : "var(--color-live)";
 
+    const activeFilters: string[] = [];
+    if (this.#phaseFilter === "pre-start") {
+      activeFilters.push(t("debug.preStart", lang));
+    } else if (this.#phaseFilter === "unknown-chip") {
+      activeFilters.push(t("debug.unknownChip", lang));
+    } else if (this.#phaseFilter === "gate") {
+      activeFilters.push(t("debug.gate", lang));
+    } else if (this.#phaseFilter === "pass") {
+      activeFilters.push(t("debug.pass", lang));
+    } else if (this.#phaseFilter === "finish") {
+      activeFilters.push(t("debug.finish", lang));
+    }
+    if (this.#chipFilter) {
+      activeFilters.push(`#${this.#chipFilter}`);
+    }
+
     return html`
-      <div style="display: grid; gap: 0.75rem;">
-        <div class="t0-debug-pills mono">
-          ${isLive
-            ? html`
-              <button
-                type="button"
-                class="t0-chip"
-                aria-pressed="${isConnected && !this.#paused}"
-                title="${this.#paused ? t("debug.clickToResume", lang) : t("debug.clickToPause", lang)}"
-                @click="${() => {
-                  this.#paused = !this.#paused;
-                  if (!this.#paused && machine) {
-                    this.#lastVersion = -1;
-                    this.#syncFromMachine(machine);
-                  }
-                }}"
-              >
-                <span style="color: ${liveDotColor};">${isConnected ? "●" : "○"}</span>
-                <span>${liveLabel}</span>
-              </button>
-            `
-            : null}
+      ${raceSearchBox({
+        query: this.#query,
+        placeholder: t("debug.filterPlaceholder", lang),
+        activeFilters,
+        filtersOpen: this.#filtersOpen,
+        lang,
+        onInput: (v) => {
+          this.#query = v;
+        },
+        onClear: () => {
+          this.#query = "";
+        },
+        onToggleFilters: () => {
+          this.#filtersOpen = !this.#filtersOpen;
+        },
+      })}
 
-          <button
-            type="button"
-            class="t0-chip"
-            aria-pressed="${this.#phaseFilter === ""}"
-            @click="${() => {
-              this.#phaseFilter = "";
-              this.#chipFilter = "";
-            }}"
-          >
-            <span>${counts.total}</span>
-            <span class="text-muted-foreground">${t("debug.events", lang)}</span>
-          </button>
-
-          ${counts.preStart > 0 || this.#phaseFilter === "pre-start"
-            ? html`
-              <button
-                type="button"
-                class="t0-chip"
-                aria-pressed="${this.#phaseFilter === "pre-start"}"
-                @click="${() => togglePhase("pre-start")}"
-              >
-                <span style="${phaseBadgeStyle("pre-start")}">${counts.preStart}</span>
-                <span>${t("debug.preStart", lang)}</span>
-              </button>
-            `
-            : null}
-
-          ${counts.unknown > 0 || this.#phaseFilter === "unknown-chip"
-            ? html`
-              <button
-                type="button"
-                class="t0-chip"
-                aria-pressed="${this.#phaseFilter === "unknown-chip"}"
-                @click="${() => togglePhase("unknown-chip")}"
-              >
-                <span style="${phaseBadgeStyle("unknown-chip")}">${counts.unknown}</span>
-                <span>${t("debug.unknownChip", lang)}</span>
-              </button>
-            `
-            : null}
-
-          ${counts.gate > 0 || this.#phaseFilter === "gate"
-            ? html`
-              <button
-                type="button"
-                class="t0-chip"
-                aria-pressed="${this.#phaseFilter === "gate"}"
-                @click="${() => togglePhase("gate")}"
-              >
-                <span style="${phaseBadgeStyle("gate")}">${counts.gate}</span>
-                <span>${t("debug.gate", lang)}</span>
-              </button>
-            `
-            : null}
-
-          ${counts.pass > 0 || this.#phaseFilter === "pass"
-            ? html`
-              <button
-                type="button"
-                class="t0-chip"
-                aria-pressed="${this.#phaseFilter === "pass"}"
-                @click="${() => togglePhase("pass")}"
-              >
-                <span>${counts.pass}</span>
-                <span>${t("debug.pass", lang)}</span>
-              </button>
-            `
-            : null}
-
-          ${counts.finish > 0 || this.#phaseFilter === "finish"
-            ? html`
-              <button
-                type="button"
-                class="t0-chip"
-                aria-pressed="${this.#phaseFilter === "finish"}"
-                @click="${() => togglePhase("finish")}"
-              >
-                <span style="${phaseBadgeStyle("finish")}">${counts.finish}</span>
-                <span>${t("debug.finish", lang)}</span>
-              </button>
-            `
-            : null}
-        </div>
-
-        ${this.#phaseFilter === "unknown-chip" && unknownChips.length > 0
+      <div style="display: grid; gap: 0.65rem; margin-top: 0.55rem;">
+        ${this.#filtersOpen
           ? html`
-            <div
-              class="t0-debug-pills mono"
-              role="group"
-              aria-label="${t("debug.colChip", lang)}"
-            >
-              ${unknownChips.map(([chip, count]) => {
-                const pressed = this.#chipFilter === chip;
-                return html`
+            <div class="t0-debug-pills mono">
+              ${isLive
+                ? html`
                   <button
                     type="button"
                     class="t0-chip"
-                    aria-pressed="${pressed}"
+                    aria-pressed="${isConnected && !this.#paused}"
+                    title="${this.#paused ? t("debug.clickToResume", lang) : t("debug.clickToPause", lang)}"
                     @click="${() => {
-                      this.#chipFilter = pressed ? "" : chip;
+                      this.#paused = !this.#paused;
+                      if (!this.#paused && machine) {
+                        this.#lastVersion = -1;
+                        this.#syncFromMachine(machine);
+                      }
                     }}"
                   >
-                    <span>${chip}</span>
-                    <span class="text-muted-foreground">${count}</span>
-                    ${chipCheck(pressed)}
+                    <span style="color: ${liveDotColor};">${isConnected ? "●" : "○"}</span>
+                    <span>${liveLabel}</span>
                   </button>
-                `;
-              })}
+                `
+                : null}
+
+              <button
+                type="button"
+                class="t0-chip"
+                aria-pressed="${this.#phaseFilter === ""}"
+                @click="${() => {
+                  this.#phaseFilter = "";
+                  this.#chipFilter = "";
+                }}"
+              >
+                <span>${counts.total}</span>
+                <span class="text-muted-foreground">${t("debug.events", lang)}</span>
+              </button>
+
+              ${counts.preStart > 0 || this.#phaseFilter === "pre-start"
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-pressed="${this.#phaseFilter === "pre-start"}"
+                    @click="${() => togglePhase("pre-start")}"
+                  >
+                    <span style="${phaseBadgeStyle("pre-start")}">${counts.preStart}</span>
+                    <span>${t("debug.preStart", lang)}</span>
+                  </button>
+                `
+                : null}
+
+              ${counts.unknown > 0 || this.#phaseFilter === "unknown-chip"
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-pressed="${this.#phaseFilter === "unknown-chip"}"
+                    @click="${() => togglePhase("unknown-chip")}"
+                  >
+                    <span style="${phaseBadgeStyle("unknown-chip")}">${counts.unknown}</span>
+                    <span>${t("debug.unknownChip", lang)}</span>
+                  </button>
+                `
+                : null}
+
+              ${counts.gate > 0 || this.#phaseFilter === "gate"
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-pressed="${this.#phaseFilter === "gate"}"
+                    @click="${() => togglePhase("gate")}"
+                  >
+                    <span style="${phaseBadgeStyle("gate")}">${counts.gate}</span>
+                    <span>${t("debug.gate", lang)}</span>
+                  </button>
+                `
+                : null}
+
+              ${counts.pass > 0 || this.#phaseFilter === "pass"
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-pressed="${this.#phaseFilter === "pass"}"
+                    @click="${() => togglePhase("pass")}"
+                  >
+                    <span>${counts.pass}</span>
+                    <span>${t("debug.pass", lang)}</span>
+                  </button>
+                `
+                : null}
+
+              ${counts.finish > 0 || this.#phaseFilter === "finish"
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-pressed="${this.#phaseFilter === "finish"}"
+                    @click="${() => togglePhase("finish")}"
+                  >
+                    <span style="${phaseBadgeStyle("finish")}">${counts.finish}</span>
+                    <span>${t("debug.finish", lang)}</span>
+                  </button>
+                `
+                : null}
             </div>
+
+            ${this.#phaseFilter === "unknown-chip" && unknownChips.length > 0
+              ? html`
+                <div
+                  class="t0-debug-pills mono"
+                  role="group"
+                  aria-label="${t("debug.colChip", lang)}"
+                >
+                  ${unknownChips.map(([chip, count]) => {
+                    const pressed = this.#chipFilter === chip;
+                    return html`
+                      <button
+                        type="button"
+                        class="t0-chip"
+                        aria-pressed="${pressed}"
+                        @click="${() => {
+                          this.#chipFilter = pressed ? "" : chip;
+                        }}"
+                      >
+                        <span>${chip}</span>
+                        <span class="text-muted-foreground">${count}</span>
+                        ${chipCheck(pressed)}
+                      </button>
+                    `;
+                  })}
+                </div>
+              `
+              : null}
           `
           : null}
-
-        <input
-          type="search"
-          class="t0-filter-select"
-          style="min-height: 2.35rem; font-size: 0.85rem;"
-          placeholder="${t("debug.filterPlaceholder", lang)}"
-          .value="${this.#query}"
-          @input="${(e: Event) => {
-            this.#query = (e.target as HTMLInputElement).value;
-          }}"
-        />
 
         <div class="t0-table-wrap">
           <table class="t0-table t0-debug-table mono text-xs">
