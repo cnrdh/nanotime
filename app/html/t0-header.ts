@@ -20,7 +20,7 @@ export class T0Header extends LitElement {
           ${this.heading}
         </span>
         ${this.subheading
-          ? html`<span class="text-xs text-muted-foreground t0-header-sub">${this.subheading}</span>`
+          ? html`<span class="text-base text-muted-foreground t0-header-sub">${this.subheading}</span>`
           : null}
         ${this.getAttribute("right")
           ? html`<span class="text-xs text-muted-foreground t0-header-sub">${this.getAttribute("right")}</span>`
