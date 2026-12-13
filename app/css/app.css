@@ -1355,7 +1355,7 @@ t0-debug-details {
 
 .t0-gap-track {
   display: grid;
-  justify-items: end;
+  justify-items: start;
   width: 3.25rem;
   height: 4px;
   border-radius: 999px;
