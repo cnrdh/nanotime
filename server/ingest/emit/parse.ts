@@ -2,7 +2,7 @@ import type { EmitMessage, EmitPortMessage, EmitTagMessage } from "./types.ts";
 
 const num = new Set(["!", "C", "M", "N", "O", "Y"]);
 export const parseEmitText = (message: string) => {
-  const bits = message.trim().split("\t");
+  const bits = message.trim().split("\t").filter((txt) => txt.length > 0);
   const emit = Object.fromEntries(bits.map((txt) => {
     const [key, ...parts] = txt;
     const str = parts.join("");

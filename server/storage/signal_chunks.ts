@@ -4,6 +4,7 @@ import { emitTimerSerials, raceCalendarDates } from "../timing/engine.ts";
 import {
   compareSignalEvents,
   emitLineToSignalEvent,
+  fallbackNsFromRawEmit,
   type RaceSignalEvent,
   synthesizeEmitGateLine,
   synthesizeEmitTagLine,
@@ -69,11 +70,13 @@ interface RawEmitEntry {
   seq: bigint;
   rawLine: string;
   recordedAt?: string;
+  serverTimeStamp?: string;
 }
 
 /**
  * Collect all byte-identical raw Emit lines for a race in chronological order.
- * Prefers stored raw `OriginalMessage` rows from `incidents`, and synthesizes
+ * Prefers stored raw `OriginalMessage` rows from `incidents` — preserving EVERY
+ * raw line verbatim (including malformed or future-format lines) — and synthesizes
  * canonical Emit text lines for any signals not present in `incidents`.
  */
 export const collectRaceRawEmitEntries = async (
@@ -84,9 +87,21 @@ export const collectRaceRawEmitEntries = async (
   const dates = raceCalendarDates(race);
   const serials = emitTimerSerials(race);
 
+  let raceStartFallbackNs = 0n;
+  try {
+    if (race.active?.from) {
+      raceStartFallbackNs = Temporal.ZonedDateTime.from(
+        String(race.active.from),
+      ).epochNanoseconds;
+    }
+  } catch {
+    raceStartFallbackNs = 0n;
+  }
+
   const entries: RawEmitEntry[] = [];
   const seenTagKeys = new Set<string>();
   const seenGateKeys = new Set<string>();
+  const seenRawFallbackKeys = new Set<string>();
 
   if (dates.length > 0 && serials.length > 0) {
     const incidentLists = await Promise.all(
@@ -106,9 +121,35 @@ export const collectRaceRawEmitEntries = async (
       for (const rec of list) {
         const raw = rec.originalMessage?.trim();
         if (!raw) continue;
-        const parsed = parseEmitText(raw);
-        const sig = timeSignalFromEmit(parsed, timeZone);
-        if (!sig) continue;
+        let sig = null;
+        try {
+          const parsed = parseEmitText(raw);
+          sig = timeSignalFromEmit(parsed, timeZone);
+        } catch {
+          sig = null;
+        }
+        if (!sig) {
+          const rawKey = `${rec.unitId}\0${rec.id}\0${raw}`;
+          if (seenRawFallbackKeys.has(rawKey)) continue;
+          seenRawFallbackKeys.add(rawKey);
+          const fallbackNs =
+            fallbackNsFromRawEmit(raw, timeZone, rec.serverTimeStamp) ??
+            raceStartFallbackNs;
+          const seq = BigInt(
+            Number.isSafeInteger(rec.incidentNumber) && rec.incidentNumber >= 0
+              ? rec.incidentNumber
+              : Number.isSafeInteger(rec.id) && rec.id >= 0
+              ? rec.id
+              : 0,
+          );
+          entries.push({
+            ns: fallbackNs,
+            seq,
+            rawLine: raw,
+            serverTimeStamp: rec.serverTimeStamp,
+          });
+          continue;
+        }
         if ("tag" in sig) {
           const key = `${sig.timer}\0${sig.tag}\0${sig.seq}\0${sig.ns}`;
           if (seenTagKeys.has(key)) continue;
@@ -200,9 +241,13 @@ export const buildRaceDualChunks = async (
     rawChunks.push({ seq, name: rawName, body });
 
     for (let lineIdx = 0; lineIdx < slice.length; lineIdx++) {
-      const ev = emitLineToSignalEvent(slice[lineIdx].rawLine, timeZone, {
+      const entry = slice[lineIdx];
+      const ev = emitLineToSignalEvent(entry.rawLine, timeZone, {
         rawRef: `raw/emit/${rawName}#L${lineIdx + 1}`,
-        recordedAt: slice[lineIdx].recordedAt,
+        recordedAt: entry.recordedAt,
+        serverTimeStamp: entry.serverTimeStamp,
+        fallbackNs: entry.ns,
+        includeRawFallback: true,
       });
       if (ev) allEvents.push(ev);
     }
@@ -330,10 +375,13 @@ export const appendLiveSignalChunk = async (
       },
     });
     const recordedAt = new Date().toISOString();
+    const fallbackNowNs = Temporal.Now.instant().epochNanoseconds;
     for (let i = 0; i < cleanedRaw.length; i++) {
       const ev = emitLineToSignalEvent(cleanedRaw[i], timeZone, {
         rawRef: `raw/emit/${rawName}#L${i + 1}`,
         recordedAt,
+        fallbackNs: fallbackNowNs,
+        includeRawFallback: true,
       });
       if (ev) interpreted.push(ev);
     }

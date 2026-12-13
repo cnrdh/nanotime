@@ -82,13 +82,28 @@ export interface VoidSignalEvent extends SignalEventBase {
   target: string;
 }
 
+export interface RawSignalEvent extends SignalEventBase {
+  op: "raw";
+  /** Hardware timer/station serial if extractable from the raw line. */
+  timer?: string;
+  /** Transponder/chip ID if extractable. */
+  tag?: string;
+  /** Emit post code if extractable. */
+  code?: number;
+  /** Hardware message sequence number if extractable. */
+  seq?: string;
+  /** Diagnostic reason why this line was archived raw instead of parsed as pass/gate. */
+  reason?: string;
+}
+
 export type RaceSignalEvent =
   | PassSignalEvent
   | GateSignalEvent
   | StartOverrideEvent
   | TagLinkEvent
   | FlagChangeEvent
-  | VoidSignalEvent;
+  | VoidSignalEvent
+  | RawSignalEvent;
 
 export const compareSignalEvents = (
   a: Pick<RaceSignalEvent, "ns" | "id" | "at">,
@@ -152,21 +167,120 @@ export const synthesizeEmitGateLine = (
 const isoUtcFromNs = (ns: bigint): string =>
   Temporal.Instant.fromEpochNanoseconds(ns).toString();
 
-export const emitLineToSignalEvent = (
-  rawLine: string,
+const parseTimestampStringToNs = (
+  ts: string | undefined | null,
   timeZone: string,
-  opts: { rawRef?: string; recordedAt?: string } = {},
-): PassSignalEvent | GateSignalEvent | null => {
-  const trimmed = rawLine.trim();
+): bigint | null => {
+  if (!ts) return null;
+  const trimmed = String(ts).trim();
   if (!trimmed) return null;
-  let sig: TimeSignal | GateSignal | null = null;
+  const normalized = trimmed.includes("T") ? trimmed : trimmed.replace(" ", "T");
   try {
-    const parsed = parseEmitText(trimmed);
-    sig = timeSignalFromEmit(parsed, timeZone);
+    if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(normalized)) {
+      return Temporal.Instant.from(normalized).epochNanoseconds;
+    }
+    return Temporal.PlainDateTime.from(normalized)
+      .toZonedDateTime(timeZone)
+      .epochNanoseconds;
   } catch {
     return null;
   }
-  if (!sig) return null;
+};
+
+/**
+ * Best-effort timestamp extraction for raw Emit lines that cannot be parsed as
+ * standard `BM`/`BP` timing signals (e.g. missing `E` clock or future formats).
+ * Falls back to Emit's `z` server timestamp or the envelope's `serverTimeStamp`.
+ */
+export const fallbackNsFromRawEmit = (
+  rawLine: string,
+  timeZone: string,
+  serverTimeStamp?: string | null,
+): bigint | null => {
+  try {
+    const parsed = parseEmitText(rawLine) as unknown as Record<string, unknown>;
+    if (typeof parsed.z === "string") {
+      const fromZ = parseTimestampStringToNs(parsed.z, timeZone);
+      if (fromZ !== null) return fromZ;
+    }
+  } catch {
+    // Ignore parse errors on unknown/corrupt lines
+  }
+  return parseTimestampStringToNs(serverTimeStamp, timeZone);
+};
+
+export const emitLineToSignalEvent = (
+  rawLine: string,
+  timeZone: string,
+  opts: {
+    rawRef?: string;
+    recordedAt?: string;
+    serverTimeStamp?: string;
+    fallbackNs?: bigint;
+    includeRawFallback?: boolean;
+  } = {},
+): PassSignalEvent | GateSignalEvent | RawSignalEvent | null => {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return null;
+  let parsedObj: Record<string, unknown> | null = null;
+  let sig: TimeSignal | GateSignal | null = null;
+  try {
+    const parsed = parseEmitText(trimmed);
+    parsedObj = parsed as unknown as Record<string, unknown>;
+    sig = timeSignalFromEmit(parsed, timeZone);
+  } catch {
+    sig = null;
+  }
+
+  if (!sig) {
+    if (!opts.includeRawFallback) return null;
+    const ns =
+      fallbackNsFromRawEmit(trimmed, timeZone, opts.serverTimeStamp) ??
+      opts.fallbackNs ??
+      0n;
+    const at = opts.recordedAt ?? isoUtcFromNs(ns);
+    const numField = (k: string): number | undefined => {
+      const v = parsedObj?.[k];
+      return typeof v === "number" && Number.isSafeInteger(v) ? v : undefined;
+    };
+    const emitId = numField("!");
+    const unitId = numField("Y");
+    const seqNum = numField("M");
+    const tagNum = numField("N");
+    const codeNum = numField("C");
+    const msgType = typeof parsedObj?.B === "string" ? parsedObj.B.trim() : "";
+
+    let reason = "unparsed-emit";
+    if (msgType === "M" && !parsedObj?.E) {
+      reason = "missing-timestamp";
+    } else if (msgType === "P" && !parsedObj?.F) {
+      reason = "missing-gate-field";
+    } else if (msgType && msgType !== "M" && msgType !== "P") {
+      reason = `unknown-type:${msgType}`;
+    }
+
+    const timer = unitId !== undefined && unitId > 0 ? String(unitId) : undefined;
+    const by = timer ? `emit:${timer}` : "emit:raw";
+    const id = emitId !== undefined && emitId > 0
+      ? `emit:${timer ?? "raw"}:${emitId}`
+      : `emit:${timer ?? "raw"}:raw:${seqNum ?? 0}:${ns}`;
+
+    return {
+      v: 1,
+      op: "raw",
+      id,
+      ns: ns.toString(),
+      at,
+      by,
+      src: "emit",
+      ...(timer ? { timer } : {}),
+      ...(tagNum !== undefined && tagNum > 0 ? { tag: String(tagNum) } : {}),
+      ...(codeNum !== undefined && codeNum >= 0 ? { code: codeNum } : {}),
+      ...(seqNum !== undefined && seqNum >= 0 ? { seq: String(seqNum) } : {}),
+      reason,
+      ...(opts.rawRef ? { raw: opts.rawRef } : {}),
+    };
+  }
 
   const at = opts.recordedAt ?? isoUtcFromNs(sig.ns);
   const by = `emit:${sig.timer}`;

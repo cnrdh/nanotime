@@ -51,6 +51,7 @@ const describeGatePort = (port: [number, number]): string => {
 const shouldExpandByDefault = (row: DebugRowItem): boolean =>
   row.phase === "unknown-chip" ||
   row.phase === "pre-start" ||
+  row.phase === "raw" ||
   (row.phase === "gate" && !row.athlete);
 
 const formatDelta = (deltaMs: number | null, used: string | null): string => {
@@ -78,6 +79,8 @@ const phaseBadgeStyle = (phase: DebugPhase): string => {
       return "color: var(--color-gate);";
     case "finish":
       return "color: var(--color-live);";
+    case "raw":
+      return "color: var(--color-warn);";
     default:
       return "color: var(--muted-foreground);";
   }
@@ -98,50 +101,67 @@ const parseRawDetails = (
     fields.push({ label: "Port", value: describeGatePort(row.gatePort) });
   }
 
-  if (rawLine) {
-    const parsed = parseEmitText(rawLine) as unknown as Record<string, unknown>;
-    const str = (k: string): string | null => {
-      const v = parsed[k];
-      if (v === undefined || v === null) return null;
-      if (typeof v === "number" && Number.isNaN(v)) return null;
-      const s = String(v).trim();
-      return s.length > 0 ? s : null;
-    };
+  if (row.event.op === "raw" && row.event.reason) {
+    fields.push({ label: "Reason", value: row.event.reason });
+  }
 
-    const msgType = str("B");
-    if (msgType) {
-      const typeDesc = msgType === "P"
-        ? "P (gate / port status)"
-        : msgType === "M"
-        ? "M (tag pass)"
-        : msgType;
-      fields.push({ label: "Type (B)", value: typeDesc });
+  if (rawLine) {
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      parsed = parseEmitText(rawLine) as unknown as Record<string, unknown>;
+    } catch {
+      parsed = null;
     }
-    const unit = str("Y");
-    if (unit) fields.push({ label: "Unit (Y)", value: unit });
-    const incId = str("!");
-    if (incId) fields.push({ label: "Incident (!)", value: incId });
-    const seq = str("M");
-    if (seq) fields.push({ label: "Seq (M)", value: seq });
-    const code = str("C");
-    if (code) fields.push({ label: "Code (C)", value: code });
-    const tag = str("N");
-    if (tag) fields.push({ label: "Chip (N)", value: tag });
-    const fVal = str("F");
-    if (fVal) fields.push({ label: "Gate (F)", value: fVal });
-    const eVal = str("E");
-    if (eVal) fields.push({ label: "Time (E)", value: eVal });
-    const tVal = str("T");
-    if (tVal) fields.push({ label: "Chip elapsed (T)", value: tVal });
-    const dVal = str("D");
-    if (dVal) fields.push({ label: "Diagnostic (D)", value: dVal });
-    const oVal = str("O");
-    if (oVal) fields.push({ label: "Radio tx (O)", value: oVal });
-    const wVal = str("W");
-    if (wVal) fields.push({ label: "Unit sent (W)", value: wVal });
-    const zVal = str("z");
-    if (zVal) fields.push({ label: "Server (z)", value: zVal });
-    return fields;
+    if (parsed) {
+      const str = (k: string): string | null => {
+        const v = parsed[k];
+        if (v === undefined || v === null) return null;
+        if (typeof v === "number" && Number.isNaN(v)) return null;
+        const s = String(v).trim();
+        return s.length > 0 ? s : null;
+      };
+
+      const msgType = str("B");
+      if (msgType) {
+        const typeDesc = msgType === "P"
+          ? "P (gate / port status)"
+          : msgType === "M"
+          ? "M (tag pass)"
+          : msgType;
+        fields.push({ label: "Type (B)", value: typeDesc });
+      }
+      const unit = str("Y");
+      if (unit) fields.push({ label: "Unit (Y)", value: unit });
+      const incId = str("!");
+      if (incId) fields.push({ label: "Incident (!)", value: incId });
+      const seq = str("M");
+      if (seq) fields.push({ label: "Seq (M)", value: seq });
+      const code = str("C");
+      if (code) fields.push({ label: "Code (C)", value: code });
+      const tag = str("N");
+      if (tag) fields.push({ label: "Chip (N)", value: tag });
+      const fVal = str("F");
+      if (fVal) fields.push({ label: "Gate (F)", value: fVal });
+      const eVal = str("E");
+      if (eVal) fields.push({ label: "Time (E)", value: eVal });
+      const tVal = str("T");
+      if (tVal) fields.push({ label: "Chip elapsed (T)", value: tVal });
+      const dVal = str("D");
+      if (dVal) fields.push({ label: "Diagnostic (D)", value: dVal });
+      const oVal = str("O");
+      if (oVal) fields.push({ label: "Radio tx (O)", value: oVal });
+      const wVal = str("W");
+      if (wVal) fields.push({ label: "Unit sent (W)", value: wVal });
+      const zVal = str("z");
+      if (zVal) fields.push({ label: "Server (z)", value: zVal });
+      const known = new Set(["B", "Y", "!", "M", "C", "N", "F", "E", "T", "D", "O", "W", "z"]);
+      for (const k of Object.keys(parsed)) {
+        if (known.has(k)) continue;
+        const extra = str(k);
+        if (extra) fields.push({ label: `Field (${k})`, value: extra });
+      }
+      return fields;
+    }
   }
 
   // Fallback structured details from RaceSignalEvent (operator / manual / loading raw)
@@ -265,6 +285,30 @@ const buildDebugRows = (
         athlete: ath,
         used,
         deltaMs,
+        rawRef: ev.raw,
+        event: ev,
+      });
+      continue;
+    }
+
+    if (ev.op === "raw") {
+      const st = ev.timer ? resolveStationInfo(race, ev.timer) : null;
+      const stationLabel = st
+        ? ev.code !== undefined
+          ? `${st.name} (${ev.code})`
+          : st.name
+        : ev.op;
+      const ath = ev.tag ? byTag.get(ev.tag) ?? null : null;
+      rows.push({
+        id: ev.id,
+        isNew,
+        phase: "raw",
+        timeText: clock,
+        stationLabel,
+        chip: ev.tag ?? "",
+        athlete: ath,
+        used: null,
+        deltaMs: null,
         rawRef: ev.raw,
         event: ev,
       });
@@ -576,6 +620,7 @@ export class T0Debug extends LitElement {
       gate: 0,
       pass: 0,
       finish: 0,
+      raw: 0,
     };
     const unknownChipCounts = new Map<string, number>();
     for (const r of this.#rows) {
@@ -600,6 +645,9 @@ export class T0Debug extends LitElement {
           break;
         case "finish":
           counts.finish++;
+          break;
+        case "raw":
+          counts.raw++;
           break;
       }
     }
@@ -639,6 +687,8 @@ export class T0Debug extends LitElement {
       activeFilters.push(t("debug.pass", lang));
     } else if (this.#phaseFilter === "finish") {
       activeFilters.push(t("debug.finish", lang));
+    } else if (this.#phaseFilter === "raw") {
+      activeFilters.push("raw");
     }
     if (this.#chipFilter) {
       activeFilters.push(`#${this.#chipFilter}`);
@@ -766,6 +816,20 @@ export class T0Debug extends LitElement {
                   >
                     <span style="${phaseBadgeStyle("finish")}">${counts.finish}</span>
                     <span>${t("debug.finish", lang)}</span>
+                  </button>
+                `
+                : null}
+
+              ${counts.raw > 0 || this.#phaseFilter === "raw"
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-pressed="${this.#phaseFilter === "raw"}"
+                    @click="${() => togglePhase("raw")}"
+                  >
+                    <span style="${phaseBadgeStyle("raw")}">${counts.raw}</span>
+                    <span>raw</span>
                   </button>
                 `
                 : null}

@@ -20,6 +20,7 @@ import type {
 import type { EmitStation, Race, Starter, Timer } from "../types.ts";
 import type { LiveEventBus, LivePassEvent } from "./live_bus.ts";
 import { reduceRaceStateFromStorage } from "./reduce_race.ts";
+import { fallbackNsFromRawEmit } from "./signal_event.ts";
 
 export interface CalendarDateParts {
   year: number;
@@ -511,6 +512,7 @@ const getAthletesForTag = (
 
 export type ProcessIncidentOutcome =
   | { kind: "ignored"; inserted: false }
+  | { kind: "raw"; inserted: false }
   | {
     kind: "tag";
     inserted: boolean;
@@ -567,10 +569,35 @@ export const processIncidentIntoSignals = async ({
   const originalMessage = "OriginalMessage" in incident
     ? incident.OriginalMessage
     : incident.originalMessage;
-  const emit = parseEmitText(originalMessage);
-  const parsed = timeSignalFromEmit(emit, race.active.timeZone || "Europe/Oslo");
+  const serverTimeStamp = "ServerTimeStamp" in incident
+    ? (incident as Partial<EmitIncident>).ServerTimeStamp
+    : "serverTimeStamp" in incident
+    ? (incident as EmitIncidentRecord).serverTimeStamp
+    : undefined;
+  const timeZone = race.active.timeZone || "Europe/Oslo";
+  let emit: ReturnType<typeof parseEmitText> | null = null;
+  let parsed = null;
+  try {
+    emit = parseEmitText(originalMessage);
+    parsed = timeSignalFromEmit(emit, timeZone);
+  } catch {
+    emit = null;
+    parsed = null;
+  }
 
-  if (!parsed || !isSignalWithinRaceDates(race, parsed.ns)) {
+  if (!parsed) {
+    const fallbackNs = fallbackNsFromRawEmit(
+      originalMessage,
+      timeZone,
+      serverTimeStamp,
+    );
+    if (fallbackNs !== null && isSignalWithinRaceDates(race, fallbackNs)) {
+      return { kind: "raw", inserted: false };
+    }
+    return { kind: "ignored", inserted: false };
+  }
+
+  if (!isSignalWithinRaceDates(race, parsed.ns)) {
     return { kind: "ignored", inserted: false };
   }
 

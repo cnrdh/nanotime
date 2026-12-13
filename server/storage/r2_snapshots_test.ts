@@ -16,9 +16,12 @@ import {
 } from "./r2_snapshots.ts";
 import {
   appendLiveSignalChunk,
+  buildRaceDualChunks,
   rawEmitChunkKey,
   signalChunkKey,
 } from "./signal_chunks.ts";
+import { processIncidentIntoSignals } from "../timing/engine.ts";
+import { reduceRaceState } from "../timing/reduce_race.ts";
 import type { Race, Starter } from "../types.ts";
 
 class MockR2Bucket implements R2BucketLike {
@@ -332,5 +335,117 @@ describe("R2 per-race snapshots", () => {
       (await api.request(`/race/${sampleRace.id}/signal/../../etc/passwd`)).status,
       404,
     );
+  });
+
+  it("preserves malformed and future-format Emit lines verbatim in raw/emit and emits op:raw signals", async () => {
+    const storage = new InMemoryStorage();
+    const bucket = new MockR2Bucket();
+    await storage.saveRace(sampleRace);
+    await storage.saveRaceAthlete(sampleRace.id, sampleStarter);
+
+    const validLine =
+      "!1001\tY1001\tBM\tE10:15:00.000\tT00:15:00.000\tN555111\tC248\tO0\tM1\tz2026-12-12 10:15:01";
+    const missingELine =
+      "!29534546\tY1001\tBM\tN61\tM885\tz2026-12-12 13:20:59";
+    const futureTypeLine =
+      "!29534599\tY1001\tBX\tQfuture-payload\tM886\tz2026-12-12 13:21:05";
+    const outOfRangeLine =
+      "!29534600\tY1001\tBM\tN61\tM887\tz2026-12-11 09:00:00";
+
+    // processIncidentIntoSignals keeps in-range unparsed lines as kind:"raw" and ignores out-of-range
+    const rMissing = await processIncidentIntoSignals({
+      race: sampleRace,
+      incident: {
+        OriginalMessage: missingELine,
+        ServerTimeStamp: "2026-12-12 13:20:59",
+      } as never,
+      storage,
+    });
+    assert.equal(rMissing.kind, "raw");
+
+    const rFuture = await processIncidentIntoSignals({
+      race: sampleRace,
+      incident: {
+        OriginalMessage: futureTypeLine,
+        ServerTimeStamp: "2026-12-12 13:21:05",
+      } as never,
+      storage,
+    });
+    assert.equal(rFuture.kind, "raw");
+
+    const rOutside = await processIncidentIntoSignals({
+      race: sampleRace,
+      incident: {
+        OriginalMessage: outOfRangeLine,
+        ServerTimeStamp: "2026-12-11 09:00:00",
+      } as never,
+      storage,
+    });
+    assert.equal(rOutside.kind, "ignored");
+
+    // Store all three race-day incidents in storage and build dual chunks
+    for (const [id, msg, ts, seq] of [
+      [1001, validLine, "2026-12-12 10:15:01", 1],
+      [29534546, missingELine, "2026-12-12 13:20:59", 885],
+      [29534599, futureTypeLine, "2026-12-12 13:21:05", 886],
+    ] as const) {
+      await storage.saveIncident({
+        Id: id,
+        UnitId: 1001,
+        IncidentNumber: seq,
+        PostCode: 248,
+        MessageType: "TagPassMessage",
+        OriginalMessage: msg,
+        ServerTimeStamp: ts,
+        IncidentTimeStamp: "",
+        TransponderNumber: 61,
+      });
+    }
+
+    const built = await buildRaceDualChunks(sampleRace, storage);
+    assert.equal(built.length, 1);
+    const rawLines = (built[0].rawBody ?? "").trim().split("\n");
+    assert.deepEqual(rawLines, [validLine, missingELine, futureTypeLine]);
+
+    const signalEvents = built[0].signalBody
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(signalEvents.length, 3);
+    assert.equal(signalEvents[0].op, "pass");
+    assert.equal(signalEvents[1].op, "raw");
+    assert.equal(signalEvents[1].reason, "missing-timestamp");
+    assert.equal(signalEvents[1].tag, "61");
+    assert.equal(signalEvents[1].raw, `raw/emit/${built[0].rawName}#L2`);
+    assert.equal(signalEvents[2].op, "raw");
+    assert.equal(signalEvents[2].reason, "unknown-type:X");
+    assert.equal(signalEvents[2].raw, `raw/emit/${built[0].rawName}#L3`);
+
+    // reduceRaceState preserves op:raw in signalLog without affecting timing results
+    const reduced = reduceRaceState({
+      race: sampleRace,
+      initialStarters: [sampleStarter],
+      events: signalEvents,
+    });
+    assert.equal(reduced.signalLog.length, 3);
+    assert.equal(
+      reduced.resultsByAthleteId.get("ath-1")?.usedDurationIso,
+      "PT15M",
+    );
+
+    // Live append of a batch containing ONLY an unparsed future line still persists raw + signal chunks
+    const liveChunk = await appendLiveSignalChunk(
+      sampleRace,
+      { rawEmitLines: [futureTypeLine] },
+      storage,
+      bucket,
+    );
+    assert.ok(liveChunk);
+    assert.ok(liveChunk.raw);
+    assert.equal(liveChunk.lines, 1);
+    const storedRaw = bucket.store.get(
+      rawEmitChunkKey(sampleRace.id, liveChunk.raw!),
+    );
+    assert.equal(storedRaw?.body.trim(), futureTypeLine);
   });
 });
