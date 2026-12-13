@@ -599,17 +599,16 @@ const racePrintHeader = ({
 
   return html`
     <header class="t0-print-only t0-print-header">
-      <div class="t0-print-header-top">
-        <div class="t0-print-title-block">
-          <div class="t0-print-doc-type">
-            ${docTitle}${fis?.official === false ? " · Unofficial" : ""}
-          </div>
-          <h1 class="t0-print-race-name">${race.name}</h1>
-        </div>
-        <div class="t0-print-brand">
-          <span class="t0-print-wordmark">nanotime</span>
-          <span class="t0-print-url mono">nanotime.app/race/${race.id}</span>
-        </div>
+      <div class="t0-print-brand-row">
+        <span class="t0-print-wordmark">nanotime</span>
+        <span class="t0-print-url mono">nanotime.app/race/${race.id}</span>
+      </div>
+
+      <div class="t0-print-title-row">
+        <h1 class="t0-print-race-name">${race.name}</h1>
+        <span class="t0-print-doc-type">
+          ${docTitle}${fis?.official === false ? " · Unofficial" : ""}
+        </span>
       </div>
 
       <div class="t0-print-meta-row">

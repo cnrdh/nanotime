@@ -416,10 +416,9 @@ class T0DebugDetails extends LitElement {
           ${ath
             ? html`
               <span>
-                ${ath.gn} ${ath.fn}
                 ${ath.bib !== undefined
-                  ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", this.lang)} ${ath.bib}">${ath.bib}</span>`
-                  : null}
+                  ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", this.lang)} ${ath.bib}">${ath.bib}</span> `
+                  : null}${ath.gn} ${ath.fn}
                 <span class="text-muted-foreground">(${ath.cat})</span>
                 ${gateSummary
                   ? html`<span class="text-muted-foreground"> · ${gateSummary}</span>`
