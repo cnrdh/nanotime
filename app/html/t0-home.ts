@@ -118,14 +118,13 @@ const formatDateParts = (race: Race, lang: string) => {
   if (!zdt) {
     return { shortDate: "—", year: "", desktopDate: "—", longDate: "" };
   }
-  const locale = lang === "nb" ? "nb-NO" : "en-GB";
+  const locale = lang === "nb" ? "nb-NO" : lang === "nn" ? "nn-NO" : lang || "en-GB";
   const tz = race.active?.timeZone || zdt.timeZoneId || "Europe/Oslo";
   const inTz = zdt.withTimeZone(tz);
   const month = inTz
     .toLocaleString(locale, { month: "short" })
     .replace(/\.$/, "");
   const desktopDate = inTz.toLocaleString(locale, {
-    weekday: "long",
     day: "numeric",
     month: "long",
     year: "numeric",

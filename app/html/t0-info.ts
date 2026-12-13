@@ -15,7 +15,7 @@ const formatFullDate = (raw: unknown, timeZone: string, lang: string): string =>
   if (!raw) return "—";
   try {
     const zdt = Temporal.ZonedDateTime.from(String(raw));
-    const locale = lang === "nb" ? "nb-NO" : "en-GB";
+    const locale = lang === "nb" ? "nb-NO" : lang === "nn" ? "nn-NO" : lang || "en-GB";
     return new Intl.DateTimeFormat(locale, {
       weekday: "long",
       day: "numeric",

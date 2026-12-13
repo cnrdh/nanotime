@@ -32,7 +32,7 @@ const getRaceCountry = (race: Race): string => {
 const formatDateShort = (race: Race, lang: string) => {
   const zdt = parseRaceZdt(race.active?.from);
   if (!zdt) return { desktop: "—", mobile: "—" };
-  const locale = lang === "nb" ? "nb-NO" : "en-GB";
+  const locale = lang === "nb" ? "nb-NO" : lang === "nn" ? "nn-NO" : lang || "en-GB";
   const tz = race.active?.timeZone || zdt.timeZoneId || "Europe/Oslo";
   const inTz = zdt.withTimeZone(tz);
   const month = inTz.toLocaleString(locale, { month: "short" }).replace(/\.$/, "");
