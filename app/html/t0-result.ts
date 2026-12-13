@@ -1129,6 +1129,7 @@ const matchPassForCol = (
 const computeSplitStandings = (
   athletes: ResultRow[],
   cols: ExpectedStationCol[],
+  resolutionMs: number,
 ): Map<string, SplitStanding>[] =>
   cols.map((col) => {
     const entries: {
@@ -1152,17 +1153,19 @@ const computeSplitStandings = (
     entries.sort((a, b) => a.ms - b.ms);
     const map = new Map<string, SplitStanding>();
     const leaderElapsed = entries[0]?.elapsed ?? null;
-    let prevTenths: number | null = null;
+    let prevBucket: number | null = null;
     let prevRank = 0;
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i];
-      const tenths = Math.floor(e.ms / 100);
-      const rank = prevTenths !== null && tenths === prevTenths
+      const bucket = truncateMsToResolution(e.ms, resolutionMs);
+      const rank = prevBucket !== null && bucket === prevBucket
         ? prevRank
         : i + 1;
-      prevTenths = tenths;
+      prevBucket = bucket;
       prevRank = rank;
-      const behind = rank > 1 ? formatBehind(e.elapsed, leaderElapsed) : null;
+      const behind = rank > 1
+        ? formatBehind(e.elapsed, leaderElapsed, resolutionMs)
+        : null;
       map.set(e.id, {
         elapsed: e.elapsed,
         rank,
@@ -1192,8 +1195,9 @@ const renderAllStationsTable = ({
   showCat: boolean;
   compact: boolean;
 }) => {
+  const resolutionMs = raceResolutionMs(race);
   const cols = resolveExpectedStationCols(race, groupName, sectionAthletes, lang);
-  const standingsByCol = computeSplitStandings(sectionAthletes, cols);
+  const standingsByCol = computeSplitStandings(sectionAthletes, cols, resolutionMs);
 
   return html`
     <div class="t0-table-wrap">
@@ -1230,7 +1234,9 @@ const renderAllStationsTable = ({
               : rank !== null
               ? String(rank)
               : "";
-            const behind = rank && rank > 1 ? formatBehind(used, leaderUsed) : null;
+            const behind = rank && rank > 1
+              ? formatBehind(used, leaderUsed, resolutionMs)
+              : null;
             const clubText = [club, team].filter((s) => s?.length).join(" / ");
             const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
               ? formatFlagLabel(resultStatus, lang)
@@ -1273,7 +1279,7 @@ const renderAllStationsTable = ({
                         title="${clockTip}"
                         style="font-variant-numeric: tabular-nums;"
                       >
-                        ${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}
+                        ${used ? formatDurationAtResolution(used, resolutionMs) : flagLabel ?? ""}
                       </td>
                     `;
                   }
@@ -1292,7 +1298,7 @@ const renderAllStationsTable = ({
                     >
                       <span class="t0-splits-cell">
                         <span class="t0-splits-cell-main">
-                          <span>${formatDurationHhMmSs(st.elapsed, 1)}</span>
+                          <span>${formatDurationAtResolution(st.elapsed, resolutionMs)}</span>
                           <span
                             class="t0-splits-cell-rank"
                             ?data-leader="${st.rank === 1}"
