@@ -1,6 +1,7 @@
 import {
   apiUrl,
   consumePrefetchedRace,
+  consumePrefetchedSignalChunk,
   consumePrefetchedStartlist,
   fetchT0,
   getStartlist,
@@ -252,6 +253,8 @@ export class T0Race extends LitElement {
               return (await res.json()) as ChunkManifestResponse;
             },
             fetchSignalChunkNdjson: async (raceId, name, signal) => {
+              const prefetched = consumePrefetchedSignalChunk(raceId, name);
+              if (prefetched) return await prefetched;
               const res = await fetchT0(`/race/${raceId}/signal/${name}`, {
                 signal,
               });

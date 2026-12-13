@@ -15,15 +15,15 @@ export class T0Header extends LitElement {
 
   override render() {
     return html`
-      <header style="display: inline-grid; grid-auto-flow: column; align-items: baseline; gap: 0.5rem;">
+      <header class="t0-header-row">
         <span class="t0-title-gradient text-base font-semibold">
           ${this.heading}
         </span>
         ${this.subheading
-          ? html`<span class="text-xs text-muted-foreground">${this.subheading}</span>`
+          ? html`<span class="text-xs text-muted-foreground t0-header-sub">${this.subheading}</span>`
           : null}
         ${this.getAttribute("right")
-          ? html`<span class="text-xs text-muted-foreground">${this.getAttribute("right")}</span>`
+          ? html`<span class="text-xs text-muted-foreground t0-header-sub">${this.getAttribute("right")}</span>`
           : null}
       </header>
     `;

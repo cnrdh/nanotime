@@ -149,11 +149,18 @@ interface RacePrefetchEntry {
   expiresAt: number;
 }
 
+interface SignalChunkPrefetchEntry {
+  chunks: Map<string, Promise<string | null>>;
+  expiresAt: number;
+}
+
 const racePrefetch = new Map<string, RacePrefetchEntry>();
+const signalChunkPrefetch = new Map<string, SignalChunkPrefetchEntry>();
 
 /**
- * Kick off parallel fetches for meta.json + startlist.ndjson so race page
- * loads don't waterfall across locale -> meta -> startlist.
+ * Kick off parallel fetches for meta.json + startlist.ndjson, and immediately
+ * start prefetching immutable `signal/*.ndjson` chunks the instant `meta.json`
+ * resolves (overlapping startlist, locale, and Lit mount instead of waterfalling).
  */
 export const prefetchRaceData = (id: string, includeTimes = false) => {
   if (!id) return;
@@ -162,7 +169,25 @@ export const prefetchRaceData = (id: string, includeTimes = false) => {
   const entry: RacePrefetchEntry = existing && existing.expiresAt > now
     ? existing
     : { expiresAt: now + 10_000 };
-  if (!entry.race) entry.race = getX<Race>("race", id);
+  if (!entry.race) {
+    entry.race = getX<Race>("race", id);
+    void entry.race.then((race) => {
+      if (!race?.signalChunks?.length) return;
+      const chunkEntry: SignalChunkPrefetchEntry = {
+        chunks: new Map(),
+        expiresAt: Date.now() + 10_000,
+      };
+      for (const chunk of race.signalChunks) {
+        chunkEntry.chunks.set(
+          chunk.name,
+          fetchT0(`/race/${id}/signal/${chunk.name}`)
+            .then((res) => (res.ok ? res.text() : null))
+            .catch(() => null),
+        );
+      }
+      signalChunkPrefetch.set(id, chunkEntry);
+    }).catch(() => {});
+  }
   if (!entry.startlist) entry.startlist = getStartlist(id);
   if (includeTimes && !entry.times) entry.times = getNdjson(`/times/${id}`);
   racePrefetch.set(id, entry);
@@ -194,6 +219,24 @@ export const consumePrefetchedStartlist = (id: string) =>
 
 export const consumePrefetchedTimes = <T = unknown>(id: string) =>
   consumePrefetchField(id, "times") as Promise<T[]> | undefined;
+
+export const consumePrefetchedSignalChunk = (
+  id: string,
+  name: string,
+): Promise<string | null> | undefined => {
+  const entry = signalChunkPrefetch.get(id);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    signalChunkPrefetch.delete(id);
+    return undefined;
+  }
+  const val = entry.chunks.get(name);
+  entry.chunks.delete(name);
+  if (entry.chunks.size === 0) {
+    signalChunkPrefetch.delete(id);
+  }
+  return val;
+};
 
 const nativeGroupBy = (
   Map as unknown as {

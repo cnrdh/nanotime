@@ -567,11 +567,11 @@ export class T0Result extends LitElement {
             <div class="relative" style="margin-bottom: 1rem;">
               <div
                 class="sticky top-0 t0-section-header"
-                style="display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.5rem;"
+                style="display: grid; grid-template-columns: ${isActive ? "auto minmax(0, 1fr) auto" : "minmax(0, 1fr) auto"}; align-items: center; gap: 0.5rem;"
               >
                 ${isActive
                   ? html`<span class="t0-pulse-dot" title="${t("common.activeOnCourse", lang)}"></span>`
-                  : html`<span></span>`}
+                  : null}
                 <t0-header
                   heading="${this.#groupBy === "group"
                     ? sectionKey

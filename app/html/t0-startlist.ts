@@ -405,7 +405,7 @@ export class T0Startlist extends LitElement {
           <div class="relative" style="margin-bottom: 1rem;">
             <div
               class="sticky top-0 t0-section-header"
-              style="display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 0.5rem;"
+              style="display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0.5rem;"
             >
               <t0-header
                 heading="${heading}"
