@@ -349,7 +349,38 @@ export default {
     }
 
     if (env.ASSETS) {
-      return await env.ASSETS.fetch(request);
+      const assetRes = await env.ASSETS.fetch(request);
+      if (
+        request.method === "GET" &&
+        url.hostname === "nanotime.app"
+      ) {
+        const raceMatch = url.pathname.match(
+          /^\/race\/([a-zA-Z0-9_-]+)(?:\/([a-zA-Z0-9_-]+))?\/?$/,
+        );
+        if (raceMatch) {
+          const [, raceId, tab] = raceMatch;
+          const headers = new Headers(assetRes.headers);
+          const base = `https://r2.nanotime.app/v0/race/${raceId}`;
+          const preloads = [
+            `<${base}/meta.json>; rel=preload; as=fetch; crossorigin=anonymous`,
+            `<${base}/startlist.ndjson>; rel=preload; as=fetch; crossorigin=anonymous`,
+          ];
+          if (!tab || tab === "results" || tab === "debug") {
+            preloads.push(
+              `<${base}/times.ndjson>; rel=preload; as=fetch; crossorigin=anonymous`,
+            );
+          }
+          for (const link of preloads) {
+            headers.append("Link", link);
+          }
+          return new Response(assetRes.body, {
+            status: assetRes.status,
+            statusText: assetRes.statusText,
+            headers,
+          });
+        }
+      }
+      return assetRes;
     }
     return new Response("Not Found", { status: 404 });
   },
