@@ -1,6 +1,7 @@
 import { countryName, iocFlag } from "../helpers/country.ts";
 
 import { html, LitElement } from "lit";
+import { t0Icon } from "./icon.ts";
 import { customElement, state } from "lit/decorators.js";
 import type { Starter } from "t0/server/types.ts";
 import { consume } from "@lit/context";
@@ -218,7 +219,7 @@ export class T0Startlist extends LitElement {
               <!-- Group-by facet (Klasse / Klubb) -->
               <span class="t0-facet-group" role="group" aria-label="${t("common.groupBy", lang)}">
                 <span class="t0-facet-icon" title="${t("common.groupBy", lang)}">
-                  <quiet-icon name="list"></quiet-icon>
+                  ${t0Icon("list")}
                 </span>
                 <button
                   type="button"
@@ -247,7 +248,7 @@ export class T0Startlist extends LitElement {
               <!-- Gender facet -->
               <span class="t0-facet-group" role="group" aria-label="${t("common.gender", lang)}">
                 <span class="t0-facet-icon" title="${t("common.gender", lang)}">
-                  <quiet-icon name="users"></quiet-icon>
+                  ${t0Icon("users")}
                   <span class="t0-facet-count mono">${shownCount}</span>
                 </span>
                 <button
@@ -275,7 +276,7 @@ export class T0Startlist extends LitElement {
                 ? html`
                   <span class="t0-facet-group" role="group" aria-label="${t("common.distance", lang)}">
                     <span class="t0-facet-icon" title="${t("common.distance", lang)}">
-                      <quiet-icon name="route"></quiet-icon>
+                      ${t0Icon("route")}
                     </span>
                     ${allGroupKeys.map((g) => {
                       const pressed = this.#selectedGroup === g;
@@ -313,7 +314,7 @@ export class T0Startlist extends LitElement {
                 ? html`
                   <span class="t0-facet-group">
                     <span class="t0-facet-icon" title="${t("common.club", lang)}">
-                      <quiet-icon name="flag"></quiet-icon>
+                      ${t0Icon("flag")}
                     </span>
                     <select
                       name="club"
@@ -371,7 +372,7 @@ export class T0Startlist extends LitElement {
             ? html`
               <div class="t0-pill-bar" role="group" aria-label="${t("common.classes", lang)}">
                 <span class="t0-facet-icon" title="${t("common.classes", lang)}">
-                  <quiet-icon name="category"></quiet-icon>
+                  ${t0Icon("category")}
                 </span>
                 ${allCats.map((c) => {
                   const pressed = this.#selectedCat === c;
@@ -407,7 +408,7 @@ export class T0Startlist extends LitElement {
                 subheading="${subheading}"
               ></t0-header>
               <span class="t0-section-count text-xs text-muted-foreground mono">
-                <quiet-icon name="user" style="font-size: 0.85rem;"></quiet-icon>
+                ${t0Icon("user", { style: "font-size: 0.85rem;" })}
                 <span>${athletes.length}</span>
               </span>
             </div>

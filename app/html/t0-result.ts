@@ -28,6 +28,7 @@ import {
 import { formatDurationHhMmSs } from "../helpers/duration.ts";
 import { isSectionActiveNow } from "../helpers/active.ts";
 import { t } from "../helpers/language.ts";
+import { t0Icon } from "./icon.ts";
 import {
   chipCheck,
   compareClassByAge,
@@ -425,7 +426,7 @@ export class T0Result extends LitElement {
               <!-- Gender facet -->
               <span class="t0-facet-group" role="group" aria-label="${t("common.gender", lang)}">
                 <span class="t0-facet-icon" title="${t("common.gender", lang)}">
-                  <quiet-icon name="users"></quiet-icon>
+                  ${t0Icon("users")}
                   <span class="t0-facet-count mono">${shownRacers}</span>
                 </span>
                 <button
@@ -453,7 +454,7 @@ export class T0Result extends LitElement {
                 ? html`
                   <span class="t0-facet-group" role="group" aria-label="${t("common.distance", lang)}">
                     <span class="t0-facet-icon" title="${t("common.distance", lang)}">
-                      <quiet-icon name="route"></quiet-icon>
+                      ${t0Icon("route")}
                     </span>
                     ${allGroupKeys.map((g) => {
                       const active = activeByGroup.get(g) ?? false;
@@ -495,7 +496,7 @@ export class T0Result extends LitElement {
                 ? html`
                   <span class="t0-facet-group">
                     <span class="t0-facet-icon" title="${t("common.station", lang)}">
-                      <quiet-icon name="history"></quiet-icon>
+                      ${t0Icon("history")}
                     </span>
                     <select
                       name="station"
@@ -546,7 +547,7 @@ export class T0Result extends LitElement {
             ? html`
               <div class="t0-pill-bar" role="group" aria-label="${t("common.classes", lang)}">
                 <span class="t0-facet-icon" title="${t("common.classes", lang)}">
-                  <quiet-icon name="category"></quiet-icon>
+                  ${t0Icon("category")}
                 </span>
                 ${allCats.map((c) => {
                   const active = activeByCat.get(c) ?? false;
@@ -604,7 +605,7 @@ export class T0Result extends LitElement {
                     : athletes.at(0)?.group ?? ""}"
                 ></t0-header>
                 <span class="t0-section-count text-xs text-muted-foreground mono">
-                  <quiet-icon name="user" style="font-size: 0.85rem;"></quiet-icon>
+                  ${t0Icon("user", { style: "font-size: 0.85rem;" })}
                   <span>${q ? `${visibleRows.length} / ${athletes.length}` : athletes.length}</span>
                 </span>
               </div>

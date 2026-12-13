@@ -1,5 +1,6 @@
 import { html, svg } from "lit";
 import { t } from "../helpers/language.ts";
+import { t0Icon } from "./icon.ts";
 
 export const filterBarsIcon = () =>
   svg`
@@ -112,10 +113,7 @@ export const raceSearchBox = ({
 }) =>
   html`
     <div class="t0-search-box" style="min-height: 44px; padding: 0 0.5rem 0 0.85rem;">
-      <quiet-icon
-        name="search"
-        style="color: var(--muted-foreground); font-size: 1rem;"
-      ></quiet-icon>
+      ${t0Icon("search", { style: "color: var(--muted-foreground); font-size: 1rem;" })}
       <input
         type="search"
         class="t0-search-input"

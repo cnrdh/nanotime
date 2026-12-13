@@ -1,4 +1,5 @@
 import { html, LitElement } from "lit";
+import { t0Icon } from "./icon.ts";
 import { customElement, query, state } from "lit/decorators.js";
 import type { Starter } from "t0/server/types.ts";
 import type { T0RaceContext } from "./context.ts";
@@ -765,7 +766,7 @@ export class T0AthleteDialog extends LitElement {
                     this.#debugOpen = !this.#debugOpen;
                   }}"
                 >
-                  <quiet-icon name="bug"></quiet-icon>
+                  ${t0Icon("bug")}
                   <span class="mono text-xs">${allSignals.length}</span>
                 </button>
 

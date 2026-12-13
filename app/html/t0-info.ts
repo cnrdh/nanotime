@@ -8,6 +8,7 @@ import {
   type T0RaceContext,
 } from "./context.ts";
 import { t } from "../helpers/language.ts";
+import { t0Icon } from "./icon.ts";
 import type { EmitStation, Org } from "t0/server/types.ts";
 
 const formatFullDate = (raw: unknown, timeZone: string, lang: string): string => {
@@ -188,10 +189,7 @@ export class T0Info extends LitElement {
                     <span class="text-sm font-medium">${label}</span>
                     <span class="text-xs text-muted-foreground">${sub}</span>
                   </span>
-                  <quiet-icon
-                    name="external-link"
-                    style="color: var(--muted-foreground); font-size: 1rem;"
-                  ></quiet-icon>
+                  ${t0Icon("external-link", { style: "color: var(--muted-foreground); font-size: 1rem;" })}
                 </a>
               `
             )}

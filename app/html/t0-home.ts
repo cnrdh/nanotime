@@ -1,4 +1,5 @@
 import { html, LitElement } from "lit";
+import { t0Icon } from "./icon.ts";
 import { customElement, state } from "lit/decorators.js";
 import type { Org, Race } from "t0/server/types.ts";
 import { consume } from "@lit/context";
@@ -262,10 +263,7 @@ export class T0Home extends LitElement {
         <main style="display: grid; align-content: start; gap: 0.85rem;">
           <!-- Prominent Search Box with inline Filter Icon -->
           <div class="t0-search-box">
-            <quiet-icon
-              name="search"
-              style="color: var(--muted-foreground); font-size: 1.15rem;"
-            ></quiet-icon>
+            ${t0Icon("search", { style: "color: var(--muted-foreground); font-size: 1.15rem;" })}
             <input
               type="search"
               class="t0-search-input"

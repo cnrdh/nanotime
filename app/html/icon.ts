@@ -1,0 +1,34 @@
+import { html } from "lit";
+
+export type IconName =
+  | "arrow-left"
+  | "bug"
+  | "building-broadcast-tower"
+  | "category"
+  | "clock"
+  | "external-link"
+  | "flag"
+  | "history"
+  | "list"
+  | "logout"
+  | "route"
+  | "search"
+  | "trophy"
+  | "user"
+  | "user-circle"
+  | "users"
+  | "world";
+
+/**
+ * Renders a zero-overhead SVG icon referencing the `<symbol id="i-...">` sprite
+ * embedded in `index.html`.
+ */
+export const t0Icon = (
+  name: IconName | string,
+  opts?: { class?: string; style?: string },
+) =>
+  html`<svg
+    class="t0-icon${opts?.class ? ` ${opts.class}` : ""}"
+    style="${opts?.style ?? ""}"
+    aria-hidden="true"
+  ><use href="#i-${name}"></use></svg>`;

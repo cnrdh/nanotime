@@ -189,29 +189,25 @@ t0-topbar-actions {
   height: 2rem;
 }
 
-quiet-icon {
-  display: inline-grid;
-  place-items: center;
+.t0-icon {
+  display: inline-block;
   width: 1em;
   height: 1em;
-  line-height: 1;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
   vertical-align: -0.125em;
 }
 
-quiet-icon > svg {
-  display: block;
-  width: 1em;
-  height: 1em;
-}
-
-.t0-topbar-actions quiet-icon,
 .t0-topbar-actions svg {
-  display: grid;
+  display: block;
   line-height: 1;
 }
 
-.t0-lang-select > button quiet-icon,
-.t0-icon-btn quiet-icon {
+.t0-lang-select > button .t0-icon,
+.t0-icon-btn .t0-icon {
   width: 1.125rem;
   height: 1.125rem;
 }

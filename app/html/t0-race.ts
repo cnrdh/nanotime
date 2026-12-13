@@ -13,6 +13,7 @@ import {
   type T0RaceContext,
 } from "../html/context.ts";
 import { t } from "../helpers/language.ts";
+import { t0Icon } from "./icon.ts";
 
 import { html, LitElement } from "lit";
 import { consume, provide } from "@lit/context";
@@ -303,7 +304,7 @@ export class T0Race extends LitElement {
                   @keydown="${(e: KeyboardEvent) =>
                     this.#handleTabKeydown(e, idx)}"
                 >
-                  <quiet-icon name="${icon}"></quiet-icon>
+                  ${t0Icon(icon)}
                   <span>${text}</span>
                 </button>
               `;

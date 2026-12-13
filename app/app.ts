@@ -22,5 +22,3 @@ import "./html/t0-header.ts";
 
 import "./html/sun-moon.ts";
 import "./html/t0-topbar-actions.ts";
-
-import "./html/quiet-icon.ts";

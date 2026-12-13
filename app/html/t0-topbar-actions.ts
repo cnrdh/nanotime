@@ -4,6 +4,7 @@ import { consume } from "@lit/context";
 import { context, type T0AppContext } from "./context.ts";
 import { T0LangEvent } from "./events.ts";
 import { SUPPORTED_LANGUAGES, t } from "../helpers/language.ts";
+import { t0Icon } from "./icon.ts";
 
 const initialsFor = (name?: string, email?: string): string => {
   const src = (name || email || "?").trim();
@@ -71,7 +72,7 @@ export class T0TopbarActions extends LitElement {
           @change="${this.#onLangChange}"
         >
           <button>
-            <quiet-icon name="world" style="font-size: 1.125rem;" aria-hidden="true"></quiet-icon>
+            ${t0Icon("world", { style: "font-size: 1.125rem;" })}
           </button>
           ${SUPPORTED_LANGUAGES.map(({ code, label }) =>
             html`
@@ -110,7 +111,7 @@ export class T0TopbarActions extends LitElement {
                     class="t0-user-menu-btn"
                     @click="${() => this.#onLogout()}"
                   >
-                    <quiet-icon name="logout" style="font-size: 0.95rem;"></quiet-icon>
+                    ${t0Icon("logout", { style: "font-size: 0.95rem;" })}
                     <span>${lang === "nb" ? "Logg ut" : "Sign out"}</span>
                   </button>
                 </div>
@@ -123,7 +124,7 @@ export class T0TopbarActions extends LitElement {
                 aria-label="${lang === "nb" ? "Logg inn med Google" : "Sign in with Google"}"
                 title="${lang === "nb" ? "Logg inn med Google" : "Sign in with Google"}"
               >
-                <quiet-icon name="user-circle" style="font-size: 1.125rem;" aria-hidden="true"></quiet-icon>
+                ${t0Icon("user-circle", { style: "font-size: 1.125rem;" })}
               </a>
             `}
         </div>

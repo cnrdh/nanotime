@@ -6,6 +6,7 @@ import { context, type T0AppContext } from "./context.ts";
 import { getRaces } from "../helpers/t0api.ts";
 import { countryFlag } from "../helpers/country.ts";
 import { t } from "../helpers/language.ts";
+import { t0Icon } from "./icon.ts";
 
 const parseRaceZdt = (raw: unknown): Temporal.ZonedDateTime | null => {
   if (!raw) return null;
@@ -121,11 +122,7 @@ export class T0NotFound extends LitElement {
 
             <div class="t0-not-found-actions">
               <a href="/" class="t0-btn-primary">
-                <quiet-icon
-                  name="arrow-left"
-                  class="t0-not-found-arrow"
-                  style="font-size: 0.95rem;"
-                ></quiet-icon>
+                ${t0Icon("arrow-left", { class: "t0-not-found-arrow", style: "font-size: 0.95rem;" })}
                 <span>${t("notFound.allRaces", lang)}</span>
               </a>
               ${canGoBack
