@@ -1213,7 +1213,7 @@ t0-header {
 
 .t0-debug-table {
   table-layout: fixed;
-  min-width: 66rem;
+  min-width: 68rem;
 }
 
 .t0-debug-col-clock {
@@ -1224,12 +1224,16 @@ t0-header {
   width: 7.25rem;
 }
 
-.t0-debug-col-station {
-  width: 9rem;
+.t0-debug-col-serial {
+  width: 6.75rem;
+}
+
+.t0-debug-col-code {
+  width: 3.75rem;
 }
 
 .t0-debug-col-seq {
-  width: 4.25rem;
+  width: 4rem;
 }
 
 .t0-debug-col-id {
@@ -1245,7 +1249,7 @@ t0-header {
 }
 
 .t0-debug-col-delta {
-  width: 6.75rem;
+  width: 6.5rem;
 }
 
 .t0-debug-table .t0-col-nowrap {

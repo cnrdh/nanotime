@@ -22,14 +22,23 @@ import { resolveStartNs } from "t0/server/timing/engine.ts";
 import { parseEmitText } from "t0/server/ingest/emit/parse.ts";
 import type { RaceStateMachine } from "../timing/race_machine.ts";
 
-type DebugPhase = "pre-start" | "pass" | "finish" | "unknown-chip" | "gate" | "raw";
+type DebugPhase =
+  | "pre-start"
+  | "pass"
+  | "finish"
+  | "unknown-chip"
+  | "gate"
+  | "invalid"
+  | "edit";
 
 interface DebugRowItem {
   id: string;
   isNew: boolean;
   phase: DebugPhase;
   timeText: string;
-  stationLabel: string;
+  serial: string;
+  code: string;
+  stationName: string;
   seq: string;
   eventIdLabel: string;
   chip: string;
@@ -59,7 +68,7 @@ const describeGatePort = (port: [number, number]): string => {
 const shouldExpandByDefault = (row: DebugRowItem): boolean =>
   row.phase === "unknown-chip" ||
   row.phase === "pre-start" ||
-  row.phase === "raw" ||
+  row.phase === "invalid" ||
   (row.phase === "gate" && !row.athlete);
 
 const formatDelta = (deltaMs: number | null, used: string | null): string => {
@@ -82,13 +91,12 @@ const phaseBadgeStyle = (phase: DebugPhase): string => {
     case "pre-start":
       return "color: var(--color-warn);";
     case "unknown-chip":
+    case "invalid":
       return "color: var(--color-error);";
     case "gate":
       return "color: var(--color-gate);";
     case "finish":
       return "color: var(--color-live);";
-    case "raw":
-      return "color: var(--color-warn);";
     default:
       return "color: var(--muted-foreground);";
   }
@@ -206,9 +214,6 @@ const buildDebugRows = (
 
     if (ev.op === "gate") {
       const st = resolveStationInfo(race, ev.timer);
-      const stationLabel = ev.code !== undefined
-        ? `${st.name} (${ev.code})`
-        : st.name;
       const matchedAth = athletes.find((a) => a.start === nsBig) ?? null;
       let deltaMs: number | null = null;
       if (matchedAth) {
@@ -222,7 +227,9 @@ const buildDebugRows = (
         isNew,
         phase: "gate",
         timeText: `${ev.port[0]}-${ev.port[1]} ${clock}`,
-        stationLabel,
+        serial: ev.timer ?? "",
+        code: ev.code !== undefined ? String(ev.code) : "",
+        stationName: st.name,
         seq: ev.seq ?? "",
         eventIdLabel: shortEventId(ev),
         chip: "",
@@ -242,9 +249,6 @@ const buildDebugRows = (
         (ev.tag ? byTag.get(ev.tag) : undefined) ??
         null;
       const st = resolveStationInfo(race, ev.timer, ev.station);
-      const stationLabel = ev.code !== undefined
-        ? `${st.name} (${ev.code})`
-        : st.name;
 
       let phase: DebugPhase = "pass";
       let used: string | null = null;
@@ -279,7 +283,9 @@ const buildDebugRows = (
         isNew,
         phase,
         timeText: clock,
-        stationLabel,
+        serial: ev.timer ?? ev.station ?? ev.src,
+        code: ev.code !== undefined ? String(ev.code) : "",
+        stationName: st.name,
         seq: ev.seq ?? "",
         eventIdLabel: shortEventId(ev),
         chip: ev.tag ?? "",
@@ -294,18 +300,15 @@ const buildDebugRows = (
 
     if (ev.op === "raw") {
       const st = ev.timer ? resolveStationInfo(race, ev.timer) : null;
-      const stationLabel = st
-        ? ev.code !== undefined
-          ? `${st.name} (${ev.code})`
-          : st.name
-        : ev.op;
       const ath = ev.tag ? byTag.get(ev.tag) ?? null : null;
       rows.push({
         id: ev.id,
         isNew,
-        phase: "raw",
+        phase: "invalid",
         timeText: clock,
-        stationLabel,
+        serial: ev.timer ?? "",
+        code: ev.code !== undefined ? String(ev.code) : "",
+        stationName: st?.name ?? "",
         seq: ev.seq ?? "",
         eventIdLabel: shortEventId(ev),
         chip: ev.tag ?? "",
@@ -323,9 +326,11 @@ const buildDebugRows = (
     rows.push({
       id: ev.id,
       isNew,
-      phase: "raw",
+      phase: "edit",
       timeText: clock,
-      stationLabel: ev.op,
+      serial: ev.src,
+      code: "",
+      stationName: ev.op,
       seq: "",
       eventIdLabel: shortEventId(ev),
       chip: "",
@@ -604,10 +609,12 @@ export class T0Debug extends LitElement {
       const hay = [
         row.phase,
         row.timeText,
+        row.serial,
+        row.code,
+        row.stationName,
         row.seq,
         row.eventIdLabel,
         row.chip,
-        row.stationLabel,
         row.athlete?.bib,
         row.athlete?.gn,
         row.athlete?.fn,
@@ -630,7 +637,7 @@ export class T0Debug extends LitElement {
       gate: 0,
       pass: 0,
       finish: 0,
-      raw: 0,
+      invalid: 0,
     };
     const unknownChipCounts = new Map<string, number>();
     for (const r of this.#rows) {
@@ -656,8 +663,8 @@ export class T0Debug extends LitElement {
         case "finish":
           counts.finish++;
           break;
-        case "raw":
-          counts.raw++;
+        case "invalid":
+          counts.invalid++;
           break;
       }
     }
@@ -697,8 +704,8 @@ export class T0Debug extends LitElement {
       activeFilters.push(t("debug.pass", lang));
     } else if (this.#phaseFilter === "finish") {
       activeFilters.push(t("debug.finish", lang));
-    } else if (this.#phaseFilter === "raw") {
-      activeFilters.push("raw");
+    } else if (this.#phaseFilter === "invalid") {
+      activeFilters.push("invalid");
     }
     if (this.#chipFilter) {
       activeFilters.push(`#${this.#chipFilter}`);
@@ -830,16 +837,16 @@ export class T0Debug extends LitElement {
                 `
                 : null}
 
-              ${counts.raw > 0 || this.#phaseFilter === "raw"
+              ${counts.invalid > 0 || this.#phaseFilter === "invalid"
                 ? html`
                   <button
                     type="button"
                     class="t0-chip"
-                    aria-pressed="${this.#phaseFilter === "raw"}"
-                    @click="${() => togglePhase("raw")}"
+                    aria-pressed="${this.#phaseFilter === "invalid"}"
+                    @click="${() => togglePhase("invalid")}"
                   >
-                    <span style="${phaseBadgeStyle("raw")}">${counts.raw}</span>
-                    <span>raw</span>
+                    <span style="${phaseBadgeStyle("invalid")}">${counts.invalid}</span>
+                    <span>invalid</span>
                   </button>
                 `
                 : null}
@@ -893,7 +900,8 @@ export class T0Debug extends LitElement {
             <colgroup>
               <col class="t0-debug-col-clock" />
               <col class="t0-debug-col-phase" />
-              <col class="t0-debug-col-station" />
+              <col class="t0-debug-col-serial" />
+              <col class="t0-debug-col-code" />
               <col class="t0-debug-col-seq" />
               <col class="t0-debug-col-id" />
               <col class="t0-debug-col-chip" />
@@ -904,7 +912,8 @@ export class T0Debug extends LitElement {
               <tr>
                 <th>${t("debug.colClock", lang)}</th>
                 <th>${t("debug.colPhase", lang)}</th>
-                <th>${t("debug.colStation", lang)}</th>
+                <th title="Emit unit serial (Y)">Serial</th>
+                <th class="t0-col-num" title="Emit post code (C)">Code</th>
                 <th class="t0-col-num" title="Emit unit sequence (M)">M</th>
                 <th class="t0-col-num" title="Event ID (!)">ID</th>
                 <th class="t0-col-num">${t("debug.colChip", lang)}</th>
@@ -923,8 +932,11 @@ export class T0Debug extends LitElement {
                     <td class="t0-col-nowrap" style="font-weight: 600; ${phaseBadgeStyle(row.phase)}">
                       ${row.phase}
                     </td>
-                    <td class="t0-col-nowrap text-muted-foreground t0-debug-cell-clip" title="${row.stationLabel}">
-                      ${row.stationLabel}
+                    <td class="t0-col-nowrap text-muted-foreground t0-debug-cell-clip" style="font-variant-numeric: tabular-nums;" title="${row.stationName || row.serial}">
+                      ${row.serial}
+                    </td>
+                    <td class="t0-col-num t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${row.stationName}">
+                      ${row.code}
                     </td>
                     <td class="t0-col-num t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;">
                       ${row.seq}
