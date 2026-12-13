@@ -11,6 +11,7 @@ import {
 import { fetchT0 } from "../helpers/t0api.ts";
 import { formatDurationHhMmSs } from "../helpers/duration.ts";
 import { t } from "../helpers/language.ts";
+import { chipCheck } from "./filter_bar.ts";
 import type { Race, Starter } from "t0/server/types.ts";
 import type { RaceSignalEvent } from "t0/server/timing/signal_event.ts";
 import {
@@ -315,6 +316,9 @@ export class T0Debug extends LitElement {
   accessor #phaseFilter = "";
 
   @state()
+  accessor #chipFilter = "";
+
+  @state()
   accessor #rawVersion = 0;
 
   override createRenderRoot() {
@@ -353,6 +357,7 @@ export class T0Debug extends LitElement {
     this.#seenIds.clear();
     this.#rawChunkCache.clear();
     this.#rawChunkInFlight.clear();
+    this.#chipFilter = "";
     this.#syncFromMachine(machine);
     this.#unsub = machine.subscribe(() => {
       if (this.#boundMachine === machine) {
@@ -430,6 +435,9 @@ export class T0Debug extends LitElement {
       if (this.#phaseFilter && row.phase !== this.#phaseFilter) {
         return false;
       }
+      if (this.#chipFilter && row.chip !== this.#chipFilter) {
+        return false;
+      }
       if (!q) return true;
       const hay = [
         row.phase,
@@ -459,6 +467,7 @@ export class T0Debug extends LitElement {
       pass: 0,
       finish: 0,
     };
+    const unknownChipCounts = new Map<string, number>();
     for (const r of this.#rows) {
       switch (r.phase) {
         case "pre-start":
@@ -466,6 +475,12 @@ export class T0Debug extends LitElement {
           break;
         case "unknown-chip":
           counts.unknown++;
+          if (r.chip) {
+            unknownChipCounts.set(
+              r.chip,
+              (unknownChipCounts.get(r.chip) ?? 0) + 1,
+            );
+          }
           break;
         case "gate":
           counts.gate++;
@@ -479,8 +494,16 @@ export class T0Debug extends LitElement {
       }
     }
 
+    const unknownChips = [...unknownChipCounts.entries()].sort((a, b) =>
+      b[1] - a[1] || Number(a[0]) - Number(b[0]) || a[0].localeCompare(b[0])
+    );
+
     const togglePhase = (phase: string) => {
-      this.#phaseFilter = this.#phaseFilter === phase ? "" : phase;
+      const next = this.#phaseFilter === phase ? "" : phase;
+      this.#phaseFilter = next;
+      if (next !== "unknown-chip") {
+        this.#chipFilter = "";
+      }
     };
 
     const lang = this.context?.lang ?? "nb";
@@ -525,6 +548,7 @@ export class T0Debug extends LitElement {
             aria-pressed="${this.#phaseFilter === ""}"
             @click="${() => {
               this.#phaseFilter = "";
+              this.#chipFilter = "";
             }}"
           >
             <span>${counts.total}</span>
@@ -601,6 +625,34 @@ export class T0Debug extends LitElement {
             `
             : null}
         </div>
+
+        ${this.#phaseFilter === "unknown-chip" && unknownChips.length > 0
+          ? html`
+            <div
+              class="t0-debug-pills mono"
+              role="group"
+              aria-label="${t("debug.colChip", lang)}"
+            >
+              ${unknownChips.map(([chip, count]) => {
+                const pressed = this.#chipFilter === chip;
+                return html`
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-pressed="${pressed}"
+                    @click="${() => {
+                      this.#chipFilter = pressed ? "" : chip;
+                    }}"
+                  >
+                    <span>${chip}</span>
+                    <span class="text-muted-foreground">${count}</span>
+                    ${chipCheck(pressed)}
+                  </button>
+                `;
+              })}
+            </div>
+          `
+          : null}
 
         <input
           type="search"
