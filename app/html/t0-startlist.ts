@@ -436,22 +436,37 @@ export class T0Startlist extends LitElement {
                 <span>${athletes.length}</span>
               </span>
             </div>
-            <div class="${this.#viewMode === "compact" ? "t0-compact-list" : "t0-athlete-list text-sm sm:text-base"}">
-              ${(() => {
-                const rowFn = this.#viewMode === "compact"
-                  ? startlistCompactRow
-                  : startlistRow;
-                return athletes.map((m, i) =>
-                  rowFn(
-                    m,
-                    i,
-                    lang,
-                    this.#groupBy,
-                    this.race?.active?.timeZone ?? "Europe/Oslo",
-                  )
-                );
-              })()}
-            </div>
+            ${this.#viewMode === "compact"
+              ? html`
+                <div class="t0-table-wrap">
+                  <table class="t0-table t0-compact-table">
+                    <tbody>
+                      ${athletes.map((m, i) =>
+                        startlistCompactRow(
+                          m,
+                          i,
+                          lang,
+                          this.#groupBy,
+                          this.race?.active?.timeZone ?? "Europe/Oslo",
+                        )
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              `
+              : html`
+                <div class="t0-athlete-list text-sm sm:text-base">
+                  ${athletes.map((m, i) =>
+                    startlistRow(
+                      m,
+                      i,
+                      lang,
+                      this.#groupBy,
+                      this.race?.active?.timeZone ?? "Europe/Oslo",
+                    )
+                  )}
+                </div>
+              `}
           </div>
         `
       )}
@@ -608,26 +623,22 @@ const startlistCompactRow = (
     : `${country ? `${iocFlag(country)} ` : ""}${clubText || (country ? countryName(country, lang) : "")}`;
 
   return html`
-    <div
-      class="t0-compact-row t0-compact-start-row"
+    <tr
+      class="t0-table-row"
       @click="${(e: Event) => openAthlete(e, starter)}"
     >
-      <span class="mono text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${bib !== undefined ? `${t("athlete.bib", lang)} ${bib}` : ""}">${bib ?? "—"}</span>
-      <span class="t0-compact-name font-medium">
+      <td class="mono t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${bib !== undefined ? `${t("athlete.bib", lang)} ${bib}` : ""}">${bib ?? "—"}</td>
+      <td class="t0-col-grow font-medium">
         <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, starter); }}">${gn ?? ""} ${fn ?? ""}</a>
-      </span>
-      <span class="t0-compact-club t0-compact-cell-ellipsis text-xs text-muted-foreground">
+      </td>
+      <td class="t0-compact-club text-xs text-muted-foreground">
         ${metaText}
-      </span>
-      <span
-        class="mono"
-        style="display: inline-grid; grid-auto-flow: column; align-items: baseline; gap: 0.45rem; justify-self: end; font-variant-numeric: tabular-nums; white-space: nowrap;"
-      >
-        <span>${hh_mm_ss}</span>
-        ${gate
-          ? html`<span class="text-xs text-muted-foreground" title="${t("athlete.startTime", lang)}: ${gate.gateClock}">${gate.diff}</span>`
+      </td>
+      <td class="mono t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
+        <span>${hh_mm_ss}</span>${gate
+          ? html` <span class="text-xs text-muted-foreground" title="${t("athlete.startTime", lang)}: ${gate.gateClock}">${gate.diff}</span>`
           : null}
-      </span>
-    </div>
+      </td>
+    </tr>
   `;
 };

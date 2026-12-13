@@ -361,81 +361,77 @@ export class T0Debug extends LitElement {
           }}"
         />
 
-        <div style="display: grid; gap: 0.25rem; overflow-x: auto;">
-          <div
-            class="mono text-xs text-muted-foreground t0-debug-grid"
-            style="padding: 0.4rem 0.6rem; font-weight: 500;"
-          >
-            <span>${t("debug.colClock", lang)}</span>
-            <span>${t("debug.colPhase", lang)}</span>
-            <span>${t("debug.colStation", lang)}</span>
-            <span>${t("debug.colChip", lang)}</span>
-            <span>${t("debug.colAthlete", lang)}</span>
-            <span style="justify-self: end;">${t("debug.colDelta", lang)}</span>
-          </div>
-
-          ${repeat(visible, (item) => item.id, ({ id, isNew, payload }) => {
-            const ath = payload.athlete;
-            const expanded = this.#expandedIds.has(id);
-            return html`
-              <div
-                class="mono text-xs t0-debug-card ${isNew ? "t0-debug-row-new" : ""}"
-                data-expanded="${expanded}"
-              >
-                <div
-                  class="t0-debug-grid t0-debug-row-trigger"
-                  role="button"
-                  tabindex="0"
-                  aria-expanded="${expanded}"
-                  title="${t("debug.colRaw", lang)}"
-                  @click="${() => this.#toggleRaw(id)}"
-                  @keydown="${(e: KeyboardEvent) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      this.#toggleRaw(id);
-                    }
-                  }}"
-                >
-                  <span style="font-variant-numeric: tabular-nums; white-space: nowrap;">
-                    ${payload.IncidentTimeStamp || payload.time.slice(11, 23)}
-                  </span>
-                  <span style="font-weight: 600; white-space: nowrap; ${phaseBadgeStyle(payload.debugPhase)}">
-                    ${payload.debugPhase}
-                  </span>
-                  <span
-                    class="text-muted-foreground"
-                    title="${payload.station.name} (${payload.PostCode})"
-                    style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        <div class="t0-table-wrap">
+          <table class="t0-table t0-debug-table mono text-xs">
+            <thead>
+              <tr>
+                <th>${t("debug.colClock", lang)}</th>
+                <th>${t("debug.colPhase", lang)}</th>
+                <th>${t("debug.colStation", lang)}</th>
+                <th>${t("debug.colChip", lang)}</th>
+                <th class="t0-col-grow">${t("debug.colAthlete", lang)}</th>
+                <th class="t0-col-num">Δ ${t("debug.colDelta", lang)}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${repeat(visible, (item) => item.id, ({ id, isNew, payload }) => {
+                const ath = payload.athlete;
+                const expanded = this.#expandedIds.has(id);
+                return html`
+                  <tr
+                    class="t0-table-row ${isNew ? "t0-debug-row-new" : ""} ${expanded ? "t0-row-expanded" : ""}"
+                    tabindex="0"
+                    aria-expanded="${expanded}"
+                    title="${t("debug.colRaw", lang)}"
+                    @click="${() => this.#toggleRaw(id)}"
+                    @keydown="${(e: KeyboardEvent) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        this.#toggleRaw(id);
+                      }
+                    }}"
                   >
-                    ${payload.station.name} (${payload.PostCode})
-                  </span>
-                  <span style="white-space: nowrap;">${payload.TransponderNumber ?? "—"}</span>
-                  <span style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                    ${ath
-                      ? html`
-                        ${ath.gn} ${ath.fn}
-                        ${ath.bib !== undefined
-                          ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${ath.bib}">${ath.bib}</span>`
-                          : null}
-                        <span class="text-muted-foreground">(${ath.cat})</span>
-                      `
-                      : html`<span class="text-muted-foreground">${t("debug.unlinked", lang)}</span>`}
-                  </span>
-                  <span style="justify-self: end; font-variant-numeric: tabular-nums; white-space: nowrap;">
-                    ${formatDelta(payload.deltaMs, payload.used)}
-                  </span>
-                </div>
-                ${expanded
-                  ? html`
-                    <div class="t0-debug-raw text-muted-foreground">
-                      <span class="t0-debug-raw-label">${t("debug.colRaw", lang)}:</span>
-                      <code>${payload.OriginalMessage}</code>
-                    </div>
-                  `
-                  : null}
-              </div>
-            `;
-          })}
+                    <td class="t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
+                      ${payload.IncidentTimeStamp || payload.time.slice(11, 23)}
+                    </td>
+                    <td class="t0-col-nowrap" style="font-weight: 600; ${phaseBadgeStyle(payload.debugPhase)}">
+                      ${payload.debugPhase}
+                    </td>
+                    <td class="t0-col-nowrap text-muted-foreground">
+                      ${payload.station.name} (${payload.PostCode})
+                    </td>
+                    <td class="t0-col-nowrap">${payload.TransponderNumber ?? "—"}</td>
+                    <td class="t0-col-grow">
+                      ${ath
+                        ? html`
+                          ${ath.gn} ${ath.fn}
+                          ${ath.bib !== undefined
+                            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${ath.bib}">${ath.bib}</span>`
+                            : null}
+                          <span class="text-muted-foreground">(${ath.cat})</span>
+                        `
+                        : html`<span class="text-muted-foreground">${t("debug.unlinked", lang)}</span>`}
+                    </td>
+                    <td class="t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
+                      ${formatDelta(payload.deltaMs, payload.used)}
+                    </td>
+                  </tr>
+                  ${expanded
+                    ? html`
+                      <tr class="t0-debug-raw-row">
+                        <td colspan="6">
+                          <div class="t0-debug-raw text-muted-foreground">
+                            <span class="t0-debug-raw-label">${t("debug.colRaw", lang)}:</span>
+                            <code>${payload.OriginalMessage}</code>
+                          </div>
+                        </td>
+                      </tr>
+                    `
+                    : null}
+                `;
+              })}
+            </tbody>
+          </table>
         </div>
       </div>
     `;

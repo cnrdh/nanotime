@@ -605,25 +605,47 @@ export class T0Result extends LitElement {
                   <span>${q ? `${visibleRows.length} / ${athletes.length}` : athletes.length}</span>
                 </span>
               </div>
-              <div class="${this.#viewMode === "compact" ? "t0-compact-list" : "t0-athlete-list text-sm sm:text-base"}">
-                ${(() => {
-                  const isFinishView = !this.#selectedStation ||
-                    this.#selectedStation.toLowerCase() === "mål" ||
-                    this.#selectedStation.toLowerCase() === "finish";
-                  const rowFn = this.#viewMode === "compact"
-                    ? resultCompactRow
-                    : resultRow;
-                  return visibleRows.map((m) =>
-                    rowFn(
-                      m,
-                      lang,
-                      leaderUsed,
-                      this.#groupBy === "group",
-                      isFinishView,
-                    )
-                  );
-                })()}
-              </div>
+              ${this.#viewMode === "compact"
+                ? html`
+                  <div class="t0-table-wrap">
+                    <table class="t0-table t0-compact-table">
+                      <tbody>
+                        ${(() => {
+                          const isFinishView = !this.#selectedStation ||
+                            this.#selectedStation.toLowerCase() === "mål" ||
+                            this.#selectedStation.toLowerCase() === "finish";
+                          return visibleRows.map((m) =>
+                            resultCompactRow(
+                              m,
+                              lang,
+                              leaderUsed,
+                              this.#groupBy === "group",
+                              isFinishView,
+                            )
+                          );
+                        })()}
+                      </tbody>
+                    </table>
+                  </div>
+                `
+                : html`
+                  <div class="t0-athlete-list text-sm sm:text-base">
+                    ${(() => {
+                      const isFinishView = !this.#selectedStation ||
+                        this.#selectedStation.toLowerCase() === "mål" ||
+                        this.#selectedStation.toLowerCase() === "finish";
+                      return visibleRows.map((m) =>
+                        resultRow(
+                          m,
+                          lang,
+                          leaderUsed,
+                          this.#groupBy === "group",
+                          isFinishView,
+                        )
+                      );
+                    })()}
+                  </div>
+                `}
             </div>
           `;
         });
@@ -798,36 +820,38 @@ const resultCompactRow = (
     : null;
   const clockTip = formatClockTooltip(clockTime);
   return html`
-    <div
-      class="t0-compact-row t0-compact-result-row"
+    <tr
+      class="t0-table-row"
       @click="${(e: Event) => openAthlete(e, row, rank)}"
     >
-      <span class="mono text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${rank !== null ? `${rank}.` : ""}">${rankDisplay}</span>
-      <span class="t0-compact-name font-medium">
-        <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, row, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
-        ${bib !== undefined
-          ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
-          : null}
-        ${showCat && cat
-          ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
-          : null}
-      </span>
-      <span class="t0-compact-club t0-compact-cell-ellipsis text-xs text-muted-foreground">
+      <td class="mono t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${rank !== null ? `${rank}.` : ""}">${rankDisplay}</td>
+      <td class="t0-col-grow font-medium">
+        <span class="t0-compact-name">
+          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, row, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
+          ${bib !== undefined
+            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+            : null}
+          ${showCat && cat
+            ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
+            : null}
+        </span>
+      </td>
+      <td class="t0-compact-club text-xs text-muted-foreground">
         ${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}
-      </span>
-      <span
-        class="mono ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : "font-medium"}"
+      </td>
+      <td
+        class="mono t0-col-num t0-col-nowrap ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : "font-medium"}"
         title="${clockTip}"
-        style="justify-self: end; font-variant-numeric: tabular-nums; white-space: nowrap;"
+        style="font-variant-numeric: tabular-nums;"
       >
         ${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}
-      </span>
-      <span
-        class="mono t0-result-behind"
-        style="justify-self: end; font-variant-numeric: tabular-nums; white-space: nowrap;"
+      </td>
+      <td
+        class="mono t0-col-num t0-col-nowrap t0-result-behind"
+        style="font-variant-numeric: tabular-nums;"
       >
         ${behind ?? ""}
-      </span>
-    </div>
+      </td>
+    </tr>
   `;
 };
