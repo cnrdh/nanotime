@@ -614,9 +614,6 @@ export class T0Result extends LitElement {
         };
         return [...this.#results ?? []].map(([sectionKey, athletes]) => {
           const leaderUsed = athletes.find((a) => a.used)?.used ?? null;
-          const leaderMs = leaderUsed
-            ? leaderUsed.total({ unit: "milliseconds" })
-            : 0;
           const visibleRows = athletes.filter((a) => {
             if (this.#topN > 0 && (a.rank === null || a.rank === undefined || a.rank > this.#topN)) {
               return false;
@@ -624,15 +621,6 @@ export class T0Result extends LitElement {
             return matchesQuery(a);
           });
           if (visibleRows.length === 0) return null;
-          let maxSectionPct = 0;
-          if (leaderMs > 0) {
-            for (const a of visibleRows) {
-              if (!a.used) continue;
-              const pct = ((a.used.total({ unit: "milliseconds" }) - leaderMs) / leaderMs) * 100;
-              if (pct > maxSectionPct) maxSectionPct = pct;
-            }
-          }
-          const sectionScalePct = Math.max(10, maxSectionPct);
           const isActive = isSectionActiveNow(athletes, this.race);
           const filteredCount = Boolean(q || this.#topN > 0);
           return html`
@@ -673,7 +661,6 @@ export class T0Result extends LitElement {
                               leaderUsed,
                               this.#groupBy === "group",
                               isFinishView,
-                              sectionScalePct,
                             )
                           );
                         })()}
@@ -694,7 +681,6 @@ export class T0Result extends LitElement {
                           leaderUsed,
                           this.#groupBy === "group",
                           isFinishView,
-                          sectionScalePct,
                         )
                       );
                     })()}
@@ -795,13 +781,12 @@ const computePctBehind = (
 
 const gapInfographic = (
   pctInfo: { pct: number; label: string; isLeader: boolean } | null,
-  scalePct: number,
 ) => {
   if (!pctInfo) return null;
   const fillPct = pctInfo.isLeader
     ? 100
-    : Math.min(100, Math.max(8, 100 - (pctInfo.pct / scalePct) * 92));
-  const title = pctInfo.isLeader ? "100%" : pctInfo.label;
+    : Math.min(100, Math.max(2, 100 - pctInfo.pct));
+  const title = pctInfo.isLeader ? "100%" : `${pctInfo.label} (${fillPct.toFixed(0)}%)`;
   return html`
     <span class="t0-gap-meter mono" title="${title}">
       ${pctInfo.label
@@ -820,7 +805,6 @@ const resultRow = (
   leaderUsed: Temporal.Duration | null = null,
   showCat = false,
   showMedals = true,
-  sectionScalePct = 20,
 ) => {
   const {
     bib,
@@ -882,7 +866,7 @@ const resultRow = (
         ${behind
           ? html`<span class="text-sm sm:text-base t0-result-behind">${behind}</span>`
           : null}
-        ${gapInfographic(pctInfo, sectionScalePct)}
+        ${gapInfographic(pctInfo)}
       </div>
     </div>
   `;
@@ -894,7 +878,6 @@ const resultCompactRow = (
   leaderUsed: Temporal.Duration | null = null,
   showCat = false,
   showMedals = true,
-  sectionScalePct = 20,
 ) => {
   const { bib, gn, fn, club, team, country, cat, used, clockTime, resultStatus } =
     row;
@@ -949,7 +932,7 @@ const resultCompactRow = (
         ${behind ?? ""}
       </td>
       <td class="t0-compact-gap t0-col-num t0-col-nowrap">
-        ${gapInfographic(pctInfo, sectionScalePct)}
+        ${gapInfographic(pctInfo)}
       </td>
     </tr>
   `;
