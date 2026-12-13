@@ -653,9 +653,9 @@ export class T0Result extends LitElement {
                         <col class="t0-compact-col-rank" />
                         <col class="t0-compact-col-name" />
                         <col class="t0-compact-col-club" />
-                        <col class="t0-compact-col-time" />
-                        <col class="t0-compact-col-behind" />
                         <col class="t0-compact-col-gap" />
+                        <col class="t0-compact-col-behind" />
+                        <col class="t0-compact-col-time" />
                       </colgroup>
                       <tbody>
                         ${(() => {
@@ -925,12 +925,8 @@ const resultCompactRow = (
       <td class="t0-compact-club text-xs text-muted-foreground">
         ${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}
       </td>
-      <td
-        class="mono t0-col-num t0-col-nowrap ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : "font-medium"}"
-        title="${clockTip}"
-        style="font-variant-numeric: tabular-nums;"
-      >
-        ${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}
+      <td class="t0-compact-gap t0-col-nowrap">
+        ${gapInfographic(pctInfo)}
       </td>
       <td
         class="mono t0-col-num t0-col-nowrap t0-result-behind"
@@ -938,8 +934,12 @@ const resultCompactRow = (
       >
         ${behind ?? ""}
       </td>
-      <td class="t0-compact-gap t0-col-num t0-col-nowrap">
-        ${gapInfographic(pctInfo)}
+      <td
+        class="mono t0-col-num t0-col-nowrap ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : "font-medium"}"
+        title="${clockTip}"
+        style="font-variant-numeric: tabular-nums;"
+      >
+        ${used ? formatDurationHhMmSs(used, 1) : flagLabel ?? ""}
       </td>
     </tr>
   `;
