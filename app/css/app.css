@@ -1548,6 +1548,10 @@ t0-debug-details {
   width: 32%;
 }
 
+.t0-compact-col-station {
+  width: 7.5rem;
+}
+
 .t0-compact-col-time {
   width: 6.25rem;
 }
@@ -1845,6 +1849,9 @@ t0-debug-details {
   }
   .t0-compact-col-time,
   .t0-compact-col-behind {
+    width: 5.25rem;
+  }
+  .t0-compact-col-station {
     width: 5.25rem;
   }
   .t0-compact-col-start {

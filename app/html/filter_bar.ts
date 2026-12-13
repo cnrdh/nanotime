@@ -1,4 +1,4 @@
-import { html, svg } from "lit";
+import { html, nothing, svg } from "lit";
 import { t } from "../helpers/language.ts";
 import { t0Icon } from "./icon.ts";
 
@@ -72,7 +72,7 @@ export const filterIconButton = ({
         class="t0-filter-icon-btn"
         aria-expanded="${filtersOpen}"
         aria-label="${titleText}"
-        title="${titleText}"
+        title="${count > 0 ? nothing : label}"
         @click="${onToggle}"
       >
         ${filterBarsIcon()}
