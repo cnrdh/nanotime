@@ -63,25 +63,30 @@ export class T0TopbarActions extends LitElement {
 
     return html`
       <div class="t0-topbar-actions" role="toolbar" aria-label="${t("common.controls", lang)}">
-        <select
-          class="t0-lang-select"
-          name="lang"
-          aria-label="${t("common.language", lang)} (${activeLabel})"
-          title="${activeLabel}"
-          .value="${lang}"
-          @change="${this.#onLangChange}"
-        >
-          <button aria-label="${t("common.language", lang)} (${activeLabel})">
+        <span class="t0-lang-wrap" title="${activeLabel}">
+          <span class="t0-lang-fallback-icon" aria-hidden="true">
             ${t0Icon("world", { style: "font-size: 1.125rem;" })}
-          </button>
-          ${SUPPORTED_LANGUAGES.map(({ code, label }) =>
-            html`
-              <option value="${code}" ?selected="${code === lang}">
-                ${label}
-              </option>
-            `
-          )}
-        </select>
+          </span>
+          <select
+            class="t0-lang-select"
+            name="lang"
+            aria-label="${t("common.language", lang)} (${activeLabel})"
+            title="${activeLabel}"
+            .value="${lang}"
+            @change="${this.#onLangChange}"
+          >
+            <button aria-label="${t("common.language", lang)} (${activeLabel})">
+              ${t0Icon("world", { style: "font-size: 1.125rem;" })}
+            </button>
+            ${SUPPORTED_LANGUAGES.map(({ code, label }) =>
+              html`
+                <option value="${code}" ?selected="${code === lang}">
+                  ${label}
+                </option>
+              `
+            )}
+          </select>
+        </span>
 
         <sun-moon></sun-moon>
 
