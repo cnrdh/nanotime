@@ -124,7 +124,7 @@
     "reconnect": "Reconnect",
     "filterPlaceholder": "Filter by chip, bib, name, station, raw message…",
     "colClock": "Time",
-    "colPhase": "Phase",
+    "colPhase": "Type",
     "colStation": "Station",
     "colChip": "Chip",
     "colAthlete": "Athlete",

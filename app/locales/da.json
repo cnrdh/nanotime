@@ -124,7 +124,7 @@
     "reconnect": "Genopret forbindelse",
     "filterPlaceholder": "Filtrer på chip, startnr., navn, station, råbesked…",
     "colClock": "Tid",
-    "colPhase": "Fase",
+    "colPhase": "Type",
     "colStation": "Station",
     "colChip": "Chip",
     "colAthlete": "Udøver",

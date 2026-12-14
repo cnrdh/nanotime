@@ -946,6 +946,7 @@ const resultRow = (
     ? formatFlagLabel(resultStatus, lang)
     : null;
   const clockTip = formatClockTooltip(clockTime);
+  const timeTip = [speedPace, clockTip].filter(Boolean).join(" · ");
   return html`
     <div
       class="t0-athlete-card"
@@ -970,10 +971,10 @@ const resultRow = (
       </div>
       <div
         class="mono ${!used ? "text-muted-foreground" : ""}"
-        title="${clockTip}"
+        title="${timeTip}"
         style="display: grid; justify-items: end; gap: 0.08rem; font-variant-numeric: tabular-nums;"
       >
-        <span class="${behind ? "text-xs sm:text-sm t0-result-time-sub" : "text-sm sm:text-base font-medium"}">${used ? formatDurationAtResolution(used, resolution) : flagLabel ?? ""}</span>
+        <span class="text-sm sm:text-base ${behind ? "t0-result-time-sub" : ""}">${used ? formatDurationAtResolution(used, resolution) : flagLabel ?? ""}</span>
         ${behind
           ? html`<span class="text-sm sm:text-base t0-result-behind">${behind}</span>`
           : null}
@@ -1011,7 +1012,7 @@ const resultCompactRow = (
     ? formatFlagLabel(resultStatus, lang)
     : null;
   const clockTip = formatClockTooltip(clockTime);
-  const timeTip = [clockTip, speedPace].filter(Boolean).join(" · ");
+  const timeTip = [speedPace, clockTip].filter(Boolean).join(" · ");
   const behindTip = pctInfo && !pctInfo.isLeader
     ? [pctInfo.label, speedPace].filter(Boolean).join(" · ")
     : "";
@@ -1043,7 +1044,7 @@ const resultCompactRow = (
         ${behind ?? ""}
       </td>
       <td
-        class="mono t0-col-num t0-col-nowrap ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : "font-medium"}"
+        class="mono t0-col-num t0-col-nowrap ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : ""}"
         title="${timeTip}"
         style="font-variant-numeric: tabular-nums;"
       >

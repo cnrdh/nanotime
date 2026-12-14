@@ -124,7 +124,7 @@
     "reconnect": "Kopla til på nytt",
     "filterPlaceholder": "Filtrer på brikke, startnr., namn, stasjon, råmelding…",
     "colClock": "Tid",
-    "colPhase": "Fase",
+    "colPhase": "Type",
     "colStation": "Stasjon",
     "colChip": "Brikke",
     "colAthlete": "Utøvar",

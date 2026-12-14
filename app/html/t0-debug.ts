@@ -50,6 +50,115 @@ interface DebugRowItem {
   event: RaceSignalEvent;
 }
 
+type DebugSortKey =
+  | "clock"
+  | "seq"
+  | "chip"
+  | "phase"
+  | "serial"
+  | "code"
+  | "id"
+  | "details"
+  | "delta";
+
+const compareNullableNum = (
+  a: number | null,
+  b: number | null,
+  dir: 1 | -1,
+): number => {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return (a - b) * dir;
+};
+
+const compareNullableStr = (
+  a: string,
+  b: string,
+  dir: 1 | -1,
+): number => {
+  const ea = a.trim();
+  const eb = b.trim();
+  if (!ea && !eb) return 0;
+  if (!ea) return 1;
+  if (!eb) return -1;
+  return ea.localeCompare(eb, undefined, { numeric: true }) * dir;
+};
+
+const parseOptionalNum = (s: string): number | null => {
+  const t = s.trim();
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+};
+
+const rowDetailsSortKey = (row: DebugRowItem): string => {
+  if (row.athlete) {
+    return `${row.athlete.gn ?? ""} ${row.athlete.fn ?? ""} ${row.athlete.bib ?? ""}`.trim();
+  }
+  if (row.gatePort) return describeGatePort(row.gatePort);
+  return row.event.note || row.stationName || row.event.id;
+};
+
+const rowClockNs = (row: DebugRowItem): bigint => {
+  try {
+    return BigInt(row.event.ns);
+  } catch {
+    return 0n;
+  }
+};
+
+const compareDebugRows = (
+  a: DebugRowItem,
+  b: DebugRowItem,
+  key: DebugSortKey,
+  dir: "asc" | "desc",
+): number => {
+  const mult: 1 | -1 = dir === "asc" ? 1 : -1;
+  let cmp = 0;
+  switch (key) {
+    case "clock": {
+      const na = rowClockNs(a);
+      const nb = rowClockNs(b);
+      cmp = na < nb ? -1 * mult : na > nb ? 1 * mult : 0;
+      break;
+    }
+    case "seq":
+      cmp = compareNullableNum(parseOptionalNum(a.seq), parseOptionalNum(b.seq), mult);
+      break;
+    case "chip":
+      cmp = compareNullableNum(parseOptionalNum(a.chip), parseOptionalNum(b.chip), mult);
+      break;
+    case "phase":
+      cmp = compareNullableStr(a.phase, b.phase, mult);
+      break;
+    case "serial":
+      cmp = compareNullableStr(a.serial, b.serial, mult);
+      break;
+    case "code":
+      cmp = compareNullableNum(parseOptionalNum(a.code), parseOptionalNum(b.code), mult);
+      break;
+    case "id":
+      cmp = compareNullableNum(
+        parseOptionalNum(a.eventIdLabel),
+        parseOptionalNum(b.eventIdLabel),
+        mult,
+      ) || compareNullableStr(a.eventIdLabel, b.eventIdLabel, mult);
+      break;
+    case "details":
+      cmp = compareNullableStr(rowDetailsSortKey(a), rowDetailsSortKey(b), mult);
+      break;
+    case "delta":
+      cmp = compareNullableNum(a.deltaMs, b.deltaMs, mult);
+      break;
+  }
+  if (cmp !== 0) return cmp;
+  // Deterministic secondary tie-break by timestamp descending
+  const na = rowClockNs(a);
+  const nb = rowClockNs(b);
+  return na < nb ? 1 : na > nb ? -1 : 0;
+};
+
 const shortEventId = (ev: RaceSignalEvent): string => {
   const m = ev.id.match(/^emit:[^:]+:(\d+)$/);
   if (m) return m[1];
@@ -474,6 +583,21 @@ export class T0Debug extends LitElement {
   @state()
   accessor #rawVersion = 0;
 
+  @state()
+  accessor #sortKey: DebugSortKey = "clock";
+
+  @state()
+  accessor #sortDir: "asc" | "desc" = "desc";
+
+  #toggleSort(key: DebugSortKey) {
+    if (this.#sortKey === key) {
+      this.#sortDir = this.#sortDir === "asc" ? "desc" : "asc";
+    } else {
+      this.#sortKey = key;
+      this.#sortDir = key === "clock" ? "desc" : "asc";
+    }
+  }
+
   get #filtersOpen(): boolean {
     return this.race?.filters?.filtersOpen ?? true;
   }
@@ -626,6 +750,43 @@ export class T0Debug extends LitElement {
         .toLowerCase();
       return hay.includes(q);
     });
+
+    if (this.#sortKey !== "clock" || this.#sortDir !== "desc") {
+      visible.sort((a, b) =>
+        compareDebugRows(a, b, this.#sortKey, this.#sortDir)
+      );
+    }
+
+    const renderSortTh = (
+      key: DebugSortKey,
+      label: string,
+      opts?: { num?: boolean; grow?: boolean; title?: string },
+    ) => {
+      const active = this.#sortKey === key;
+      const ariaSort = active
+        ? (this.#sortDir === "asc" ? "ascending" : "descending")
+        : "none";
+      const cls = [
+        opts?.num ? "t0-col-num" : "",
+        opts?.grow ? "t0-col-grow" : "",
+      ].filter(Boolean).join(" ");
+      return html`
+        <th
+          class="${cls}"
+          aria-sort="${ariaSort}"
+          title="${opts?.title ?? ""}"
+        >
+          <button
+            type="button"
+            class="t0-th-sort ${opts?.num ? "t0-th-sort-num" : ""} ${active ? "t0-th-sort-active" : ""}"
+            @click="${() => this.#toggleSort(key)}"
+          >
+            <span>${label}</span>
+            <span class="t0-th-sort-ind" aria-hidden="true">${active ? (this.#sortDir === "asc" ? "↑" : "↓") : "↕"}</span>
+          </button>
+        </th>
+      `;
+    };
 
     const counts = {
       total: this.#rows.length,
@@ -896,26 +1057,26 @@ export class T0Debug extends LitElement {
           >
             <colgroup>
               <col class="t0-debug-col-clock" />
+              <col class="t0-debug-col-seq" />
+              <col class="t0-debug-col-chip" />
               <col class="t0-debug-col-phase" />
               <col class="t0-debug-col-serial" />
               <col class="t0-debug-col-code" />
-              <col class="t0-debug-col-seq" />
               <col class="t0-debug-col-id" />
-              <col class="t0-debug-col-chip" />
               <col class="t0-debug-col-details" />
               <col class="t0-debug-col-delta" />
             </colgroup>
             <thead>
               <tr>
-                <th>${t("debug.colClock", lang)}</th>
-                <th>${t("debug.colPhase", lang)}</th>
-                <th title="Emit unit serial (Y)">Serial</th>
-                <th class="t0-col-num" title="Emit post code (C)">Code</th>
-                <th class="t0-col-num" title="Emit unit sequence (M)">M</th>
-                <th class="t0-col-num" title="Event ID (!)">ID</th>
-                <th class="t0-col-num">${t("debug.colChip", lang)}</th>
-                <th class="t0-col-grow">${t("athlete.details", lang)}</th>
-                <th class="t0-col-num">Δ ${t("debug.colDelta", lang)}</th>
+                ${renderSortTh("clock", t("debug.colClock", lang))}
+                ${renderSortTh("seq", "#", { num: true, title: "Emit unit sequence (M)" })}
+                ${renderSortTh("chip", t("debug.colChip", lang), { num: true })}
+                ${renderSortTh("phase", t("debug.colPhase", lang))}
+                ${renderSortTh("serial", "Serial", { title: "Emit unit serial (Y)" })}
+                ${renderSortTh("code", "Code", { num: true, title: "Emit post code (C)" })}
+                ${renderSortTh("id", "ID", { num: true, title: "Event ID (!)" })}
+                ${renderSortTh("details", t("athlete.details", lang), { grow: true })}
+                ${renderSortTh("delta", `Δ ${t("debug.colDelta", lang)}`, { num: true })}
               </tr>
             </thead>
             <tbody>
@@ -926,6 +1087,12 @@ export class T0Debug extends LitElement {
                     <td class="t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
                       ${row.timeText}
                     </td>
+                    <td class="t0-col-num t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;">
+                      ${row.seq}
+                    </td>
+                    <td class="t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
+                      ${row.chip}
+                    </td>
                     <td class="t0-col-nowrap" style="font-weight: 600; ${phaseBadgeStyle(row.phase)}">
                       ${row.phase}
                     </td>
@@ -935,14 +1102,8 @@ export class T0Debug extends LitElement {
                     <td class="t0-col-num t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${row.stationName}">
                       ${row.code}
                     </td>
-                    <td class="t0-col-num t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;">
-                      ${row.seq}
-                    </td>
                     <td class="t0-col-num t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${row.id}">
                       ${row.eventIdLabel}
-                    </td>
-                    <td class="t0-col-num t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
-                      ${row.chip}
                     </td>
                     <td class="t0-col-grow">
                       <t0-debug-details

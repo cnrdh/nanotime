@@ -1642,6 +1642,46 @@ t0-header {
   width: auto;
 }
 
+.t0-th-sort {
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.t0-th-sort-num {
+  margin-inline-start: auto;
+}
+
+.t0-th-sort:hover {
+  color: var(--foreground);
+}
+
+.t0-th-sort-ind {
+  font-size: 0.7rem;
+  opacity: 0.35;
+}
+
+.t0-th-sort:hover .t0-th-sort-ind {
+  opacity: 0.7;
+}
+
+.t0-th-sort-active {
+  color: var(--foreground);
+}
+
+.t0-th-sort-active .t0-th-sort-ind {
+  opacity: 1;
+}
+
 .t0-debug-cell-clip {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1841,7 +1881,7 @@ t0-debug-details {
 
 .t0-result-behind {
   color: var(--foreground);
-  font-weight: 600;
+  font-weight: 400;
 }
 
 .t0-result-time-sub {
