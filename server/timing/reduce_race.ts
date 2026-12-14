@@ -69,11 +69,27 @@ export interface PureGateMatchOptions {
   portStatus?: number;
 }
 
+export interface PurePhotocellMatchOptions {
+  /** Enable automatic finish photocell (F1-1) pairing with finish chip (BM) passes. Default: true. */
+  enabled?: boolean;
+  /** Maximum ms a photocell beam break may precede the finish chip pass (e.g. lunging front boot before trailing-ankle chip). Default: 200. */
+  maxBeforeMs?: number;
+  /** Maximum ms a photocell beam break may follow the finish chip pass (chip loop ahead of finish line). Default: 2000. */
+  maxAfterMs?: number;
+  /** Preferred lower bound (ms before chip pass) prioritized ahead of earlier [-maxBeforeMs, -preferredBeforeMs) triggers. Default: 50. */
+  preferredBeforeMs?: number;
+  /** Debounce window (ms) after a claimed beam break to ignore trailing-leg/pole double breaks when athletes are separated. Default: 180. */
+  bounceWindowMs?: number;
+  /** Chip separation (ms) below which consecutive finishers are treated as a bunch/photo finish so close beams are not debounced. Default: 250. */
+  bunchSeparationMs?: number;
+}
+
 export interface ReduceRaceStateParams {
   race: Race;
   initialStarters: readonly Starter[];
   events: readonly TimeSignalEvent[];
   gateOptions?: PureGateMatchOptions;
+  photocellOptions?: PurePhotocellMatchOptions;
   /** When false, skip building the live pass feed (useful for server results-only recompute). Default: true. */
   includeLiveEvents?: boolean;
 }
@@ -87,11 +103,17 @@ export interface ReducedRaceState {
   auditSignalsByAthleteId: Map<string, ReducedAthleteSignal[]>;
   activeSignalCountByAthleteId: Map<string, number>;
   touchedAthleteIds: Set<string>;
+  matchedPhotocellByEventId: Map<string, string>;
   liveEvents: ReducedLiveEvent[];
 }
 
 const DEFAULT_MAX_DEVIATION_MS = 5000;
 const DEFAULT_PORT_STATUS = 1;
+const DEFAULT_PHOTOCELL_MAX_BEFORE_MS = 200;
+const DEFAULT_PHOTOCELL_MAX_AFTER_MS = 2000;
+const DEFAULT_PHOTOCELL_PREFERRED_BEFORE_MS = 50;
+const DEFAULT_PHOTOCELL_BOUNCE_MS = 180;
+const DEFAULT_PHOTOCELL_BUNCH_MS = 250;
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 const pad3 = (n: number) => String(n).padStart(3, "0");
@@ -240,6 +262,7 @@ export const reduceRaceState = ({
   initialStarters,
   events,
   gateOptions,
+  photocellOptions,
   includeLiveEvents = true,
 }: ReduceRaceStateParams): ReducedRaceState => {
   const timeZone = race.active?.timeZone || "Europe/Oslo";
@@ -491,10 +514,53 @@ export const reduceRaceState = ({
 
   const liveEvents: ReducedLiveEvent[] = [];
 
+  interface UnattributedPhotocellTrigger {
+    ev: TimeSignalPass | TimeSignalGate;
+    deviceNorm: string;
+    ns: bigint;
+  }
+
+  const finishPhotocells: UnattributedPhotocellTrigger[] = [];
+
   for (let idx = 0; idx < signalLog.length; idx++) {
     const ev = signalLog[idx];
-    if (ev.op !== "pass") continue;
     const isVoided = voidedTargets.has(ev.id);
+
+    if (ev.op === "gate") {
+      if (!isVoided) {
+        const { gate, state } = resolveGateChannel(ev);
+        if (gate === "finish" && state === "trigger") {
+          const dev = signalDevice(ev);
+          if (dev) {
+            finishPhotocells.push({
+              ev,
+              deviceNorm: normalizeTimerId(dev),
+              ns: ev.ns,
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (ev.op !== "pass") continue;
+    const hasIdentity = Boolean(
+      ev.athleteId || ev.bib !== undefined || ev.tag,
+    );
+    if (!hasIdentity && ev.src === "photocell") {
+      if (!isVoided) {
+        const dev = signalDevice(ev);
+        if (dev) {
+          finishPhotocells.push({
+            ev,
+            deviceNorm: normalizeTimerId(dev),
+            ns: ev.ns,
+          });
+        }
+      }
+      continue;
+    }
+
     const bearers = resolvePassBearers(ev);
     if (bearers.length === 0) continue;
 
@@ -553,10 +619,15 @@ export const reduceRaceState = ({
     }
   }
 
-  // 7. Compute per-athlete RaceResultRecords & derive clean, deduplicated liveEvents
+  // 7a. Compute initial per-athlete RaceResultRecords
   const resultsByAthleteId = new Map<string, RaceResultRecord>();
   const auditSignalsByAthleteId = new Map<string, ReducedAthleteSignal[]>();
   const activeSignalCountByAthleteId = new Map<string, number>();
+  const matchedPhotocellByEventId = new Map<string, string>();
+  const passEventsById = new Map<string, TimeSignalPass>();
+  for (const ev of signalLog) {
+    if (ev.op === "pass") passEventsById.set(ev.id, ev);
+  }
 
   for (const athlete of athletesById.values()) {
     const bucket = signalsByAthlete.get(athlete.id);
@@ -569,6 +640,194 @@ export const reduceRaceState = ({
       signals: active,
     });
     resultsByAthleteId.set(athlete.id, result);
+  }
+
+  // 7b. Pair unattributed finish photocell triggers (F1-1) with automatic Emit chip finish passes
+  if (photocellOptions?.enabled !== false && finishPhotocells.length > 0) {
+    const maxBeforeNs = msToNs(
+      photocellOptions?.maxBeforeMs ?? DEFAULT_PHOTOCELL_MAX_BEFORE_MS,
+    );
+    const maxAfterNs = msToNs(
+      photocellOptions?.maxAfterMs ?? DEFAULT_PHOTOCELL_MAX_AFTER_MS,
+    );
+    const preferredBeforeNs = msToNs(
+      photocellOptions?.preferredBeforeMs ??
+        DEFAULT_PHOTOCELL_PREFERRED_BEFORE_MS,
+    );
+    const bounceNs = msToNs(
+      photocellOptions?.bounceWindowMs ?? DEFAULT_PHOTOCELL_BOUNCE_MS,
+    );
+    const bunchNs = msToNs(
+      photocellOptions?.bunchSeparationMs ?? DEFAULT_PHOTOCELL_BUNCH_MS,
+    );
+
+    const photocellsByDevice = new Map<string, UnattributedPhotocellTrigger[]>();
+    for (const pc of finishPhotocells) {
+      const list = photocellsByDevice.get(pc.deviceNorm) ?? [];
+      list.push(pc);
+      photocellsByDevice.set(pc.deviceNorm, list);
+    }
+
+    interface FinishChipCandidate {
+      athlete: Starter;
+      activeIdx: number;
+      timerId: string;
+      deviceNorm: string;
+      bmNs: bigint;
+      minAllowedNs: bigint;
+    }
+
+    const chipFinishesByDevice = new Map<string, FinishChipCandidate[]>();
+    for (const athlete of athletesById.values()) {
+      const result = resultsByAthleteId.get(athlete.id);
+      if (!result || result.status !== "FIN" || result.finishNs === null) {
+        continue;
+      }
+      const bucket = signalsByAthlete.get(athlete.id);
+      if (!bucket) continue;
+
+      let finishPassTimer: string | undefined;
+      let prevSplitNs: bigint | null = null;
+      for (let i = result.passes.length - 1; i >= 0; i--) {
+        const p = result.passes[i];
+        if (p.role === "finish" && p.ns !== undefined) {
+          finishPassTimer = p.timer;
+          for (let j = i - 1; j >= 0; j--) {
+            if (result.passes[j].ns !== undefined) {
+              prevSplitNs = result.passes[j].ns!;
+              break;
+            }
+          }
+          break;
+        }
+      }
+
+      const activeIdx = bucket.active.findIndex(
+        (sig) =>
+          sig.ns === result.finishNs &&
+          (finishPassTimer === undefined ||
+            normalizeTimerId(sig.timer) === normalizeTimerId(finishPassTimer)),
+      );
+      if (activeIdx < 0) continue;
+
+      const finishSig = bucket.active[activeIdx];
+      const sourceEv = finishSig.id ? passEventsById.get(finishSig.id) : undefined;
+      // Never override operator/camera/manual/attributed-photocell finishes
+      if (!sourceEv || sourceEv.src !== "emit") continue;
+
+      const deviceNorm = normalizeTimerId(finishSig.timer);
+      if (!photocellsByDevice.has(deviceNorm)) continue;
+
+      const floorStart = result.startNs !== null ? result.startNs + 1n : 0n;
+      const floorPrev = prevSplitNs !== null ? prevSplitNs + 1n : 0n;
+      const minAllowedNs = floorPrev > floorStart ? floorPrev : floorStart;
+
+      const list = chipFinishesByDevice.get(deviceNorm) ?? [];
+      list.push({
+        athlete,
+        activeIdx,
+        timerId: finishSig.timer,
+        deviceNorm,
+        bmNs: finishSig.ns,
+        minAllowedNs,
+      });
+      chipFinishesByDevice.set(deviceNorm, list);
+    }
+
+    for (const [deviceNorm, finishes] of chipFinishesByDevice) {
+      const pcs = photocellsByDevice.get(deviceNorm);
+      if (!pcs || pcs.length === 0) continue;
+
+      finishes.sort((a, b) =>
+        a.bmNs < b.bmNs
+          ? -1
+          : a.bmNs > b.bmNs
+          ? 1
+          : a.athlete.id.localeCompare(b.athlete.id)
+      );
+
+      const claimedIds = new Set<string>();
+      let lastClaimedPcNs: bigint | null = null;
+      let lastClaimedBmNs: bigint | null = null;
+
+      for (const fin of finishes) {
+        const minWindow = fin.bmNs - maxBeforeNs;
+        const maxWindow = fin.bmNs + maxAfterNs;
+        const effectiveMin = minWindow > fin.minAllowedNs
+          ? minWindow
+          : fin.minAllowedNs;
+
+        const cands: UnattributedPhotocellTrigger[] = [];
+        for (const pc of pcs) {
+          if (pc.ns < effectiveMin) continue;
+          if (pc.ns > maxWindow) break;
+          if (claimedIds.has(pc.ev.id)) continue;
+          if (
+            lastClaimedPcNs !== null &&
+            lastClaimedBmNs !== null &&
+            pc.ns - lastClaimedPcNs < bounceNs &&
+            fin.bmNs - lastClaimedBmNs > bunchNs
+          ) {
+            continue;
+          }
+          cands.push(pc);
+        }
+        if (cands.length === 0) continue;
+
+        const preferredMin = fin.bmNs - preferredBeforeNs;
+        const primary = cands.find((pc) => pc.ns >= preferredMin) ?? cands[0];
+        claimedIds.add(primary.ev.id);
+        lastClaimedPcNs = primary.ns;
+        lastClaimedBmNs = fin.bmNs;
+        matchedPhotocellByEventId.set(primary.ev.id, fin.athlete.id);
+
+        const bucket = signalsByAthlete.get(fin.athlete.id)!;
+        const origSig = bucket.active[fin.activeIdx];
+        bucket.active[fin.activeIdx] = {
+          ...origSig,
+          ns: primary.ns,
+        };
+
+        // Keep audit log & live candidate in sync with the paired photocell timestamp
+        bucket.audit.push({
+          eventId: primary.ev.id,
+          timer: fin.timerId,
+          ns: primary.ns.toString(),
+          z: zdtIsoFromNs(primary.ns, timeZone),
+          ...(primary.ev.seq !== undefined ? { seq: primary.ev.seq } : {}),
+          src: "photocell",
+          by: signalActor(primary.ev),
+          at: primary.ev.at.toString(),
+          ...(primary.ev.note ? { note: primary.ev.note } : {}),
+          ...(primary.ev.raw ? { raw: primary.ev.raw } : {}),
+        });
+        bucket.audit.sort((a, b) => {
+          const ans = BigInt(a.ns);
+          const bns = BigInt(b.ns);
+          return ans < bns ? -1 : ans > bns ? 1 : a.eventId.localeCompare(b.eventId);
+        });
+
+        for (const cand of bucket.liveCandidates) {
+          if (cand.timerId === fin.timerId && cand.nsBig === fin.bmNs) {
+            cand.nsBig = primary.ns;
+            break;
+          }
+        }
+
+        const updated = computeAthleteResult({
+          race,
+          athlete: fin.athlete,
+          signals: bucket.active,
+        });
+        resultsByAthleteId.set(fin.athlete.id, updated);
+      }
+    }
+  }
+
+  // 7c. Derive clean, deduplicated liveEvents from final per-athlete results
+  for (const athlete of athletesById.values()) {
+    const bucket = signalsByAthlete.get(athlete.id);
+    const result = resultsByAthleteId.get(athlete.id)!;
 
     if (!includeLiveEvents || !bucket || bucket.liveCandidates.length === 0) {
       continue;
@@ -677,6 +936,7 @@ export const reduceRaceState = ({
     auditSignalsByAthleteId,
     activeSignalCountByAthleteId,
     touchedAthleteIds,
+    matchedPhotocellByEventId,
     liveEvents,
   };
 };
@@ -703,7 +963,7 @@ export const timeSignalToPassEvent = (sig: TimeSignal): TimeSignalPass => {
 
 export const gateSignalToGateEvent = (
   sig: GateSignal,
-): TimeSignalStart | TimeSignalGate => {
+): TimeSignalStart | TimeSignalPass | TimeSignalGate => {
   const cleanId = canonicalEmitId(sig.id);
   const id = cleanId
     ? `emit:${sig.timer}:${cleanId}`
@@ -718,6 +978,18 @@ export const gateSignalToGateEvent = (
       at: instantFromNs(sig.ns),
       src: "gate",
       device: sig.timer,
+    };
+  }
+  if (ch.gate === "finish" && ch.state === "trigger") {
+    return {
+      v: SIGNAL_EVENT_VERSION,
+      op: "pass",
+      id,
+      ns: sig.ns,
+      at: instantFromNs(sig.ns),
+      src: "photocell",
+      device: sig.timer,
+      station: "finish",
     };
   }
   return {
@@ -743,20 +1015,30 @@ export const reduceRaceStateFromStorage = async (
   opts: {
     athletes?: Starter[];
     includeGates?: boolean;
+    includeFinishPhotocells?: boolean;
     includeLiveEvents?: boolean;
     gateOptions?: PureGateMatchOptions;
+    photocellOptions?: PurePhotocellMatchOptions;
   } = {},
 ): Promise<ReducedRaceState> => {
+  const includeFinishPhotocells = opts.includeFinishPhotocells ?? true;
+  const needGates = Boolean(opts.includeGates || includeFinishPhotocells);
   const [athletes, tagSignals, gateSignals, raceEvents] = await Promise.all([
     opts.athletes ? Promise.resolve(opts.athletes) : storage.listRaceAthletes(race.id),
     storage.listRaceTagSignals(race.id),
-    opts.includeGates ? storage.listRaceGateSignals(race.id) : Promise.resolve<GateSignal[]>([]),
+    needGates ? storage.listRaceGateSignals(race.id) : Promise.resolve<GateSignal[]>([]),
     storage.listRaceEvents(race.id),
   ]);
 
+  const filteredGateSignals = opts.includeGates
+    ? gateSignals
+    : gateSignals.filter(
+      (g) => g.prefix[0] === 1 && g.prefix[1] === 1,
+    );
+
   const events: TimeSignalEvent[] = [
     ...tagSignals.map(timeSignalToPassEvent),
-    ...gateSignals.map(gateSignalToGateEvent),
+    ...filteredGateSignals.map(gateSignalToGateEvent),
     ...raceEvents,
   ];
 
@@ -765,6 +1047,7 @@ export const reduceRaceStateFromStorage = async (
     initialStarters: athletes,
     events,
     gateOptions: opts.gateOptions,
+    photocellOptions: opts.photocellOptions,
     includeLiveEvents: opts.includeLiveEvents ?? false,
   });
 };
