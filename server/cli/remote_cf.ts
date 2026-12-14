@@ -14,6 +14,64 @@ export const DEFAULT_JURISDICTION = "eu";
 export const DEFAULT_SQLITE = "server/t0.db";
 export const DEFAULT_REMOTE_ORIGIN = "https://nanotime.app";
 
+export type CliEnv = "local" | "production";
+
+export const parseCliEnv = (raw: string): CliEnv => {
+  const norm = raw.trim().toLowerCase();
+  if (norm === "local" || norm === "dev" || norm === "development") {
+    return "local";
+  }
+  if (norm === "production" || norm === "prod") {
+    return "production";
+  }
+  throw new Error(`Invalid --env "${raw}". Expected: local | production`);
+};
+
+export const matchEnvArg = (
+  argv: string[],
+  idx: number,
+): { env: CliEnv; consumed: number } | null => {
+  const tok = argv[idx];
+  if (tok === "--env" || tok === "-e") {
+    const val = argv[idx + 1];
+    if (!val || val.startsWith("-")) {
+      throw new Error(`Missing value for ${tok}. Expected: local | production`);
+    }
+    return { env: parseCliEnv(val), consumed: 2 };
+  }
+  if (tok.startsWith("--env=")) {
+    return { env: parseCliEnv(tok.slice("--env=".length)), consumed: 1 };
+  }
+  if (tok.startsWith("-e=")) {
+    return { env: parseCliEnv(tok.slice("-e=".length)), consumed: 1 };
+  }
+  return null;
+};
+
+export const hasProductionEnvArg = (argv: string[]): boolean => {
+  for (let i = 0; i < argv.length; i++) {
+    const m = matchEnvArg(argv, i);
+    if (m) {
+      if (m.env === "production") return true;
+      i += m.consumed - 1;
+    } else if (argv[i] === "--remote") {
+      return true;
+    }
+  }
+  return false;
+};
+
+/** Helper to detect conflicting env flags (e.g. --env=local with --env=production / --remote). */
+export const applyEnvSelection = (
+  current: CliEnv | undefined,
+  next: CliEnv,
+): CliEnv => {
+  if (current !== undefined && current !== next) {
+    throw new Error(`Conflicting environment options: "${current}" vs "${next}"`);
+  }
+  return next;
+};
+
 /** Safe SQL string literal with newline preservation for SQLite / D1 `--file` execution. */
 export const sqlString = (raw: string): string => {
   if (!raw.includes("\n") && !raw.includes("\r")) {

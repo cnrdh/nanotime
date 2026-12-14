@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { hasProductionEnvArg } from "./remote_cf.ts";
 
 const cliDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(cliDir, "../..");
@@ -11,30 +12,30 @@ const HELP = `nt — Nanotime CLI
 Usage:
   nt <command> [subcommand] [options]
 
-Commands (all default to local SQLite; pass --remote for production D1/R2/Worker):
-  nt dev [opts]                   Start local dev servers (Node API + Vite app, or --cf)
-  nt race list [--remote]         List races (local SQLite, or remote D1 with --remote)
-  nt race config <id> [--remote]  Get/set race config via JSON (--json, --get, --set, --schema)
-  nt race delete <id> [--remote]  Permanently delete a race (local SQLite, + D1/R2 with --remote)
-  nt emit poll [--remote]         Poll Emit API into local SQLite, or trigger Worker with --remote
-  nt flag [--remote] [opts]       Get or set athlete flags (DNS/DNF/DSQ/LPD/COM)
-  nt prune [--delete --remote]    Preview & delete out-of-range signals/raw incidents
-  nt r2 seed [--remote]           Seed per-race snapshots to local dir/R2, or EU R2 with --remote
-  nt d1 export [opts]             Export local SQLite to D1 SQL dump
-  nt eq verify [opts]             Compare Nanotime results against EQ Timing
-  nt elitetiming import <id>      Import a race (startlist + splits) from EliteTiming/NSF
-  nt elitetiming verify [opts]    Compare Nanotime results against EliteTiming/NSF
+Commands (all default to --env=local; pass --env=production for Cloudflare D1/R2/Worker):
+  nt dev [opts]                         Start local dev servers (Node API + Vite app, or --cf)
+  nt race list [--env=production]       List races (local SQLite, or production D1)
+  nt race config <id> [--env=production] Get/set race config via JSON (--json, --get, --set, --schema)
+  nt race delete <id> [--env=production] Permanently delete a race (local SQLite, + D1/R2 in prod)
+  nt emit poll [--env=production]       Poll Emit API into local SQLite, or trigger Worker in prod
+  nt flag [--env=production] [opts]     Get or set athlete flags (DNS/DNF/DSQ/LPD/COM)
+  nt prune [--delete --env=production]  Preview & delete out-of-range signals/raw incidents
+  nt r2 seed [--env=production]         Seed per-race snapshots to local dir/R2, or EU R2 in prod
+  nt d1 export [opts]                   Export local SQLite to D1 SQL dump
+  nt eq verify [opts]                   Compare Nanotime results against EQ Timing
+  nt elitetiming import <id>            Import a race (startlist + splits) from EliteTiming/NSF
+  nt elitetiming verify [opts]          Compare Nanotime results against EliteTiming/NSF
 
 Examples:
-  nt race list --remote
+  nt race list --env=production
   nt race config --schema
-  nt race config 01m9kc47jfktztms0x6rgpv8h7 --set timing.resolution=1 --remote
-  nt race delete 01m9ntfpvqad5n15c4fk35ezmk --remote
+  nt race config 01m9kc47jfktztms0x6rgpv8h7 --set timing.resolution=1 --env=production
+  nt race delete 01m9ntfpvqad5n15c4fk35ezmk --env=production
   nt emit poll --eq-event 85443 --match-start-gate
-  nt emit poll --remote --once
-  nt flag --race 01m9kc47jfktztms0x6rgpv8h7 --bib 25 --set DNS --remote
-  nt prune --delete --remote
-  nt r2 seed --remote
+  nt emit poll --env=production --once
+  nt flag --race 01m9kc47jfktztms0x6rgpv8h7 --bib 25 --set DNS --env=production
+  nt prune --delete --env=production
+  nt r2 seed --env=production
 `;
 
 interface Route {
@@ -132,10 +133,8 @@ const resolveRoute = (argv: string[]): Route | null => {
       };
     case "emit":
       if (sub === "poll") {
-        if (tail[0] === "remote" || tail.includes("--remote")) {
-          const rest = tail[0] === "remote"
-            ? tail.slice(1)
-            : tail.filter((a) => a !== "--remote");
+        if (tail[0] === "remote" || hasProductionEnvArg(tail)) {
+          const rest = tail[0] === "remote" ? tail.slice(1) : tail;
           return {
             script: resolve(cliDir, "trigger_remote_poll.ts"),
             cwd: repoRoot,
@@ -150,11 +149,10 @@ const resolveRoute = (argv: string[]): Route | null => {
         };
       }
       throw new Error(`Unknown emit subcommand: ${sub ?? "(none)"}. Try: nt emit poll --help`);
-    case "poll":
-      if (sub === "remote" || [sub, ...tail].includes("--remote")) {
-        const rest = sub === "remote"
-          ? tail
-          : [sub, ...tail].filter((x): x is string => x !== undefined && x !== "--remote");
+    case "poll": {
+      const allArgs = [sub, ...tail].filter((x): x is string => x !== undefined);
+      if (sub === "remote" || hasProductionEnvArg(allArgs)) {
+        const rest = sub === "remote" ? tail : allArgs;
         return {
           script: resolve(cliDir, "trigger_remote_poll.ts"),
           cwd: repoRoot,
@@ -165,8 +163,9 @@ const resolveRoute = (argv: string[]): Route | null => {
       return {
         script: resolve(cliDir, "poll_race.ts"),
         cwd: resolve(repoRoot, "server"),
-        rest: [sub, ...tail].filter((x): x is string => x !== undefined),
+        rest: allArgs,
       };
+    }
     case "r2":
       if (sub === "seed") {
         return {

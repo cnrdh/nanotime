@@ -12,12 +12,15 @@ import {
   type RaceSnapshotKind,
 } from "../storage/r2_snapshots.ts";
 import {
+  applyEnvSelection,
+  type CliEnv,
   createWranglerR2Bucket,
   DEFAULT_BUCKET,
   DEFAULT_D1,
   DEFAULT_JURISDICTION,
   DEFAULT_SQLITE,
   execRemoteD1,
+  matchEnvArg,
   sqlNullableString,
   sqlString,
 } from "./remote_cf.ts";
@@ -26,28 +29,29 @@ export const HELP = `Usage: nt r2 seed [options]
 
 Export per-race snapshots (v0/race/{id}/meta.json, startlist.ndjson, times.ndjson,
 live.ndjson, signal/*.ndjson, raw/emit/*.txt) from local SQLite to a local directory,
-local Wrangler R2, or remote Cloudflare R2 (--remote).
+local Wrangler R2, or production Cloudflare R2 (--env=production).
 
 Options:
+  --env <env>         Target environment: local (default) | production
   --sqlite <path>     SQLite DB path (default: server/t0.db)
   --race <id>         Only seed a single race ID (default: all races)
   --only <list>       Comma-separated subset: signal,meta,startlist,times,live
   --out <dir>         Write snapshots to a local directory (e.g. ./r2-out)
-  --bucket <name>     R2 bucket name (default: nanotime when --remote is set)
-  --d1 <name>         Cloudflare D1 database for --remote chunk manifest sync (default: nanotime)
+  --bucket <name>     R2 bucket name (default: nanotime when --env=production)
+  --d1 <name>         Cloudflare D1 database for production chunk manifest sync (default: nanotime)
   --jurisdiction <j>  R2 jurisdiction (default: eu; pass "" for global)
-  --remote            Upload to remote R2 and sync race_signal_chunks to remote D1
   --dry-run           Print keys & sizes without writing/uploading
   -h, --help          Show this help
 
 Examples:
   nt r2 seed --dry-run
   nt r2 seed --out ./r2-export
-  nt r2 seed --remote
-  nt r2 seed --race 01m9kc47jfktztms0x6rgpv8h7 --remote
+  nt r2 seed --env=production
+  nt r2 seed --race 01m9kc47jfktztms0x6rgpv8h7 --env=production
 `;
 
 export interface SeedR2Opts {
+  env: CliEnv;
   sqlite: string;
   raceId?: string;
   only?: RaceSnapshotKind[];
@@ -61,7 +65,9 @@ export interface SeedR2Opts {
 }
 
 export const parseSeedR2Args = (argv: string[]): SeedR2Opts => {
+  let envSel: CliEnv | undefined;
   const opts: SeedR2Opts = {
+    env: "local",
     sqlite: DEFAULT_SQLITE,
     d1: DEFAULT_D1,
     jurisdiction: DEFAULT_JURISDICTION,
@@ -71,6 +77,12 @@ export const parseSeedR2Args = (argv: string[]): SeedR2Opts => {
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const envMatch = matchEnvArg(argv, i);
+    if (envMatch) {
+      envSel = applyEnvSelection(envSel, envMatch.env);
+      i += envMatch.consumed - 1;
+      continue;
+    }
     if (a === "-h" || a === "--help") {
       opts.help = true;
       return opts;
@@ -92,18 +104,22 @@ export const parseSeedR2Args = (argv: string[]): SeedR2Opts => {
     } else if (a === "--jurisdiction") {
       opts.jurisdiction = argv[++i] ?? "";
     } else if (a === "--remote") {
-      opts.remote = true;
+      envSel = applyEnvSelection(envSel, "production");
+    } else if (a === "--local") {
+      envSel = applyEnvSelection(envSel, "local");
     } else if (a === "--dry-run") {
       opts.dryRun = true;
     } else {
       throw new Error(`Unknown option: ${a}`);
     }
   }
+  opts.env = envSel ?? "local";
+  opts.remote = opts.env === "production";
   if (opts.remote && !opts.bucket) {
     opts.bucket = DEFAULT_BUCKET;
   }
   if (!opts.dryRun && !opts.outDir && !opts.bucket) {
-    throw new Error("Specify --out <dir>, --bucket <name>, --remote, or --dry-run");
+    throw new Error("Specify --out <dir>, --bucket <name>, --env=production, or --dry-run");
   }
   return opts;
 };

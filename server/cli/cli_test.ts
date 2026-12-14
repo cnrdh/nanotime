@@ -1491,31 +1491,39 @@ test("routes and links handle /race/:id/:tab, /race/:id/:athlete, /athlete/:id, 
   );
 });
 
-test("CLI --remote consistency: local by default, --remote targets production everywhere", async () => {
-  // 1. race delete: safe local default, explicit --remote, forbid --local --remote
+test("CLI --env=production consistency: local by default, --env=production targets production everywhere", async () => {
+  // 1. race delete: safe local default, --env=production targets prod, forbids conflicts & invalid env
   const delLocal = parseRaceDeleteArgs(["race-del-1"]);
+  assertEquals(delLocal.env, "local");
   assertEquals(delLocal.remote, false);
-  const delRemote = parseRaceDeleteArgs(["race-del-1", "--remote", "--d1", "custom-d1"]);
-  assertEquals(delRemote.remote, true);
-  assertEquals(delRemote.d1, "custom-d1");
+  const delProd = parseRaceDeleteArgs(["race-del-1", "--env=production", "--d1", "custom-d1"]);
+  assertEquals(delProd.env, "production");
+  assertEquals(delProd.remote, true);
+  assertEquals(delProd.d1, "custom-d1");
+  const delShort = parseRaceDeleteArgs(["race-del-1", "-e", "prod"]);
+  assertEquals(delShort.env, "production");
+  assertThrows(() => parseRaceDeleteArgs(["race-del-1", "--env=local", "--env=production"]));
   assertThrows(() => parseRaceDeleteArgs(["race-del-1", "--local", "--remote"]));
+  assertThrows(() => parseRaceDeleteArgs(["race-del-1", "--env=bogus"]));
 
-  // 2. race list: local default, --remote queries D1
-  assertEquals(parseRaceListArgs([]).remote, false);
-  assertEquals(parseRaceListArgs(["--remote"]).remote, true);
+  // 2. race list: local default, --env=production queries D1
+  assertEquals(parseRaceListArgs([]).env, "local");
+  assertEquals(parseRaceListArgs(["--env=production"]).env, "production");
+  assertEquals(parseRaceListArgs(["--env", "production"]).remote, true);
 
-  // 3. r2 seed: --remote auto-defaults bucket to nanotime
-  const seedRem = parseSeedR2Args(["--remote"]);
-  assertEquals(seedRem.remote, true);
-  assertEquals(seedRem.bucket, "nanotime");
+  // 3. r2 seed: --env=production auto-defaults bucket to nanotime
+  const seedProd = parseSeedR2Args(["--env=production"]);
+  assertEquals(seedProd.env, "production");
+  assertEquals(seedProd.remote, true);
+  assertEquals(seedProd.bucket, "nanotime");
 
-  // 4. emit poll remote: defaults to https://nanotime.app/api/admin/poll (not localhost!)
-  const pollRem = parseRemotePollArgs([], {});
-  assertEquals(pollRem.url, "https://nanotime.app/api/admin/poll");
-  const pollLocal = parseRemotePollArgs(["--local"], {});
+  // 4. emit poll: defaults to https://nanotime.app/api/admin/poll (not localhost!), --env=local switches to localhost
+  const pollProd = parseRemotePollArgs(["--env=production"], {});
+  assertEquals(pollProd.url, "https://nanotime.app/api/admin/poll");
+  const pollLocal = parseRemotePollArgs(["--env=local"], {});
   assertEquals(pollLocal.url, "http://localhost:8787/api/admin/poll");
 
-  // 5. race config --remote reads from remote D1 (not local SQLite) and writes remote-only races
+  // 5. race config --env=production reads from remote D1 and writes remote-only races
   const remoteRace = {
     id: "remote-only-race",
     name: "Prod Race",
@@ -1533,7 +1541,7 @@ test("CLI --remote consistency: local by default, --remote targets production ev
   const emptyLocal = new InMemoryStorage();
   const remGetLogs: string[] = [];
   await runRaceConfig(
-    parseRaceConfigArgs(["remote-only-race", "--remote", "--get", "timing.resolution"]),
+    parseRaceConfigArgs(["remote-only-race", "--env=production", "--get", "timing.resolution"]),
     {
       storage: emptyLocal,
       log: (l) => remGetLogs.push(l),
@@ -1545,7 +1553,7 @@ test("CLI --remote consistency: local by default, --remote targets production ev
   let syncedRemoteRes: number | undefined;
   const r2Writes: string[] = [];
   await runRaceConfig(
-    parseRaceConfigArgs(["remote-only-race", "--remote", "--set", "timing.resolution=1000"]),
+    parseRaceConfigArgs(["remote-only-race", "--env=production", "--set", "timing.resolution=1000"]),
     {
       storage: emptyLocal,
       log: () => {},
@@ -1566,7 +1574,7 @@ test("CLI --remote consistency: local by default, --remote targets production ev
   assertEquals(syncedRemoteRes, 1000);
   assertEquals(r2Writes, ["v0/race/remote-only-race/meta.json"]);
 
-  // 6. flag --remote reads & writes remote D1 + R2 startlist snapshot
+  // 6. flag --env=production reads & writes remote D1 + R2 startlist snapshot
   const flagCfg = parseFlagCliArgs([
     "--race",
     "remote-only-race",
@@ -1575,8 +1583,9 @@ test("CLI --remote consistency: local by default, --remote targets production ev
     "--set",
     "DNS",
     "--yes",
-    "--remote",
+    "--env=production",
   ]);
+  assertEquals(flagCfg.env, "production");
   assertEquals(flagCfg.remote, true);
   assertEquals(flagCfg.raceId, "remote-only-race");
 
