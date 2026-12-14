@@ -54,6 +54,12 @@ import {
   raceResolutionMs,
   truncateMsToResolution,
 } from "../../app/helpers/duration.ts";
+import {
+  athleteProfileHref,
+  raceAthleteHref,
+} from "../../app/helpers/links.ts";
+import { findRoute, setRoutes } from "../../app/routing/router.ts";
+import { routes } from "../../app/routing/routes.ts";
 
 const makeEqFixture = (): {
   event: EqEventInput;
@@ -1300,4 +1306,49 @@ test("race_config CLI inspects, dry-runs, updates SQLite, and syncs remote D1 + 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("routes and links handle /race/:id/:tab, /race/:id/:athlete, /athlete/:id, and /athlete/name/:name", () => {
+  setRoutes(routes);
+
+  const tabMatch = findRoute(new URL("https://nanotime.app/race/r1/results"));
+  assertEquals(tabMatch?.element, "t0-race");
+  assertEquals(tabMatch?.params.id, "r1");
+  assertEquals(tabMatch?.params.tab, "results");
+  assertEquals(tabMatch?.params.athlete, undefined);
+
+  const raceAthMatch = findRoute(new URL("https://nanotime.app/race/r1/1886660"));
+  assertEquals(raceAthMatch?.element, "t0-race");
+  assertEquals(raceAthMatch?.params.id, "r1");
+  assertEquals(raceAthMatch?.params.athlete, "1886660");
+  assertEquals(raceAthMatch?.params.tab, undefined);
+
+  const athIdMatch = findRoute(new URL("https://nanotime.app/athlete/fis-3420909"));
+  assertEquals(athIdMatch?.element, "t0-athlete-profile");
+  assertEquals(athIdMatch?.params.id, "fis-3420909");
+
+  const athNamePlusMatch = findRoute(
+    new URL("https://nanotime.app/athlete/name/ronja+riley-rake"),
+  );
+  assertEquals(athNamePlusMatch?.element, "t0-athlete-profile");
+  assertEquals(athNamePlusMatch?.params.name, "ronja riley-rake");
+
+  const athNamePctMatch = findRoute(
+    new URL("https://nanotime.app/athlete/name/Noah%20Marius%20Olsen"),
+  );
+  assertEquals(athNamePctMatch?.element, "t0-athlete-profile");
+  assertEquals(athNamePctMatch?.params.name, "Noah Marius Olsen");
+
+  assertEquals(
+    raceAthleteHref("r1", { id: "1886660", bib: 207 }),
+    "https://nanotime.app/race/r1/1886660",
+  );
+  assertEquals(
+    athleteProfileHref({ gn: "Ronja", fn: "Riley-Rake" }),
+    "https://nanotime.app/athlete/name/ronja+riley-rake",
+  );
+  assertEquals(
+    athleteProfileHref({ gn: "Noah", fn: "Olsen", validatedId: "fis-99" }),
+    "https://nanotime.app/athlete/fis-99",
+  );
 });

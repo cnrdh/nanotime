@@ -3,11 +3,10 @@
   "private": true,
   "type": "module",
   "bin": {
-    "nt": "./server/cli/nt.ts",
-    "nanotime": "./server/cli/nt.ts"
+    "nt": "./server/cli/nt.ts"
   },
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=26.0.0"
   },
   "workspaces": [
     "app",

@@ -6,6 +6,7 @@ import { consume } from "@lit/context";
 import { context, type T0AppContext } from "./context.ts";
 import { getRaces } from "../helpers/t0api.ts";
 import { countryFlag, countryName } from "../helpers/country.ts";
+import { flagIcon } from "./badge_svg.ts";
 import { t } from "../helpers/language.ts";
 import { filterIconButton } from "./filter_bar.ts";
 
@@ -543,7 +544,7 @@ const raceRow = ({ race, lang }: { race: Race; lang: string }) => {
         ${venue || country
           ? html`
             <p class="text-xs sm:text-sm" style="color: var(--muted-foreground); opacity: 0.85; margin: 0;">
-              ${country ? `${countryFlag(country)} ` : ""}${venue}
+              ${country ? html`${flagIcon(country)} ` : null}${venue}
             </p>
           `
           : null}

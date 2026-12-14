@@ -31,7 +31,9 @@
     "activeOnCourse": "Aktiv i løypa no",
     "retry": "Prøv igjen",
     "podium": "Pall",
-    "top6": "Topp 6"
+    "top6": "Topp 6",
+    "printPdf": "Lagre PDF / Skriv ut",
+    "nations": "Nasjonar"
   },
   "nav": {
     "results": "Resultat",

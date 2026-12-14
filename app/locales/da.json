@@ -31,7 +31,9 @@
     "activeOnCourse": "Aktiv i sporet nu",
     "retry": "Prøv igen",
     "podium": "Podie",
-    "top6": "Top 6"
+    "top6": "Top 6",
+    "printPdf": "Gem PDF / Udskriv",
+    "nations": "Nationer"
   },
   "nav": {
     "results": "Resultater",

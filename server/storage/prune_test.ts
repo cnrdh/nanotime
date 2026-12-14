@@ -15,13 +15,13 @@ import type { Race } from "../types.ts";
 const makeTestDb = (): DatabaseSync => {
   const db = new DatabaseSync(":memory:");
   const m1 = readFileSync(
-    resolve(import.meta.dirname, "../../migrations/2026-12-12_init.sql"),
+    resolve(import.meta.dirname, "../migrations/2026-12-12_init.sql"),
     "utf8",
   );
   const m2 = readFileSync(
     resolve(
       import.meta.dirname,
-      "../../migrations/2026-12-13_signal_chunks.sql",
+      "../migrations/2026-12-13_signal_chunks.sql",
     ),
     "utf8",
   );

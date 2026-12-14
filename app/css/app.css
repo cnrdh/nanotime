@@ -9,16 +9,98 @@
 
 @page {
   size: A4 portrait;
-  margin: 18mm 18mm 20mm 18mm;
+  margin: 20mm 6mm 18mm 6mm;
+  background: #ffffff;
+
+  @top-left {
+    content: "nanotime";
+    font-family: "Geist Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 11.5pt;
+    font-weight: 750;
+    letter-spacing: -0.025em;
+    color: #0369a1;
+    vertical-align: bottom;
+    padding: 0 4mm 4mm 12mm;
+    white-space: nowrap;
+  }
+
+  @top-right {
+    content: "nanotime.app";
+    font-family: "Geist Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 10pt;
+    font-weight: 600;
+    color: #222222;
+    vertical-align: bottom;
+    padding: 0 12mm 4mm 4mm;
+    white-space: nowrap;
+  }
+
+  @bottom-left {
+    content: "https://nanotime.app";
+    font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.5pt;
+    color: #555555;
+    vertical-align: top;
+    padding: 4mm 4mm 0 12mm;
+    white-space: nowrap;
+  }
+
+  @bottom-right {
+    content: counter(page) " / " counter(pages);
+    font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 8.5pt;
+    font-weight: 500;
+    color: #222222;
+    vertical-align: top;
+    padding: 4mm 12mm 0 4mm;
+    white-space: nowrap;
+  }
+}
+
+@page :first {
+  margin-top: 12mm;
+
+  @top-left {
+    content: none;
+  }
+
+  @top-right {
+    content: none;
+  }
 }
 
 @media print {
+  :root,
+  html,
+  html.dark {
+    color-scheme: light !important;
+    --background: #ffffff !important;
+    --foreground: #000000 !important;
+    --card: #ffffff !important;
+    --card-foreground: #000000 !important;
+    --popover: #ffffff !important;
+    --popover-foreground: #000000 !important;
+    --secondary: #ffffff !important;
+    --muted: #ffffff !important;
+    --muted-foreground: #333333 !important;
+    --accent: #ffffff !important;
+    --border: #d4d4d8 !important;
+  }
+
   * {
     color: #000 !important;
     background: transparent !important;
     box-shadow: none !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  html,
+  html.dark,
+  body {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    color: #000000 !important;
   }
 
   body {
@@ -36,6 +118,7 @@
   t0-topbar-actions,
   t0-logo,
   .t0-race-title-btn,
+  .t0-tabs-bar,
   .t0-tabs,
   .t0-search-box,
   .t0-filters-grid,
@@ -75,19 +158,30 @@
     font-weight: 750;
     letter-spacing: -0.03em;
     line-height: 1;
-    background-image: linear-gradient(90deg, #0369a1 0%, #047857 100%) !important;
-    -webkit-background-clip: text !important;
-    background-clip: text !important;
-    -webkit-text-fill-color: transparent !important;
+    text-decoration: none !important;
+    background: transparent !important;
     color: #0369a1 !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+
+  .t0-print-wordmark-nano {
+    color: #0369a1 !important;
+  }
+
+  .t0-print-wordmark-time {
+    color: #047857 !important;
   }
 
   .t0-print-url {
     justify-self: end;
     font-size: 7.5pt;
     color: #555 !important;
+    text-decoration: none !important;
+  }
+
+  a {
+    text-decoration: none !important;
   }
 
   .t0-print-title-row {
@@ -123,6 +217,11 @@
   }
 
   .t0-print-tech-row {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    justify-content: start;
+    gap: 0.25rem 1rem;
     font-size: 7.8pt;
     color: #333 !important;
   }
@@ -130,18 +229,55 @@
   .t0-print-stats-row {
     display: grid;
     grid-template-columns: 1fr auto;
-    gap: 0.5rem;
+    gap: 0.5rem 1rem;
     font-size: 7.8pt;
     color: #333 !important;
     padding-top: 0.2rem;
     border-top: 0.5pt solid #d4d4d8 !important;
   }
 
-  .t0-race-shell,
+  .t0-print-inline-list {
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    justify-content: start;
+    gap: 0.2rem 1rem;
+  }
+
+  n0-app,
+  t0-race,
+  t0-result,
+  t0-startlist,
+  t0-live {
+    display: block !important;
+  }
+
+  .t0-race-shell {
+    display: block !important;
+    max-width: none !important;
+    width: 100% !important;
+    min-height: 0 !important;
+    padding: 4mm 12mm !important;
+    box-sizing: border-box !important;
+  }
+
   .t0-race-shell > main {
+    display: block !important;
     max-width: none !important;
     padding: 0 !important;
-    gap: 0.35rem !important;
+  }
+
+  .t0-table-wrap {
+    overflow: visible !important;
+  }
+
+  .t0-section-group {
+    margin-bottom: 0.75rem !important;
+  }
+
+  .t0-section-group ~ .t0-section-group {
+    break-before: page;
+    page-break-before: always;
   }
 
   .t0-section-header {
@@ -319,6 +455,32 @@ select optgroup {
 body {
   place-content: center;
   margin: 0;
+}
+
+.t0-flag-svg {
+  display: inline-block;
+  width: 1.05em;
+  height: 0.7em;
+  vertical-align: -0.06em;
+  border-radius: 1.5px;
+  overflow: hidden;
+}
+
+.t0-flag-code {
+  display: inline-block;
+  font-size: 0.7em;
+  line-height: 1;
+  padding: 0.1em 0.28em;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  vertical-align: 0.05em;
+}
+
+.t0-medal-svg {
+  display: inline-block;
+  width: 1.2em;
+  height: 1.2em;
+  vertical-align: -0.22em;
 }
 
 .t0-home-shell {
@@ -1109,6 +1271,18 @@ t0-header {
   align-items: center;
   gap: 1rem;
   padding-block: 1.5rem 1.75rem;
+}
+
+.t0-tabs-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block: 0.25rem 0.75rem;
+}
+
+.t0-tabs-bar .t0-tabs {
+  margin-block: 0;
 }
 
 /* Underline Tabs (skipark/shadcn-style, left-aligned, pure CSS Grid, no HR) */

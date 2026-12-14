@@ -2,7 +2,8 @@ import { html, LitElement, type PropertyValueMap } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { customElement, state } from "lit/decorators.js";
 import { apiUrl, byCat, byGroup, fetchT0 } from "../helpers/t0api.ts";
-import { countryName, iocFlag } from "../helpers/country.ts";
+import { countryName } from "../helpers/country.ts";
+import { flagIcon, medalIcon } from "./badge_svg.ts";
 import {
   decimalsForResolutionMs,
   formatDurationAtResolution,
@@ -11,6 +12,7 @@ import {
   truncateMsToResolution,
 } from "../helpers/duration.ts";
 import { isSectionActiveNow } from "../helpers/active.ts";
+import { raceAthleteHref } from "../helpers/links.ts";
 import { t } from "../helpers/language.ts";
 import { t0Icon } from "./icon.ts";
 import {
@@ -93,7 +95,12 @@ const computeSectionStationRanks = (
         : i + 1;
       const diffMs = curTrunc - leaderTrunc;
       const behind = i > 0 && diffMs > 0
-        ? `+${formatDurationHhMmSs(Temporal.Duration.from({ milliseconds: diffMs }), ndec)}`
+        ? `+${
+          formatDurationHhMmSs(
+            Temporal.Duration.from({ milliseconds: diffMs }),
+            ndec,
+          )
+        }`
         : null;
       standings.set(list[i].id, { rank, behind });
     }
@@ -133,6 +140,9 @@ export class T0Live extends LitElement {
 
   @state()
   accessor #stationFilter = "";
+
+  @state()
+  accessor #sleep = 1000;
 
   get #viewMode(): ListViewMode {
     return this.race?.filters?.viewMode ?? "cards";
@@ -194,7 +204,8 @@ export class T0Live extends LitElement {
     if (!raw) return false;
     try {
       const zdt = Temporal.ZonedDateTime.from(String(raw));
-      return Temporal.Instant.compare(zdt.toInstant(), Temporal.Now.instant()) < 0;
+      return Temporal.Instant.compare(zdt.toInstant(), Temporal.Now.instant()) <
+        0;
     } catch {
       return false;
     }
@@ -242,10 +253,15 @@ export class T0Live extends LitElement {
     });
   }
 
-  #ingestPayload(payload: Record<string, unknown>, explicitEventId?: string): boolean {
+  #ingestPayload(
+    payload: Record<string, unknown>,
+    explicitEventId?: string,
+  ): boolean {
     const evId = explicitEventId ||
       (typeof payload.eventId === "string" ? payload.eventId : "") ||
-      `${payload.UnitId ?? ""}:${payload.IncidentNumber ?? ""}:${payload.Id ?? ""}`;
+      `${payload.UnitId ?? ""}:${payload.IncidentNumber ?? ""}:${
+        payload.Id ?? ""
+      }`;
     if (evId && this.#received.has(evId)) return false;
     if (evId) this.#received.add(evId);
 
@@ -265,8 +281,14 @@ export class T0Live extends LitElement {
       time,
       used,
       usedMs: durationToMs(used),
-      usedFormatted: used ? formatDurationAtResolution(used, resolutionMs) : time,
-      searchHay: `${athlete.bib ?? ""} ${athlete.gn ?? ""} ${athlete.fn ?? ""} ${athlete.club ?? ""} ${athlete.team ?? ""} ${athlete.cat ?? ""} ${athlete.group ?? ""} ${station.name ?? ""}`.toLowerCase(),
+      usedFormatted: used
+        ? formatDurationAtResolution(used, resolutionMs)
+        : time,
+      searchHay: `${athlete.bib ?? ""} ${athlete.gn ?? ""} ${
+        athlete.fn ?? ""
+      } ${athlete.club ?? ""} ${athlete.team ?? ""} ${athlete.cat ?? ""} ${
+        athlete.group ?? ""
+      } ${station.name ?? ""}`.toLowerCase(),
       station,
       athlete,
     };
@@ -397,9 +419,12 @@ export class T0Live extends LitElement {
             return;
           }
           const ev = snapshot[idx++];
-          this.#ingestPayload(ev as unknown as Record<string, unknown>, ev.eventId);
+          this.#ingestPayload(
+            ev as unknown as Record<string, unknown>,
+            ev.eventId,
+          );
           this.#scheduleFlush();
-          this.#burstTimer = setTimeout(step, 250);
+          this.#burstTimer = setTimeout(step, this.#sleep);
         };
         step();
       };
@@ -418,7 +443,7 @@ export class T0Live extends LitElement {
       return;
     }
 
-    const endpoint = `/live/${this.race.id}/sim?sleep=250`;
+    const endpoint = `/live/${this.race.id}/sim?sleep=${this.#sleep}`;
     console.debug(`[t0-live] connect ${endpoint} (mode=${this.#mode})`);
     const src = new EventSource(apiUrl(endpoint));
     this.#src = src;
@@ -509,7 +534,9 @@ export class T0Live extends LitElement {
     );
 
     const matchesStation = (m: LiveMessage) => {
-      if (!this.#stationFilter || this.#stationFilter === "__all__") return true;
+      if (!this.#stationFilter || this.#stationFilter === "__all__") {
+        return true;
+      }
       return m.station.id === this.#stationFilter ||
         m.station.name === this.#stationFilter;
     };
@@ -628,7 +655,11 @@ export class T0Live extends LitElement {
     const sectionsMs = performance.now() - tSectionsStart;
     const totalRenderMs = performance.now() - t0;
     console.debug(
-      `[t0-live] render #${this.#renderCount}: total=${totalRenderMs.toFixed(1)}ms (active=${activeMs.toFixed(1)}ms, sections=${sectionsMs.toFixed(1)}ms, msgs=${this.#total}, visibleRows=${visibleRowCount})`,
+      `[t0-live] render #${this.#renderCount}: total=${
+        totalRenderMs.toFixed(1)
+      }ms (active=${activeMs.toFixed(1)}ms, sections=${
+        sectionsMs.toFixed(1)
+      }ms, msgs=${this.#total}, visibleRows=${visibleRowCount})`,
     );
 
     const resolutionMs = raceResolutionMs(this.race);
@@ -665,7 +696,10 @@ export class T0Live extends LitElement {
           <div class="t0-facet-bar">
             <div class="t0-facet-groups">
               <!-- Group-by facet (grouped by class vs ungrouped live stream) -->
-              <span class="t0-facet-group" role="group" aria-label="${t("common.groupBy", lang)}">
+              <span class="t0-facet-group" role="group" aria-label="${t(
+                "common.groupBy",
+                lang,
+              )}">
                 <button
                   type="button"
                   class="t0-chip"
@@ -693,7 +727,10 @@ export class T0Live extends LitElement {
               </span>
 
               <!-- Gender facet -->
-              <span class="t0-facet-group" role="group" aria-label="${t("common.gender", lang)}">
+              <span class="t0-facet-group" role="group" aria-label="${t(
+                "common.gender",
+                lang,
+              )}">
                 <span class="t0-facet-icon" title="${t("common.gender", lang)}">
                   ${t0Icon("users")}
                   <span class="t0-facet-count mono">${shownRacers}</span>
@@ -721,8 +758,14 @@ export class T0Live extends LitElement {
               <!-- Distance facet (default pill list) -->
               ${allGroupKeys.length > 0
                 ? html`
-                  <span class="t0-facet-group" role="group" aria-label="${t("common.distance", lang)}">
-                    <span class="t0-facet-icon" title="${t("common.distance", lang)}">
+                  <span class="t0-facet-group" role="group" aria-label="${t(
+                    "common.distance",
+                    lang,
+                  )}">
+                    <span class="t0-facet-icon" title="${t(
+                      "common.distance",
+                      lang,
+                    )}">
                       ${t0Icon("route")}
                     </span>
                     ${allGroupKeys.map((g) => {
@@ -733,7 +776,9 @@ export class T0Live extends LitElement {
                           type="button"
                           class="t0-chip ${active ? "t0-chip-with-dot" : ""}"
                           aria-pressed="${pressed}"
-                          title="${active ? t("common.activeOnCourse", lang) : g}"
+                          title="${active
+                            ? t("common.activeOnCourse", lang)
+                            : g}"
                           @click="${() => {
                             this.#groupFilter = pressed ? "" : g;
                             if (
@@ -749,7 +794,9 @@ export class T0Live extends LitElement {
                             }
                           }}"
                         >
-                          ${active ? html`<span class="t0-pulse-dot" aria-hidden="true"></span>` : null}
+                          ${active
+                            ? html`<span class="t0-pulse-dot" aria-hidden="true"></span>`
+                            : null}
                           <span>${g}</span>
                           ${chipCheck(pressed)}
                         </button>
@@ -763,7 +810,10 @@ export class T0Live extends LitElement {
               ${stations.length > 1
                 ? html`
                   <span class="t0-facet-group">
-                    <span class="t0-facet-icon" title="${t("common.station", lang)}">
+                    <span class="t0-facet-icon" title="${t(
+                      "common.station",
+                      lang,
+                    )}">
                       ${t0Icon("history")}
                     </span>
                     <select
@@ -771,11 +821,15 @@ export class T0Live extends LitElement {
                       aria-label="${t("common.station", lang)}"
                       .value="${this.#stationFilter}"
                       @change="${(e: Event) => {
-                        this.#stationFilter = (e.target as HTMLSelectElement).value;
+                        this.#stationFilter =
+                          (e.target as HTMLSelectElement).value;
                       }}"
                     >
                       <option value="">Auto</option>
-                      <option value="__all__">${t("common.allStations", lang)}</option>
+                      <option value="__all__">${t(
+                        "common.allStations",
+                        lang,
+                      )}</option>
                       ${stations.map(([id, name]) =>
                         html`<option value="${id}">${name}</option>`
                       )}
@@ -786,7 +840,10 @@ export class T0Live extends LitElement {
 
               <!-- Mobile class select -->
               <span class="t0-facet-group t0-facet-mobile-only">
-                <span class="t0-facet-icon" title="${t("common.classes", lang)}">
+                <span class="t0-facet-icon" title="${t(
+                  "common.classes",
+                  lang,
+                )}">
                   ${t0Icon("category")}
                 </span>
                 <select
@@ -813,30 +870,34 @@ export class T0Live extends LitElement {
               </span>
             </div>
 
-            <div style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.45rem; justify-self: end;">
-              <div class="t0-chip-group" role="group" aria-label="${t("live.streamMode", lang)}">
+            <div
+              style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.45rem; justify-self: end;">
+              <div class="t0-chip-group" role="group" aria-label="${t(
+                "live.streamMode",
+                lang,
+              )}">
                 <button
-                    type="button"
-                    class="t0-chip"
-                    aria-pressed="${this.#mode === "live"}"
-                    @click="${() => {
-                      this.#mode = "live";
-                      this.#startLiveMessageSourcing();
-                    }}"
-                  >
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#mode === "live"}"
+                  @click="${() => {
+                    this.#mode = "live";
+                    this.#startLiveMessageSourcing();
+                  }}"
+                >
                     ${this.#mode === "live"
                       ? `${this.#connected ? "●" : "○"} ${t("live.live", lang)}`
                       : t("live.live", lang)}
                   </button>
-                  <button
-                    type="button"
-                    class="t0-chip"
-                    aria-pressed="${this.#mode === "sim"}"
-                    @click="${() => {
-                      this.#mode = "sim";
-                      this.#startLiveMessageSourcing();
-                    }}"
-                  >
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#mode === "sim"}"
+                  @click="${() => {
+                    this.#mode = "sim";
+                    this.#startLiveMessageSourcing();
+                  }}"
+                >
                   ${this.#mode === "sim" && this.#replayDone
                     ? t("live.replayDone", lang)
                     : t("live.replay", lang)}
@@ -846,13 +907,19 @@ export class T0Live extends LitElement {
                 type="button"
                 class="t0-view-toggle"
                 aria-pressed="${this.#viewMode === "compact"}"
-                aria-label="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
+                aria-label="${this.#viewMode === "compact"
+                  ? "Cards"
+                  : "Compact"}"
                 title="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
                 @click="${() => {
-                  this.#viewMode = this.#viewMode === "compact" ? "cards" : "compact";
+                  this.#viewMode = this.#viewMode === "compact"
+                    ? "cards"
+                    : "compact";
                 }}"
               >
-                ${t0Icon(this.#viewMode === "compact" ? "layout-rows" : "table")}
+                ${t0Icon(
+                  this.#viewMode === "compact" ? "layout-rows" : "table",
+                )}
               </button>
             </div>
           </div>
@@ -860,8 +927,14 @@ export class T0Live extends LitElement {
           <!-- Desktop class quick-filter pills (shown only after gender is selected) -->
           ${this.#genderFilter
             ? html`
-              <div class="t0-pill-bar" role="group" aria-label="${t("common.classes", lang)}">
-                <span class="t0-facet-icon" title="${t("common.classes", lang)}">
+              <div class="t0-pill-bar" role="group" aria-label="${t(
+                "common.classes",
+                lang,
+              )}">
+                <span class="t0-facet-icon" title="${t(
+                  "common.classes",
+                  lang,
+                )}">
                   ${t0Icon("category")}
                 </span>
                 ${allCats.map((c) => {
@@ -877,7 +950,9 @@ export class T0Live extends LitElement {
                         this.#catFilter = pressed ? "" : c;
                       }}"
                     >
-                      ${active ? html`<span class="t0-pulse-dot" aria-hidden="true"></span>` : null}
+                      ${active
+                        ? html`<span class="t0-pulse-dot" aria-hidden="true"></span>`
+                        : null}
                       <span>${c}</span>
                       ${chipCheck(pressed)}
                     </button>
@@ -909,6 +984,7 @@ export class T0Live extends LitElement {
                         lang,
                         true,
                         getCatRanks(m.athlete.cat).get(m.id) ?? null,
+                        race.id,
                       )(m),
                   )}
                 </tbody>
@@ -925,6 +1001,7 @@ export class T0Live extends LitElement {
                     lang,
                     true,
                     getCatRanks(m.athlete.cat).get(m.id) ?? null,
+                    race.id,
                   )(m, i),
               )}
             </div>
@@ -932,19 +1009,28 @@ export class T0Live extends LitElement {
         : visibleSections.map(({ heading, rows, showCat }) => {
           const rankByMsgId = getCatRanks(heading);
           const uniquePassed = new Set(rows.map((m) => m.athlete.id)).size;
-          const totalInSection = athletes.filter((a) => a.cat === heading).length;
+          const totalInSection = athletes.filter((a) =>
+            a.cat === heading
+          ).length;
           const isActive = activeByCat.get(heading) ?? false;
           return html`
-            <div class="relative" style="margin-bottom: 1rem;">
+            <div class="relative t0-section-group" style="margin-bottom: 1rem;">
               <div
                 class="sticky top-0 t0-section-header"
-                style="display: grid; grid-template-columns: ${isActive ? "auto minmax(0, 1fr) auto" : "minmax(0, 1fr) auto"}; align-items: center; gap: 0.5rem;"
+                style="display: grid; grid-template-columns: ${isActive
+                  ? "auto minmax(0, 1fr) auto"
+                  : "minmax(0, 1fr) auto"}; align-items: center; gap: 0.5rem;"
               >
                 ${isActive
-                  ? html`<span class="t0-pulse-dot" title="${t("common.activeOnCourse", lang)}"></span>`
+                  ? html`<span class="t0-pulse-dot" title="${
+                    t("common.activeOnCourse", lang)
+                  }"></span>`
                   : null}
                 <t0-header heading="${heading}" subheading=""></t0-header>
-                <span class="t0-section-count text-xs text-muted-foreground mono" title="${t("live.racersPassedTotal", lang)}">
+                <span class="t0-section-count text-xs text-muted-foreground mono" title="${t(
+                  "live.racersPassedTotal",
+                  lang,
+                )}">
                   ${t0Icon("user", { style: "font-size: 0.85rem;" })}
                   <span>${uniquePassed} / ${totalInSection}</span>
                 </span>
@@ -969,6 +1055,7 @@ export class T0Live extends LitElement {
                               lang,
                               showCat,
                               rankByMsgId.get(m.id) ?? null,
+                              race.id,
                             )(m),
                         )}
                       </tbody>
@@ -981,7 +1068,12 @@ export class T0Live extends LitElement {
                       rows,
                       (m) => m.id,
                       (m, i) =>
-                        liveEmitRow(lang, showCat, rankByMsgId.get(m.id) ?? null)(
+                        liveEmitRow(
+                          lang,
+                          showCat,
+                          rankByMsgId.get(m.id) ?? null,
+                          race.id,
+                        )(
                           m,
                           i,
                         ),
@@ -1010,10 +1102,24 @@ const openAthlete = (
   );
 };
 
+const handleAthleteLinkClick = (
+  e: MouseEvent,
+  athlete: Starter,
+  rank: number | null = null,
+) => {
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+    e.stopPropagation();
+    return;
+  }
+  e.stopPropagation();
+  openAthlete(e, athlete, rank);
+};
+
 const liveEmitRow = (
   lang: string,
   showCat = false,
   standing: StationStanding | null = null,
+  raceId?: string,
 ) =>
 (
   { isNew, time, usedFormatted, station, athlete }: LiveMessage,
@@ -1023,12 +1129,8 @@ const liveEmitRow = (
   const behind = standing?.behind ?? null;
   const { bib, cat, gn, fn, club, country } = athlete;
   const isFinish = station.role === "finish";
-  const rankDisplay = isFinish && rank === 1
-    ? "🥇"
-    : isFinish && rank === 2
-    ? "🥈"
-    : isFinish && rank === 3
-    ? "🥉"
+  const rankDisplay = isFinish && rank !== null && rank >= 1 && rank <= 3
+    ? medalIcon(rank)
     : rank !== null
     ? String(rank)
     : "—";
@@ -1040,29 +1142,37 @@ const liveEmitRow = (
       @click="${(e: Event) => openAthlete(e, athlete, rank)}"
     >
       <div
-        class="${isFinish && rank !== null && rank <= 3 ? "text-base" : "mono text-xs sm:text-sm text-muted-foreground"}"
+        class="${isFinish && rank !== null && rank <= 3
+          ? "text-base"
+          : "mono text-xs sm:text-sm text-muted-foreground"}"
         title="${rank !== null ? `${rank}.` : ""}"
       >${rankDisplay}</div>
-      <div style="display: grid; grid-template-columns: 1fr; gap: 0.1rem; min-width: 0;">
+      <div
+        style="display: grid; grid-template-columns: 1fr; gap: 0.1rem; min-width: 0;">
         <span
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
-          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, athlete, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
+          <a href="${raceAthleteHref(raceId, athlete)}" style="text-decoration: none; color: inherit;"
+            @click="${(e: MouseEvent) => handleAthleteLinkClick(e, athlete, rank)}">${gn ?? ""} ${fn ?? ""}</a>
         </span>
         <span
           class="text-xs sm:text-sm text-muted-foreground"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: center; gap: 0.45rem;"
         >
           ${bib !== undefined
-            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+            ? html`
+              <span class="t0-bib-badge mono"
+                title="${t("athlete.bib", lang)} ${bib}">${bib}</span>
+            `
             : null}
-          <span>${country ? iocFlag(country) : null} ${club ||
+          <span>${country ? flagIcon(country) : null} ${club ||
             (country ? countryName(country, lang) : "")}</span>
           ${showCat && cat ? html`<span>${cat}</span>` : null}
         </span>
       </div>
-      <div class="text-xs sm:text-sm text-muted-foreground">${station.name}</div>
+      <div class="text-xs sm:text-sm text-muted-foreground">${station
+        .name}</div>
       <div
         class="mono text-sm sm:text-base"
         title="${time}"
@@ -1081,6 +1191,7 @@ const liveCompactRow = (
   lang: string,
   showCat = false,
   standing: StationStanding | null = null,
+  raceId?: string,
 ) =>
 (
   { isNew, time, usedFormatted, station, athlete }: LiveMessage,
@@ -1089,12 +1200,8 @@ const liveCompactRow = (
   const behind = standing?.behind ?? null;
   const { bib, cat, gn, fn } = athlete;
   const isFinish = station.role === "finish";
-  const rankDisplay = isFinish && rank === 1
-    ? "🥇"
-    : isFinish && rank === 2
-    ? "🥈"
-    : isFinish && rank === 3
-    ? "🥉"
+  const rankDisplay = isFinish && rank !== null && rank >= 1 && rank <= 3
+    ? medalIcon(rank)
     : rank !== null
     ? String(rank)
     : "—";
@@ -1111,15 +1218,21 @@ const liveCompactRow = (
       <td class="t0-col-grow font-medium">
         <span class="t0-compact-name">
           ${bib !== undefined
-            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+            ? html`
+              <span class="t0-bib-badge mono"
+                title="${t("athlete.bib", lang)} ${bib}">${bib}</span>
+            `
             : null}
-          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, athlete, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
+          <a href="${raceAthleteHref(raceId, athlete)}" style="text-decoration: none; color: inherit;" @click="${(
+            e: MouseEvent,
+          ) => handleAthleteLinkClick(e, athlete, rank)}">${gn ?? ""} ${fn ?? ""}</a>
           ${showCat && cat
             ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
             : null}
         </span>
       </td>
-      <td class="t0-col-nowrap text-xs text-muted-foreground" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+      <td class="t0-col-nowrap text-xs text-muted-foreground"
+        style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
         ${station.name}
       </td>
       <td
@@ -1127,7 +1240,9 @@ const liveCompactRow = (
         style="font-variant-numeric: tabular-nums;"
       >${behind ?? ""}</td>
       <td
-        class="mono t0-col-num t0-col-nowrap ${behind ? "t0-result-time-sub" : "font-medium"}"
+        class="mono t0-col-num t0-col-nowrap ${behind
+          ? "t0-result-time-sub"
+          : "font-medium"}"
         title="${time}"
         style="font-variant-numeric: tabular-nums;"
       >${usedFormatted}</td>

@@ -1,5 +1,6 @@
 import "./sun-moon.ts";
-import { countryFlag, countryName, iocFlag } from "../helpers/country.ts";
+import { countryName } from "../helpers/country.ts";
+import { flagIcon, medalIcon } from "./badge_svg.ts";
 
 import { html, LitElement, PropertyValues } from "lit";
 import { customElement, state } from "lit/decorators.js";
@@ -25,6 +26,7 @@ import {
   truncateMsToResolution,
 } from "../helpers/duration.ts";
 import { isSectionActiveNow } from "../helpers/active.ts";
+import { raceAthleteHref } from "../helpers/links.ts";
 import { t } from "../helpers/language.ts";
 import { t0Icon } from "./icon.ts";
 import {
@@ -643,7 +645,7 @@ export class T0Result extends LitElement {
           const isActive = isSectionActiveNow(athletes, this.race);
           const filteredCount = Boolean(q || this.#topN > 0);
           return html`
-            <div class="relative" style="margin-bottom: 1rem;">
+            <div class="relative t0-section-group" style="margin-bottom: 1rem;">
               <div
                 class="sticky top-0 t0-section-header"
                 style="display: grid; grid-template-columns: ${isActive ? "auto minmax(0, 1fr) auto" : "minmax(0, 1fr) auto"}; align-items: center; gap: 0.5rem;"
@@ -703,6 +705,7 @@ export class T0Result extends LitElement {
                               isFinishView,
                               resolveResultKm(this.race, m.group, this.#selectedStation),
                               resolutionMs,
+                              this.race?.id,
                             )
                           );
                         })()}
@@ -726,6 +729,7 @@ export class T0Result extends LitElement {
                           isFinishView,
                           resolveResultKm(this.race, m.group, this.#selectedStation),
                           resolutionMs,
+                          this.race?.id,
                         )
                       );
                     })()}
@@ -784,6 +788,19 @@ const openAthlete = (e: Event, athlete: Starter, rank: number | null = null) => 
       detail: { athlete, rank },
     }),
   );
+};
+
+const handleAthleteLinkClick = (
+  e: MouseEvent,
+  athlete: Starter,
+  rank: number | null = null,
+) => {
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+    e.stopPropagation();
+    return;
+  }
+  e.stopPropagation();
+  openAthlete(e, athlete, rank);
 };
 
 const formatBehind = (
@@ -905,6 +922,7 @@ const resultRow = (
   showMedals = true,
   km: number | null = null,
   resolutionMs = 100,
+  raceId?: string,
 ) => {
   const {
     bib,
@@ -919,12 +937,8 @@ const resultRow = (
     country,
   } = row;
   const rank = row.rank ?? null;
-  const rankDisplay = showMedals && rank === 1
-    ? "🥇"
-    : showMedals && rank === 2
-    ? "🥈"
-    : showMedals && rank === 3
-    ? "🥉"
+  const rankDisplay = showMedals && rank !== null && rank >= 1 && rank <= 3
+    ? medalIcon(rank)
     : rank !== null
     ? String(rank)
     : "";
@@ -950,13 +964,13 @@ const resultRow = (
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
-          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, row, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
+          <a href="${raceAthleteHref(raceId, row)}" style="text-decoration: none; color: inherit;" @click="${(e: MouseEvent) => handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} ${fn ?? ""}</a>
         </span>
         <span class="text-xs sm:text-sm text-muted-foreground" style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: center; gap: 0.45rem;">
           ${bib !== undefined
             ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
             : null}
-          <span>${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}</span>
+          <span>${country ? flagIcon(country) : null} ${clubText || (country ? countryName(country, lang) : "")}</span>
           ${showCat && cat ? html`<span>${cat}</span>` : null}
         </span>
       </div>
@@ -983,16 +997,13 @@ const resultCompactRow = (
   showMedals = true,
   km: number | null = null,
   resolutionMs = 100,
+  raceId?: string,
 ) => {
   const { bib, gn, fn, club, team, country, cat, used, clockTime, resultStatus } =
     row;
   const rank = row.rank ?? null;
-  const rankDisplay = showMedals && rank === 1
-    ? "🥇"
-    : showMedals && rank === 2
-    ? "🥈"
-    : showMedals && rank === 3
-    ? "🥉"
+  const rankDisplay = showMedals && rank !== null && rank >= 1 && rank <= 3
+    ? medalIcon(rank)
     : rank !== null
     ? String(rank)
     : "";
@@ -1021,14 +1032,14 @@ const resultCompactRow = (
           ${bib !== undefined
             ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
             : null}
-          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, row, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
+          <a href="${raceAthleteHref(raceId, row)}" style="text-decoration: none; color: inherit;" @click="${(e: MouseEvent) => handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} ${fn ?? ""}</a>
           ${showCat && cat
             ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
             : null}
         </span>
       </td>
       <td class="t0-compact-club text-xs text-muted-foreground">
-        ${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}
+        ${country ? flagIcon(country) : null} ${clubText || (country ? countryName(country, lang) : "")}
       </td>
       <td
         class="mono t0-col-num t0-col-nowrap t0-result-behind"
@@ -1225,12 +1236,8 @@ const renderAllStationsTable = ({
           ${visibleRows.map((row) => {
             const { bib, gn, fn, club, team, country, cat, used, resultStatus } = row;
             const rank = row.rank ?? null;
-            const rankDisplay = rank === 1
-              ? "🥇"
-              : rank === 2
-              ? "🥈"
-              : rank === 3
-              ? "🥉"
+            const rankDisplay = rank !== null && rank >= 1 && rank <= 3
+              ? medalIcon(rank)
               : rank !== null
               ? String(rank)
               : "";
@@ -1258,7 +1265,7 @@ const renderAllStationsTable = ({
                       ${compact && bib !== undefined
                         ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
                         : null}
-                      <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, row, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
+                      <a href="${raceAthleteHref(race?.id, row)}" style="text-decoration: none; color: inherit;" @click="${(e: MouseEvent) => handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} ${fn ?? ""}</a>
                       ${showCat && cat
                         ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
                         : null}
@@ -1267,7 +1274,7 @@ const renderAllStationsTable = ({
                       ${!compact && bib !== undefined
                         ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
                         : null}
-                      <span>${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}</span>
+                      <span>${country ? flagIcon(country) : null} ${clubText || (country ? countryName(country, lang) : "")}</span>
                     </span>
                   </div>
                 </td>

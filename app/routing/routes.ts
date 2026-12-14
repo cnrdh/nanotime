@@ -8,6 +8,7 @@ const regexRoute = (
   regex: RegExp,
   groupNames: readonly string[],
   defaults: Record<string, string> = {},
+  decoders: Record<string, (raw: string) => string> = {},
 ): RouteMatcher => ({
   exec(url: URL) {
     const m = regex.exec(url.pathname);
@@ -16,7 +17,9 @@ const regexRoute = (
     for (let i = 0; i < groupNames.length; i++) {
       const raw = m[i + 1];
       if (raw !== undefined) {
-        groups[groupNames[i]] = decodeURIComponent(raw);
+        const key = groupNames[i];
+        const decode = decoders[key] ?? decodeURIComponent;
+        groups[key] = decode(raw);
       }
     }
     return { pathname: { input: url.pathname, groups } };
@@ -30,9 +33,31 @@ export interface RouteSpec {
 
 export const routes: readonly RouteSpec[] = [
   { element: "t0-home", matcher: regexRoute(/^\/$/, []) },
+  // Explicit race tabs first so /race/:id/:athlete matches any other 2nd segment
   {
     element: "t0-race",
-    matcher: regexRoute(/^\/race\/([^/]+)(?:\/([^/]+))?\/?$/, ["id", "tab"]),
+    matcher: regexRoute(
+      /^\/race\/([^/]+)(?:\/(results|live|startlist|debug))?\/?$/,
+      ["id", "tab"],
+    ),
+  },
+  {
+    element: "t0-race",
+    matcher: regexRoute(/^\/race\/([^/]+)\/([^/]+)\/?$/, ["id", "athlete"]),
+  },
+  // Athlete profile routes (validated ID vs name fallback)
+  {
+    element: "t0-athlete-profile",
+    matcher: regexRoute(
+      /^\/athlete\/name\/([^/]+)\/?$/,
+      ["name"],
+      {},
+      { name: (raw) => decodeURIComponent(raw.replace(/\+/g, " ")) },
+    ),
+  },
+  {
+    element: "t0-athlete-profile",
+    matcher: regexRoute(/^\/athlete\/([^/]+)\/?$/, ["id"]),
   },
   // Legacy standalone paths route into t0-race so raceContext is always provided
   {

@@ -20,6 +20,7 @@ import {
   type T0RaceContext,
 } from "../html/context.ts";
 import { t } from "../helpers/language.ts";
+import { publicOrigin, racePublicHref } from "../helpers/links.ts";
 import { t0Icon } from "./icon.ts";
 
 import { html, LitElement } from "lit";
@@ -111,6 +112,8 @@ export class T0Race extends LitElement {
   #unsubscribeMachine: (() => void) | null = null;
   #savedDocumentTitle: string | null = null;
   #printMql: MediaQueryList | null = null;
+  #pendingAthleteParam: string | null = null;
+  #activeAthleteId: string | null = null;
 
   #filters: RaceFilterState = {
     query: "",
@@ -181,9 +184,40 @@ export class T0Race extends LitElement {
     const detail = (e as CustomEvent<{ athlete?: Starter; rank?: number | null }>).detail;
     if (detail?.athlete && this.#athleteDialog) {
       const lang = this.context?.lang ?? this.lang ?? "nb";
+      this.#activeAthleteId = detail.athlete.id;
+      const raceId = this.getAttribute("id") ?? this.race?.id;
+      if (raceId && detail.athlete.id) {
+        history.replaceState(
+          null,
+          "",
+          `/race/${encodeURIComponent(raceId)}/${encodeURIComponent(detail.athlete.id)}`,
+        );
+      }
       this.#athleteDialog.open(this.race, detail.athlete, lang, detail.rank ?? null);
     }
   };
+
+  #handleCloseAthlete = () => {
+    if (this.#activeAthleteId !== null) {
+      this.#activeAthleteId = null;
+      this.#syncUrl(this.activeTab);
+    }
+  };
+
+  async #maybeOpenPendingAthlete() {
+    const target = this.#pendingAthleteParam;
+    if (!target || this.#loading || !this.race?.athletes?.length) return;
+    const match = this.race.athletes.find(
+      (a) => a.id === target || (a.bib !== undefined && String(a.bib) === target),
+    );
+    this.#pendingAthleteParam = null;
+    if (!match) return;
+    await this.updateComplete;
+    if (!this.#athleteDialog) return;
+    const lang = this.context?.lang ?? this.lang ?? "nb";
+    this.#activeAthleteId = match.id;
+    this.#athleteDialog.open(this.race, match, lang, null);
+  }
 
   #handleNavigateFilter = (e: Event) => {
     const detail = (e as CustomEvent<{
@@ -203,8 +237,46 @@ export class T0Race extends LitElement {
     this.#selectTab(detail.tab ?? racePhaseTab(this.race));
   };
 
+  #syncPrintPageStyle() {
+    if (typeof document === "undefined" || !this.race?.name) return;
+    const lang = this.context?.lang ?? this.lang ?? "nb";
+    const isFuture = isFutureRace(this.race);
+    const activeTab: PrintTab =
+      isFuture && (this.activeTab === "results" || this.activeTab === "live")
+        ? "startlist"
+        : this.activeTab;
+    const headerRight = escapeCssString(
+      `${this.race.name} · ${printDocTitle(activeTab, lang)}`,
+    );
+    const footerLeft = escapeCssString(
+      this.race.id
+        ? `https://nanotime.app/race/${this.race.id}`
+        : "https://nanotime.app",
+    );
+    const css = [
+      `@page {`,
+      `  @top-right { content: "${headerRight}"; }`,
+      `  @bottom-left { content: "${footerLeft}"; }`,
+      `  @bottom-right { content: counter(page) " / " counter(pages); }`,
+      `}`,
+      `@page :first {`,
+      `  @top-right { content: none; }`,
+      `}`,
+    ].join("\n");
+    let el = document.getElementById("t0-print-page-style") as
+      | HTMLStyleElement
+      | null;
+    if (!el) {
+      el = document.createElement("style");
+      el.id = "t0-print-page-style";
+      document.head.appendChild(el);
+    }
+    if (el.textContent !== css) el.textContent = css;
+  }
+
   #handleBeforePrint = () => {
     if (!this.race?.name || typeof document === "undefined") return;
+    this.#syncPrintPageStyle();
     if (this.#savedDocumentTitle === null) {
       this.#savedDocumentTitle = document.title;
     }
@@ -233,6 +305,7 @@ export class T0Race extends LitElement {
   override async connectedCallback() {
     super.connectedCallback();
     this.addEventListener("t0-open-athlete", this.#handleOpenAthlete);
+    this.addEventListener("t0-close-athlete", this.#handleCloseAthlete);
     this.addEventListener("t0-navigate-filter", this.#handleNavigateFilter);
     globalThis.addEventListener?.("beforeprint", this.#handleBeforePrint);
     globalThis.addEventListener?.("afterprint", this.#handleAfterPrint);
@@ -244,6 +317,9 @@ export class T0Race extends LitElement {
     this.#readFiltersFromUrl();
 
     const tabAttr = this.getAttribute("tab");
+    const athleteParam = this.getAttribute("athlete") ||
+      new URLSearchParams(globalThis.location?.search ?? "").get("athlete");
+    this.#pendingAthleteParam = athleteParam?.trim() || null;
     this.#debugEnabled = true;
 
     if (
@@ -292,6 +368,9 @@ export class T0Race extends LitElement {
 
           this.#unsubscribeMachine = machine.subscribe(() => {
             this.race = buildContext();
+            if (machine.hydrated && this.#pendingAthleteParam) {
+              void this.#maybeOpenPendingAthlete();
+            }
           });
 
           const fetchers: RaceMachineFetchers = {
@@ -335,6 +414,9 @@ export class T0Race extends LitElement {
       this.#notFound = true;
     } finally {
       this.#loading = false;
+      if (this.#pendingAthleteParam && this.#machine?.hydrated) {
+        void this.#maybeOpenPendingAthlete();
+      }
     }
   }
 
@@ -427,28 +509,39 @@ export class T0Race extends LitElement {
             lang,
             onOpenInfo: () => this.#openInfo(),
           })}
-          <nav class="t0-tabs" role="tablist">
-            ${nav(lang, this.#debugEnabled, isFuture).map(({ key, text, icon }, idx) => {
-              const isActive = activeTab === key;
-              return html`
-                <button
-                  type="button"
-                  role="tab"
-                  class="t0-tab"
-                  aria-selected="${isActive}"
-                  aria-label="${text}"
-                  title="${text}"
-                  tabindex="${isActive ? 0 : -1}"
-                  @click="${() => this.#selectTab(key)}"
-                  @keydown="${(e: KeyboardEvent) =>
-                    this.#handleTabKeydown(e, idx)}"
-                >
-                  ${t0Icon(icon)}
-                  <span>${text}</span>
-                </button>
-              `;
-            })}
-          </nav>
+          <div class="t0-tabs-bar">
+            <nav class="t0-tabs" role="tablist">
+              ${nav(lang, this.#debugEnabled, isFuture).map(({ key, text, icon }, idx) => {
+                const isActive = activeTab === key;
+                return html`
+                  <button
+                    type="button"
+                    role="tab"
+                    class="t0-tab"
+                    aria-selected="${isActive}"
+                    aria-label="${text}"
+                    title="${text}"
+                    tabindex="${isActive ? 0 : -1}"
+                    @click="${() => this.#selectTab(key)}"
+                    @keydown="${(e: KeyboardEvent) =>
+                      this.#handleTabKeydown(e, idx)}"
+                  >
+                    ${t0Icon(icon)}
+                    <span>${text}</span>
+                  </button>
+                `;
+              })}
+            </nav>
+            <button
+              type="button"
+              class="t0-view-toggle"
+              aria-label="${t("common.printPdf", lang)}"
+              title="${t("common.printPdf", lang)}"
+              @click="${() => globalThis.print?.()}"
+            >
+              ${t0Icon("printer")}
+            </button>
+          </div>
           ${activeTab === "startlist"
             ? html`<t0-startlist></t0-startlist>`
             : activeTab === "live"
@@ -498,9 +591,16 @@ export class T0Race extends LitElement {
     `;
   }
 
+  override updated() {
+    this.#syncPrintPageStyle();
+  }
+
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.#handleAfterPrint();
+    if (typeof document !== "undefined") {
+      document.getElementById("t0-print-page-style")?.remove();
+    }
     globalThis.removeEventListener?.("beforeprint", this.#handleBeforePrint);
     globalThis.removeEventListener?.("afterprint", this.#handleAfterPrint);
     this.#printMql?.removeEventListener?.("change", this.#handlePrintMediaChange);
@@ -510,6 +610,7 @@ export class T0Race extends LitElement {
     this.#machine?.stop();
     this.#machine = null;
     this.removeEventListener("t0-open-athlete", this.#handleOpenAthlete);
+    this.removeEventListener("t0-close-athlete", this.#handleCloseAthlete);
     this.removeEventListener("t0-navigate-filter", this.#handleNavigateFilter);
   }
   protected override createRenderRoot() {
@@ -583,8 +684,20 @@ const printDocTitle = (activeTab: PrintTab, lang: string): string =>
     ? t("nav.debug", lang)
     : t("nav.results", lang);
 
+const escapeCssString = (s: string): string =>
+  s
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/[\r\n\f]+/g, " ");
+
 const sanitizeFilenamePart = (s: string): string =>
-  s.toLowerCase().replace(/\s+/g, "").replace(/[\\/:*?"<>|]+/g, "");
+  s
+    .trim()
+    .toLowerCase()
+    .replace(/[\\/:*?"<>|]+/g, "")
+    .replace(/\s+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
 
 const formatPrintFilename = (
   race: T0RaceContext,
@@ -647,14 +760,14 @@ const racePrintHeader = ({
     statBits.push(`${t("info.classes", lang)}: ${stats.classes}`);
   }
   if (stats.nations > 1) {
-    statBits.push(`NSA: ${stats.nations}`);
+    statBits.push(`${t("common.nations", lang)}: ${stats.nations}`);
   }
 
   return html`
     <header class="t0-print-only t0-print-header">
       <div class="t0-print-brand-row">
-        <span class="t0-print-wordmark">nanotime</span>
-        <span class="t0-print-url mono">nanotime.app/race/${race.id}</span>
+        <a class="t0-print-wordmark" href="${publicOrigin()}/"><span class="t0-print-wordmark-nano">nano</span><span class="t0-print-wordmark-time">time</span></a>
+        <a class="t0-print-url mono" href="${racePublicHref(race.id ?? "")}">nanotime.app/race/${race.id}</a>
       </div>
 
       <div class="t0-print-title-row">
@@ -672,13 +785,13 @@ const racePrintHeader = ({
       </div>
 
       ${techBits.length > 0
-        ? html`<div class="t0-print-tech-row mono">${techBits.join(" · ")}</div>`
+        ? html`<div class="t0-print-tech-row mono">${techBits.map((b) => html`<span>${b}</span>`)}</div>`
         : null}
 
       <div class="t0-print-stats-row mono">
-        <span>${statBits.join(" · ")}</span>
+        <span class="t0-print-inline-list">${statBits.map((b) => html`<span>${b}</span>`)}</span>
         ${filterBits.length > 0
-          ? html`<span>${t("common.activeFilters", lang)}: ${filterBits.join(" · ")}</span>`
+          ? html`<span class="t0-print-inline-list"><span>${t("common.activeFilters", lang)}:</span>${filterBits.map((b) => html`<span>${b}</span>`)}</span>`
           : null}
       </div>
     </header>
@@ -722,7 +835,7 @@ const racePrintFooter = ({
         : null}
       <div class="t0-print-footer-meta mono">
         <span>${race.name} · ${printDocTitle(activeTab, lang)}</span>
-        <span>${printedAt} · nanotime.app</span>
+        <span>${printedAt} · <a href="${publicOrigin()}/">nanotime.app</a></span>
       </div>
     </footer>
   `;

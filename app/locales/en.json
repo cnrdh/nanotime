@@ -31,7 +31,9 @@
     "activeOnCourse": "Active on course now",
     "retry": "Retry",
     "podium": "Podium",
-    "top6": "Top 6"
+    "top6": "Top 6",
+    "printPdf": "Save PDF / Print",
+    "nations": "Nations"
   },
   "nav": {
     "results": "Results",

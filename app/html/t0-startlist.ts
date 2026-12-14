@@ -1,4 +1,5 @@
-import { countryName, iocFlag } from "../helpers/country.ts";
+import { countryName } from "../helpers/country.ts";
+import { flagIcon } from "./badge_svg.ts";
 
 import { html, LitElement } from "lit";
 import { t0Icon } from "./icon.ts";
@@ -12,6 +13,7 @@ import {
   T0RaceContext,
 } from "./context.ts";
 import { byCat, byGroup } from "../helpers/t0api.ts";
+import { raceAthleteHref } from "../helpers/links.ts";
 import { t } from "../helpers/language.ts";
 import {
   chipCheck,
@@ -422,7 +424,7 @@ export class T0Startlist extends LitElement {
 
       ${sections.map(({ heading, subheading, athletes }) =>
         html`
-          <div class="relative" style="margin-bottom: 1rem;">
+          <div class="relative t0-section-group" style="margin-bottom: 1rem;">
             <div
               class="sticky top-0 t0-section-header"
               style="display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0.5rem;"
@@ -454,6 +456,7 @@ export class T0Startlist extends LitElement {
                           lang,
                           this.#groupBy,
                           this.race?.active?.timeZone ?? "Europe/Oslo",
+                          this.race?.id,
                         )
                       )}
                     </tbody>
@@ -469,6 +472,7 @@ export class T0Startlist extends LitElement {
                       lang,
                       this.#groupBy,
                       this.race?.active?.timeZone ?? "Europe/Oslo",
+                      this.race?.id,
                     )
                   )}
                 </div>
@@ -489,6 +493,15 @@ const openAthlete = (e: Event, athlete: Starter) => {
       detail: { athlete },
     }),
   );
+};
+
+const handleAthleteLinkClick = (e: MouseEvent, athlete: Starter) => {
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+    e.stopPropagation();
+    return;
+  }
+  e.stopPropagation();
+  openAthlete(e, athlete);
 };
 
 const formatStartClock = (
@@ -551,6 +564,7 @@ const startlistRow = (
   lang: string,
   groupBy: StartlistGroupBy,
   timeZone = "Europe/Oslo",
+  raceId?: string,
 ) => {
   const { bib, gn, fn, club, team, country, cat, group, startplanned, start } =
     starter;
@@ -579,7 +593,7 @@ const startlistRow = (
       >
         ${bibBadge}
         <span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis;">
-          ${country ? iocFlag(country) : null} ${[club, team].filter((s) =>
+          ${country ? flagIcon(country) : null} ${[club, team].filter((s) =>
             s?.length
           ).join(" / ")} ${(!club && !team && country)
             ? countryName(country, lang)
@@ -601,7 +615,7 @@ const startlistRow = (
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
-          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, starter); }}">${gn ?? ""} ${fn ?? ""}</a>
+          <a href="${raceAthleteHref(raceId, starter)}" style="text-decoration: none; color: inherit;" @click="${(e: MouseEvent) => handleAthleteLinkClick(e, starter)}">${gn ?? ""} ${fn ?? ""}</a>
         </span>
         ${subtitle}
       </div>
@@ -624,6 +638,7 @@ const startlistCompactRow = (
   lang: string,
   groupBy: StartlistGroupBy,
   timeZone = "Europe/Oslo",
+  raceId?: string,
 ) => {
   const { bib, gn, fn, club, team, country, cat, group, startplanned, start } =
     starter;
@@ -631,9 +646,9 @@ const startlistCompactRow = (
   const gate = formatGateDiff(startplanned, start, timeZone);
   const startTip = gate ? gate.diff : "";
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
-  const metaText = groupBy === "club"
+  const metaCell = groupBy === "club"
     ? [cat, group].filter(Boolean).join(" · ")
-    : `${country ? `${iocFlag(country)} ` : ""}${clubText || (country ? countryName(country, lang) : "")}`;
+    : html`${country ? html`${flagIcon(country)} ` : null}${clubText || (country ? countryName(country, lang) : "")}`;
 
   return html`
     <tr
@@ -646,10 +661,10 @@ const startlistCompactRow = (
           : ""}
       </td>
       <td class="t0-col-grow font-medium">
-        <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, starter); }}">${gn ?? ""} ${fn ?? ""}</a>
+        <a href="${raceAthleteHref(raceId, starter)}" style="text-decoration: none; color: inherit;" @click="${(e: MouseEvent) => handleAthleteLinkClick(e, starter)}">${gn ?? ""} ${fn ?? ""}</a>
       </td>
       <td class="t0-compact-club text-xs text-muted-foreground">
-        ${metaText}
+        ${metaCell}
       </td>
       <td class="mono t0-col-num t0-col-nowrap" title="${startTip}" style="font-variant-numeric: tabular-nums;">
         ${hh_mm_ss

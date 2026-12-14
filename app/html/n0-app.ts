@@ -157,6 +157,12 @@ export class N0App extends LitElement {
   };
 
   handleInject = (e: Event) => {
+    if (e.defaultPrevented) return;
+    if (e instanceof MouseEvent) {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+        return;
+      }
+    }
     const a = e.composedPath().find((el) =>
       el instanceof HTMLAnchorElement && el.hasAttribute("href")
     );
