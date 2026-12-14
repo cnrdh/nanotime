@@ -17,82 +17,144 @@ import type { Race } from "../types.ts";
 
 export const DEFAULT_RESOLUTION_MS = 100;
 
-export interface ConfigFieldSchema {
-  path: string;
-  type: string;
-  default?: string;
-  description: string;
+export interface JsonSchemaNode {
+  $schema?: string;
+  $id?: string;
+  title?: string;
+  description?: string;
+  type?: string | readonly string[];
+  default?: unknown;
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  additionalProperties?: boolean;
+  properties?: Record<string, JsonSchemaNode>;
+  items?: JsonSchemaNode;
 }
 
-export const RACE_CONFIG_SCHEMA: readonly ConfigFieldSchema[] = [
-  { path: "name", type: "string", description: "Race display title" },
-  {
-    path: "timing.resolutionMs",
-    type: "integer (1..60000) | null",
-    default: "100 (0.1s)",
-    description:
-      "Public display & tie-ranking time resolution in ms (also accepts 1s, 0.1s, 1ms, default via --set/--resolution)",
+/**
+ * Standard JSON Schema (Draft 2020-12) for editable `Race` configuration.
+ * Single source of truth for `--schema`, `--schema --json`, and patch validation.
+ */
+export const RACE_CONFIG_JSON_SCHEMA: JsonSchemaNode = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "https://nanotime.app/schemas/race-config.schema.json",
+  title: "Nanotime Race Config",
+  description:
+    "Editable per-race configuration patch (RFC 7396 JSON Merge Patch; null deletes optional keys).",
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    name: {
+      type: "string",
+      minLength: 1,
+      description: "Race display title",
+    },
+    timing: {
+      type: ["object", "null"],
+      description: "Timing display and tie-ranking configuration",
+      additionalProperties: false,
+      properties: {
+        resolutionMs: {
+          type: ["integer", "null"],
+          minimum: 1,
+          maximum: 60_000,
+          default: DEFAULT_RESOLUTION_MS,
+          description:
+            "Public display & tie-ranking time resolution in ms (CLI also accepts 1s, 0.1s, 1ms, default)",
+        },
+      },
+    },
+    fis: {
+      type: ["object", "null"],
+      description: "FIS competition metadata shown on official PDF headers & footers",
+      additionalProperties: false,
+      properties: {
+        codex: { type: ["string", "null"], description: "FIS competition codex number" },
+        discipline: {
+          type: ["string", "null"],
+          description: "Discipline (e.g. Interval Start, Sprint)",
+        },
+        technique: { type: ["string", "null"], description: "Technique (C, F, P)" },
+        hd: { type: ["number", "null"], description: "Height Difference (m)" },
+        mc: { type: ["number", "null"], description: "Maximum Climb (m)" },
+        tc: { type: ["number", "null"], description: "Total Climb (m)" },
+        airTemp: { type: ["string", "null"], description: "Air temperature (e.g. -4 °C)" },
+        snowTemp: { type: ["string", "null"], description: "Snow temperature (e.g. -6 °C)" },
+        td: { type: ["string", "null"], description: "Technical Delegate name" },
+        tdNation: {
+          type: ["string", "null"],
+          description: "Technical Delegate nation (e.g. NOR)",
+        },
+        chiefOfResults: {
+          type: ["string", "null"],
+          description: "Chief of Results / Race Secretary name",
+        },
+        official: {
+          type: ["boolean", "null"],
+          description: "Official results flag (false marks PDF as Unofficial)",
+        },
+      },
+    },
+    active: {
+      type: "object",
+      description: "Active race time window & timezone",
+      additionalProperties: false,
+      properties: {
+        from: { type: "string", minLength: 1, description: "Race start window (ISO ZDT)" },
+        until: { type: "string", minLength: 1, description: "Race end window (ISO ZDT)" },
+        timeZone: {
+          type: "string",
+          minLength: 1,
+          description: "IANA timezone (e.g. Europe/Oslo)",
+        },
+      },
+    },
+    where: {
+      type: "object",
+      description: "Venue & location metadata ({ venue: { id?, name } })",
+      additionalProperties: true,
+    },
+    orgs: {
+      type: "array",
+      description: "Organizing clubs ([{ id?, name, country, ... }])",
+      items: { type: "object" },
+    },
+    eqEventId: {
+      type: ["integer", "null"],
+      description: "External EQ Timing event ID",
+    },
+    dbUrl: {
+      type: ["string", "null"],
+      description: "Optional per-race storage/snapshot pointer",
+    },
+    timers: {
+      type: "array",
+      description: "Timing stations / Emit serial definitions",
+      items: { type: "object" },
+    },
+    groups: {
+      type: "array",
+      description: "Courses / distances / station split rules",
+      items: { type: "object" },
+    },
+    categories: {
+      type: "array",
+      description: "Classes / age groups",
+      items: { type: "object" },
+    },
+    events: {
+      type: ["array", "null"],
+      description: "Legacy race group definitions",
+      items: { type: "object" },
+    },
+    tracks: {
+      type: ["array", "null"],
+      description: "Track definitions",
+      items: { type: "object" },
+    },
   },
-  { path: "fis.codex", type: "string | null", description: "FIS competition codex number" },
-  { path: "fis.discipline", type: "string | null", description: "Discipline (e.g. Interval Start, Sprint)" },
-  { path: "fis.technique", type: "string | null", description: "Technique (C, F, P)" },
-  { path: "fis.hd", type: "number | null", description: "Height Difference (m)" },
-  { path: "fis.mc", type: "number | null", description: "Maximum Climb (m)" },
-  { path: "fis.tc", type: "number | null", description: "Total Climb (m)" },
-  { path: "fis.airTemp", type: "string | null", description: "Air temperature (e.g. -4 °C)" },
-  { path: "fis.snowTemp", type: "string | null", description: "Snow temperature (e.g. -6 °C)" },
-  { path: "fis.td", type: "string | null", description: "Technical Delegate name" },
-  { path: "fis.tdNation", type: "string | null", description: "Technical Delegate nation (e.g. NOR)" },
-  { path: "fis.chiefOfResults", type: "string | null", description: "Chief of Results / Race Secretary name" },
-  { path: "fis.official", type: "boolean | null", description: "Official results flag (false shows Unofficial on PDF)" },
-  { path: "active.from", type: "string (ISO ZDT)", description: "Race start window timestamp" },
-  { path: "active.until", type: "string (ISO ZDT)", description: "Race end window timestamp" },
-  { path: "active.timeZone", type: "string (IANA)", description: "Race timezone (e.g. Europe/Oslo)" },
-  { path: "where", type: "object", description: "Venue & location metadata ({ venue: { id?, name } })" },
-  { path: "orgs", type: "array", description: "Organizing clubs ([{ id?, name, country, ... }])" },
-  { path: "eqEventId", type: "number | null", description: "External EQ Timing event ID" },
-  { path: "dbUrl", type: "string | null", description: "Optional per-race DB/snapshot pointer" },
-  { path: "timers", type: "array", description: "Timing stations / Emit serial definitions" },
-  { path: "groups", type: "array", description: "Courses / distances / station split rules" },
-  { path: "categories", type: "array", description: "Classes / age groups" },
-  { path: "events", type: "array | null", description: "Legacy race group definitions" },
-  { path: "tracks", type: "array | null", description: "Track definitions" },
-];
-
-const ALLOWED_TOP_KEYS = new Set([
-  "name",
-  "eqEventId",
-  "dbUrl",
-  "where",
-  "orgs",
-  "active",
-  "timing",
-  "fis",
-  "timers",
-  "events",
-  "tracks",
-  "groups",
-  "categories",
-]);
-
-const ALLOWED_TIMING_KEYS = new Set(["resolutionMs"]);
-
-const ALLOWED_FIS_KEYS = new Set([
-  "codex",
-  "discipline",
-  "technique",
-  "hd",
-  "mc",
-  "tc",
-  "airTemp",
-  "snowTemp",
-  "td",
-  "tdNation",
-  "chiefOfResults",
-  "official",
-]);
-
-const ALLOWED_ACTIVE_KEYS = new Set(["from", "until", "timeZone"]);
+};
 
 export const HELP = `Usage: nt race config <raceId> [options]
        nt race config --schema [--json]
@@ -486,123 +548,133 @@ const mergePatchObjects = (
   return out;
 };
 
-export const validateRaceConfigPatch = (
-  patch: Record<string, unknown>,
-  raceId: string,
-): void => {
-  for (const [k, v] of Object.entries(patch)) {
-    if (k === "id") {
-      if (v !== raceId) {
-        throw new Error(`Cannot change race id (expected "${raceId}", got "${String(v)}")`);
-      }
-      continue;
-    }
-    if (k === "signalChunks") {
-      throw new Error(
-        `Cannot edit "signalChunks" via race config (managed by signal chunk ingest).`,
-      );
-    }
-    if (!ALLOWED_TOP_KEYS.has(k)) {
-      throw new Error(
-        `Unknown race config key "${k}". Run "nt race config --schema" to see valid keys (${[...ALLOWED_TOP_KEYS].join(", ")}).`,
-      );
-    }
+const matchesJsonType = (value: unknown, expected: string): boolean => {
+  if (expected === "null") return value === null;
+  if (expected === "boolean") return typeof value === "boolean";
+  if (expected === "string") return typeof value === "string";
+  if (expected === "number") return typeof value === "number" && Number.isFinite(value);
+  if (expected === "integer") return typeof value === "number" && Number.isInteger(value);
+  if (expected === "array") return Array.isArray(value);
+  if (expected === "object") return isPlainObject(value);
+  return true;
+};
 
-    if (k === "name" && (typeof v !== "string" || !v.trim())) {
-      throw new Error(`"name" must be a non-empty string`);
+const validateNodeAgainstSchema = (
+  value: unknown,
+  node: JsonSchemaNode,
+  path: string,
+): void => {
+  const types = node.type === undefined
+    ? []
+    : Array.isArray(node.type)
+    ? node.type
+    : [node.type];
+
+  if (types.length > 0 && !types.some((t) => matchesJsonType(value, t))) {
+    throw new Error(`"${path}" must match type ${types.join(" | ")}`);
+  }
+
+  if (value === null || value === undefined) return;
+
+  if (typeof value === "string" && node.minLength !== undefined && value.trim().length < node.minLength) {
+    throw new Error(`"${path}" must be a non-empty string`);
+  }
+
+  if (typeof value === "number") {
+    if (node.minimum !== undefined && value < node.minimum) {
+      throw new Error(`"${path}" must be >= ${node.minimum}`);
     }
-    if (k === "eqEventId" && v !== null && (typeof v !== "number" || !Number.isInteger(v))) {
-      throw new Error(`"eqEventId" must be an integer or null`);
+    if (node.maximum !== undefined && value > node.maximum) {
+      throw new Error(`"${path}" must be <= ${node.maximum}`);
     }
-    if (k === "dbUrl" && v !== null && typeof v !== "string") {
-      throw new Error(`"dbUrl" must be a string or null`);
-    }
-    if (k === "timing" && v !== null) {
-      if (!isPlainObject(v)) {
-        throw new Error(`"timing" must be an object or null`);
-      }
-      for (const [tk, tv] of Object.entries(v)) {
-        if (!ALLOWED_TIMING_KEYS.has(tk)) {
+  }
+
+  if (isPlainObject(value) && node.properties) {
+    for (const [k, v] of Object.entries(value)) {
+      const childPath = path ? `${path}.${k}` : k;
+      const childNode = node.properties[k];
+      if (!childNode) {
+        if (node.additionalProperties === false) {
+          const valid = Object.keys(node.properties).join(", ");
           throw new Error(
-            `Unknown key "timing.${tk}". Valid timing keys: ${[...ALLOWED_TIMING_KEYS].join(", ")}`,
+            `Unknown key "${childPath}". Valid keys: ${valid} (see "nt race config --schema").`,
           );
         }
-        if (tk === "resolutionMs" && tv !== null) {
-          if (typeof tv === "string") {
-            v.resolutionMs = parseResolutionValue(tv);
-          } else if (
-            typeof tv !== "number" ||
-            !Number.isInteger(tv) ||
-            tv < 1 ||
-            tv > 60_000
-          ) {
-            throw new Error(
-              `"timing.resolutionMs" must be an integer between 1 and 60000 (or null to reset)`,
-            );
-          }
-        }
+        continue;
       }
-    }
-    if (k === "fis" && v !== null) {
-      if (!isPlainObject(v)) {
-        throw new Error(`"fis" must be an object or null`);
+      if (childPath === "timing.resolutionMs" && typeof v === "string") {
+        value[k] = parseResolutionValue(v);
       }
-      for (const [fk, fv] of Object.entries(v)) {
-        if (!ALLOWED_FIS_KEYS.has(fk)) {
-          throw new Error(
-            `Unknown key "fis.${fk}". Valid fis keys: ${[...ALLOWED_FIS_KEYS].join(", ")}`,
-          );
-        }
-        if (fv === null) continue;
-        if (fk === "hd" || fk === "mc" || fk === "tc") {
-          if (typeof fv !== "number" || !Number.isFinite(fv)) {
-            throw new Error(`"fis.${fk}" must be a number or null`);
-          }
-        } else if (fk === "official") {
-          if (typeof fv !== "boolean") {
-            throw new Error(`"fis.official" must be a boolean or null`);
-          }
-        } else if (typeof fv !== "string") {
-          throw new Error(`"fis.${fk}" must be a string or null`);
-        }
-      }
-    }
-    if (k === "active" && v !== null) {
-      if (!isPlainObject(v)) {
-        throw new Error(`"active" must be an object`);
-      }
-      for (const [ak, av] of Object.entries(v)) {
-        if (!ALLOWED_ACTIVE_KEYS.has(ak)) {
-          throw new Error(
-            `Unknown key "active.${ak}". Valid active keys: ${[...ALLOWED_ACTIVE_KEYS].join(", ")}`,
-          );
-        }
-        if (typeof av !== "string" || !av.trim()) {
-          throw new Error(`"active.${ak}" must be a non-empty string`);
-        }
-      }
-    }
-    if (
-      (k === "orgs" || k === "timers" || k === "groups" || k === "categories") &&
-      !Array.isArray(v)
-    ) {
-      throw new Error(`"${k}" must be an array`);
+      validateNodeAgainstSchema(value[k], childNode, childPath);
     }
   }
 };
 
+export const validateRaceConfigPatch = (
+  patch: Record<string, unknown>,
+  raceId: string,
+): void => {
+  const sanitized: Record<string, unknown> = { ...patch };
+  if ("id" in sanitized) {
+    if (sanitized.id !== raceId) {
+      throw new Error(`Cannot change race id (expected "${raceId}", got "${String(sanitized.id)}")`);
+    }
+    delete sanitized.id;
+  }
+  if ("signalChunks" in sanitized) {
+    throw new Error(
+      `Cannot edit "signalChunks" via race config (managed by signal chunk ingest).`,
+    );
+  }
+  validateNodeAgainstSchema(sanitized, RACE_CONFIG_JSON_SCHEMA, "");
+  // Copy back any coerced values (e.g. timing.resolutionMs "1s" -> 1000)
+  for (const [k, v] of Object.entries(sanitized)) {
+    patch[k] = v;
+  }
+};
+
+const flattenSchemaRows = (
+  node: JsonSchemaNode,
+  prefix = "",
+): { path: string; type: string; description: string }[] => {
+  const rows: { path: string; type: string; description: string }[] = [];
+  if (!node.properties) return rows;
+  for (const [k, child] of Object.entries(node.properties)) {
+    const p = prefix ? `${prefix}.${k}` : k;
+    if (child.properties) {
+      rows.push(...flattenSchemaRows(child, p));
+    } else {
+      const types = child.type === undefined
+        ? "any"
+        : Array.isArray(child.type)
+        ? child.type.join(" | ")
+        : child.type;
+      const range = child.minimum !== undefined && child.maximum !== undefined
+        ? ` (${child.minimum}..${child.maximum})`
+        : "";
+      const def = child.default !== undefined ? ` [default: ${String(child.default)}]` : "";
+      rows.push({
+        path: p,
+        type: `${types}${range}`,
+        description: `${child.description ?? ""}${def}`,
+      });
+    }
+  }
+  return rows;
+};
+
 export const formatSchemaText = (): string => {
-  const padPath = Math.max(...RACE_CONFIG_SCHEMA.map((f) => f.path.length)) + 2;
-  const padType = Math.max(...RACE_CONFIG_SCHEMA.map((f) => f.type.length)) + 2;
+  const rows = flattenSchemaRows(RACE_CONFIG_JSON_SCHEMA);
+  const padPath = Math.max(...rows.map((r) => r.path.length)) + 2;
+  const padType = Math.max(...rows.map((r) => r.type.length)) + 2;
   const lines = [
-    "Editable race config keys (use with --get <path> or --set '<json>' / --set <path>=<value>):",
+    "Editable race config keys (pass --schema --json for JSON Schema Draft 2020-12):",
     "",
     `${"PATH".padEnd(padPath)}${"TYPE".padEnd(padType)}DESCRIPTION`,
     `${"-".repeat(padPath - 2)}  ${"-".repeat(padType - 2)}  ${"-".repeat(40)}`,
   ];
-  for (const f of RACE_CONFIG_SCHEMA) {
-    const def = f.default ? ` [default: ${f.default}]` : "";
-    lines.push(`${f.path.padEnd(padPath)}${f.type.padEnd(padType)}${f.description}${def}`);
+  for (const r of rows) {
+    lines.push(`${r.path.padEnd(padPath)}${r.type.padEnd(padType)}${r.description}`);
   }
   return lines.join("\n");
 };
@@ -723,7 +795,7 @@ export const runRaceConfig = async (
 
   if (opts.schema) {
     if (opts.json) {
-      log(JSON.stringify(RACE_CONFIG_SCHEMA, null, 2));
+      log(JSON.stringify(RACE_CONFIG_JSON_SCHEMA, null, 2));
     } else {
       log(formatSchemaText());
     }

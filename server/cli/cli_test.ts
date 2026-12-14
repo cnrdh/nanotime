@@ -1304,14 +1304,23 @@ test("race_config CLI inspects, dry-runs, updates SQLite, and syncs remote D1 + 
     assertEquals(storedAfterReset?.timing, undefined);
     await verifyStorage.close();
 
-    // 5. --schema (no raceId) & --schema --json
+    // 5. --schema (no raceId) & --schema --json (JSON Schema Draft 2020-12)
     const schemaLogs: string[] = [];
     await runRaceConfig(parseRaceConfigArgs(["--schema", "--json"]), {
       log: (l) => schemaLogs.push(l),
     });
-    const schemaArr = JSON.parse(schemaLogs.join("\n")) as { path: string }[];
-    assert.ok(schemaArr.some((f) => f.path === "timing.resolutionMs"));
-    assert.ok(schemaArr.some((f) => f.path === "fis.td"));
+    const schemaObj = JSON.parse(schemaLogs.join("\n")) as {
+      $schema: string;
+      type: string;
+      properties: {
+        timing: { properties: { resolutionMs: { default: number } } };
+        fis: { properties: { td: { type: string[] } } };
+      };
+    };
+    assertEquals(schemaObj.$schema, "https://json-schema.org/draft/2020-12/schema");
+    assertEquals(schemaObj.type, "object");
+    assertEquals(schemaObj.properties.timing.properties.resolutionMs.default, 100);
+    assertExists(schemaObj.properties.fis.properties.td);
 
     // 6. --set with JSON merge patch + --json output + --get
     const patchLogs: string[] = [];
