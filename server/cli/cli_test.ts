@@ -42,6 +42,11 @@ import {
   runVerifyCli,
 } from "./verify_eq.ts";
 import {
+  findLikelyDnfs,
+  parseFindDnfArgs,
+  runFindDnfCli,
+} from "./find_dnf.ts";
+import {
   formatResolutionLabel,
   parseRaceConfigArgs,
   parseResolutionValue,
@@ -1622,4 +1627,150 @@ test("CLI --env=production consistency: local by default, --env=production targe
   assertEquals(exitCode, 0);
   assert.ok(d1FlagSql.includes('"status":"DNS"'));
   assertEquals(flagR2Keys, ["v0/race/remote-only-race/startlist.ndjson"]);
+});
+
+test("nt dnf CLI parses flags and detects high/medium/low likely DNFs in completed and live races", async () => {
+  // 1. Arg parsing & --env consistency
+  const def = parseFindDnfArgs([]);
+  assertEquals(def.env, "local");
+  assertEquals(def.minConfidence, "medium");
+  assertEquals(def.raceId, undefined);
+
+  const prod = parseFindDnfArgs([
+    "race-123",
+    "--env=production",
+    "--min-confidence=high",
+    "--json",
+  ]);
+  assertEquals(prod.raceId, "race-123");
+  assertEquals(prod.env, "production");
+  assertEquals(prod.minConfidence, "high");
+  assertEquals(prod.json, true);
+
+  const withDns = parseFindDnfArgs(["--include-dns"]);
+  assertEquals(withDns.minConfidence, "low");
+  assertThrows(() => parseFindDnfArgs(["--env=local", "--env=production"]));
+
+  // 2. End-to-end DNF detection across finished, gate+split DNF, pre-start-only, zero-signal DNS, and flagged DNF
+  const storage = new InMemoryStorage();
+  const zdt = (iso: string) =>
+    Temporal.ZonedDateTime.from(iso).epochNanoseconds;
+  const race = {
+    id: "race-dnf-test",
+    name: "Testrenn DNF",
+    where: { venue: { name: "Storelva" } },
+    orgs: [],
+    active: {
+      from: "2026-12-12T11:00:00+01:00[Europe/Oslo]" as unknown as Temporal.ZonedDateTime,
+      until: "2026-12-12T13:00:00+01:00[Europe/Oslo]" as unknown as Temporal.ZonedDateTime,
+      timeZone: "Europe/Oslo",
+    },
+    timers: [
+      { id: "1001", serial: 1001, name: "Passering1", role: "pass" },
+      { id: "1002", serial: 1002, name: "Mål", role: "finish" },
+    ],
+    groups: [
+      {
+        name: "10 km",
+        timers: [
+          { id: "p1", name: "Passering1", role: "pass", ids: ["1001"], km: 5 },
+          { id: "fin", name: "Mål", role: "finish", ids: ["1002"], km: 10 },
+        ],
+      },
+    ],
+    categories: [],
+  };
+  await storage.saveRace(race as never);
+
+  const athletes = [
+    // Finisher (controls peer median = 30m)
+    { id: "a1", bib: 1, gn: "Fin", fn: "One", gender: "f", cat: "K 17", group: "10 km", startplanned: "11:00:00", tags: ["101"] },
+    { id: "a2", bib: 2, gn: "Fin", fn: "Two", gender: "f", cat: "K 17", group: "10 km", startplanned: "11:00:30", tags: ["102"] },
+    { id: "a3", bib: 3, gn: "Fin", fn: "Three", gender: "f", cat: "K 17", group: "10 km", startplanned: "11:01:00", tags: ["103"] },
+    // HIGH: gate start + passed Passering1, no finish
+    { id: "a4", bib: 4, gn: "Selma", fn: "Dnf", gender: "f", cat: "K 17", group: "10 km", startplanned: "11:01:30", tags: ["104"] },
+    // MEDIUM: pre-start warm-up read only, no start gate, no finish
+    { id: "a5", bib: 5, gn: "Warm", fn: "Only", gender: "f", cat: "K 17", group: "10 km", startplanned: "11:02:00", tags: ["105"] },
+    // LOW: zero signals (likely DNS)
+    { id: "a6", bib: 6, gn: "No", fn: "Show", gender: "f", cat: "K 17", group: "10 km", startplanned: "11:02:30", tags: ["106"] },
+    // Already flagged DNS (must never appear)
+    { id: "a7", bib: 7, gn: "Flagged", fn: "Dns", gender: "f", cat: "K 17", group: "10 km", startplanned: "11:03:00", tags: ["107"], status: "DNS" as const },
+    // Already flagged DNF (hidden unless --include-flagged)
+    { id: "a8", bib: 8, gn: "Flagged", fn: "Dnf", gender: "f", cat: "K 17", group: "10 km", startplanned: "11:03:30", tags: ["108"], status: "DNF" as const },
+  ];
+  for (const a of athletes) {
+    await storage.saveRaceAthlete(race.id, a as never);
+  }
+
+  // Finishers finish in 30m
+  await storage.saveRaceTagSignal({ raceId: race.id, tag: "101", timer: "1002", seq: 1n, ns: zdt("2026-12-12T11:30:00+01:00[Europe/Oslo]"), id: "f1" });
+  await storage.saveRaceTagSignal({ raceId: race.id, tag: "102", timer: "1002", seq: 2n, ns: zdt("2026-12-12T11:30:30+01:00[Europe/Oslo]"), id: "f2" });
+  await storage.saveRaceTagSignal({ raceId: race.id, tag: "103", timer: "1002", seq: 3n, ns: zdt("2026-12-12T11:31:00+01:00[Europe/Oslo]"), id: "f3" });
+  // a4: start gate matched + Passering1 at 11:17, never finishes
+  await storage.saveRaceGateSignal({ raceId: race.id, timer: "1002", id: "g4", prefix: [0, 1], code: 248, seq: 4n, ns: zdt("2026-12-12T11:01:30.200+01:00[Europe/Oslo]") });
+  await storage.saveRaceTagSignal({ raceId: race.id, tag: "104", timer: "1001", seq: 5n, ns: zdt("2026-12-12T11:17:00+01:00[Europe/Oslo]"), id: "p4" });
+  // a5: pre-start warm-up read at 10:55 (before 11:02 start)
+  await storage.saveRaceTagSignal({ raceId: race.id, tag: "105", timer: "1001", seq: 6n, ns: zdt("2026-12-12T10:55:00+01:00[Europe/Oslo]"), id: "p5" });
+
+  // A. Completed race (14:00): default medium returns a4 (HIGH) + a5 (MEDIUM), excludes a6/a7/a8
+  const afterRaceNow = Temporal.Instant.from("2026-12-12T13:00:00Z"); // 14:00+01:00
+  const logs: string[] = [];
+  const resCompleted = await runFindDnfCli(parseFindDnfArgs(["race-dnf-test"]), {
+    storage,
+    now: afterRaceNow,
+    log: (s) => logs.push(s),
+  });
+  assertEquals(resCompleted.exitCode, 0);
+  assertEquals(resCompleted.candidates.map((c) => [c.bib, c.confidence]), [
+    [4, "high"],
+    [5, "medium"],
+  ]);
+  assert.ok(logs.join("\n").includes("nt flag --race race-dnf-test --bib 4,5 --set DNF"));
+
+  // B. --min-confidence=high returns ONLY a4 (bib 4)
+  const resHigh = await runFindDnfCli(
+    parseFindDnfArgs(["race-dnf-test", "--min-confidence=high"]),
+    { storage, now: afterRaceNow, log: () => {} },
+  );
+  assertEquals(resHigh.candidates.map((c) => c.bib), [4]);
+
+  // C. --include-dns also includes a6 (LOW)
+  const resDns = await runFindDnfCli(
+    parseFindDnfArgs(["race-dnf-test", "--include-dns"]),
+    { storage, now: afterRaceNow, log: () => {} },
+  );
+  assertEquals(resDns.candidates.map((c) => [c.bib, c.confidence]), [
+    [4, "high"],
+    [5, "medium"],
+    [6, "low"],
+  ]);
+
+  // D. Live race at 11:25 (only 23m elapsed vs 30m median -> NOT overdue yet): a4 hidden unless --include-active
+  const liveEarlyNow = Temporal.Instant.from("2026-12-12T10:25:00Z"); // 11:25+01:00
+  const resLiveEarly = await runFindDnfCli(parseFindDnfArgs(["race-dnf-test"]), {
+    storage,
+    now: liveEarlyNow,
+    log: () => {},
+  });
+  assertEquals(resLiveEarly.candidates.length, 0);
+
+  const resLiveActive = await runFindDnfCli(
+    parseFindDnfArgs(["race-dnf-test", "--include-active"]),
+    { storage, now: liveEarlyNow, log: () => {} },
+  );
+  assertEquals(resLiveActive.candidates.map((c) => [c.bib, c.stillActive]), [
+    [4, true],
+  ]);
+
+  // E. Live race at 12:00 (58.5m elapsed > 1.75 * 30m = 52.5m overdue!): a4 flagged HIGH live!
+  const liveOverdueNow = Temporal.Instant.from("2026-12-12T11:00:00Z"); // 12:00+01:00
+  const resLiveOverdue = await runFindDnfCli(
+    parseFindDnfArgs(["race-dnf-test", "--min-confidence=high"]),
+    { storage, now: liveOverdueNow, log: () => {} },
+  );
+  assertEquals(resLiveOverdue.candidates.map((c) => [c.bib, c.confidence]), [
+    [4, "high"],
+  ]);
+  assert.ok(resLiveOverdue.candidates[0].reasons.some((r) => r.includes("overdue")));
+  assert.equal(typeof findLikelyDnfs, "function");
 });
