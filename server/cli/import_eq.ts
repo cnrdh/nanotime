@@ -25,6 +25,7 @@ import {
   buildTagBearerLookup,
   emitTimerSerials,
   processIncidentIntoSignals,
+  raceCalendarDates,
   recomputeRaceResults,
 } from "../timing/engine.ts";
 import {
@@ -586,6 +587,11 @@ export const runImportEqCli = async (
       const transport = deps?.transport ?? new FetchEmitTransport();
       const tagBearers = await buildTagBearerLookup(storage, race.id);
       const minDate = config.from ?? raceDateString(race);
+      const raceDays = raceCalendarDates(race);
+      const lastDay = raceDays.at(-1);
+      const maxDate = lastDay
+        ? `${lastDay.year}-${String(lastDay.month).padStart(2, "0")}-${String(lastDay.day).padStart(2, "0")}`
+        : raceDateString(race);
 
       let signalChain: Promise<void> = Promise.resolve();
       const enqueue = (fn: () => Promise<void>): Promise<void> => {
@@ -601,6 +607,7 @@ export const runImportEqCli = async (
             storage,
             transport,
             from: minDate,
+            maxDate,
             once: true,
             onIncident: ({ incident }) =>
               enqueue(async () => {
