@@ -248,13 +248,11 @@ export class T0Race extends LitElement {
     const headerRight = escapeCssString(
       `${this.race.name} · ${printDocTitle(activeTab, lang)}`,
     );
-    const footerLeft = escapeCssString(
-      this.race.id ? `nanotime.app/race/${this.race.id}` : "nanotime.app",
-    );
     const css = [
       `@page {`,
       `  @top-right { content: "${headerRight}"; }`,
-      `  @bottom-left { content: "${footerLeft}"; }`,
+      `  @bottom-left { content: "nanotime.app"; }`,
+      `  @bottom-right { content: counter(page) " / " counter(pages); }`,
       `}`,
       `@page :first {`,
       `  @top-right { content: none; }`,
