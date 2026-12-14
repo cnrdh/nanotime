@@ -73,7 +73,11 @@ export interface PollEmitOptions {
   initialUrl?: string;
   from?: string;
   minDate?: string;
+  /** Inclusive upper calendar date bound (`YYYY-MM-DD`). Incidents strictly after this date are skipped and not saved. */
+  maxDate?: string;
   resumeFromCheckpoint?: boolean;
+  /** Whether to persist PollCheckpoint updates to storage. Defaults to `maxDate === undefined`. */
+  saveCheckpoint?: boolean;
   initialWaitMs?: number;
   maxWaitMs?: number;
   backoffFactor?: number;
@@ -207,10 +211,27 @@ export const buildEmitPortGapUrl = (
  * spans >= 2 calendar dates, every adjacent date boundary `[lastDayMaxId + 1,
  * nextDayMinId - 1]` is an ID gap that can be drained via `idPmin..idPmax`.
  */
+const extractDayKey = (ts: string | undefined | null): string | null => {
+  if (typeof ts !== "string") return null;
+  const m = ts.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : null;
+};
+
+const isIncidentAfterMaxDate = (
+  incident: EmitIncident,
+  maxDate: string | null,
+): boolean => {
+  if (!maxDate) return false;
+  const day = extractDayKey(incident.ServerTimeStamp);
+  return day !== null && day > maxDate;
+};
+
 export const findPortMessageIdGaps = (
   incidents: readonly EmitIncident[],
   pageSize = DEFAULT_PORT_MESSAGE_PAGE_SIZE,
+  maxDate?: string,
 ): PortIdGap[] => {
+  const maxDay = extractDayKey(maxDate);
   const bps = incidents.filter(
     (x) =>
       x.MessageType === "PortMessage" &&
@@ -237,6 +258,7 @@ export const findPortMessageIdGaps = (
   const days = [...byDay.values()].sort((a, b) => a.minId - b.minId);
   const gaps: PortIdGap[] = [];
   for (let i = 0; i < days.length - 1; i++) {
+    if (maxDay && days[i].day > maxDay) continue;
     const minId = days[i].maxId + 1;
     const maxId = days[i + 1].minId - 1;
     if (minId <= maxId) {
@@ -282,6 +304,8 @@ export const pollEmitIncidents = async (
     storage,
     transport = new FetchEmitTransport(),
     resumeFromCheckpoint,
+    maxDate,
+    saveCheckpoint,
     maxDurationMs,
     maxConsecutiveErrors,
     once = false,
@@ -302,6 +326,8 @@ export const pollEmitIncidents = async (
       ? options.backoffFactor
       : 1.5;
 
+  const maxDay = extractDayKey(maxDate);
+  const shouldSaveCheckpoint = saveCheckpoint ?? (maxDay === null);
   const shouldResume = resumeFromCheckpoint ??
     (options.initialUrl === undefined && options.from === undefined);
 
@@ -353,6 +379,7 @@ export const pollEmitIncidents = async (
     const pageUrl = currentUrl;
     let urlChanged = false;
     let hadError = false;
+    let pastMaxDate = false;
 
     try {
       const data = await transport.fetchPage(pageUrl, signal);
@@ -366,7 +393,14 @@ export const pollEmitIncidents = async (
 
       const incidents = Array.isArray(data?.Incidents) ? data.Incidents : [];
       let insertedOnPage = 0;
+      let inWindowOnPage = 0;
+      let afterMaxDateOnPage = 0;
       for (const incident of incidents) {
+        if (isIncidentAfterMaxDate(incident, maxDay)) {
+          afterMaxDateOnPage += 1;
+          continue;
+        }
+        inWindowOnPage += 1;
         const { inserted } = await storage.saveIncident(incident);
         incidentsSeen += 1;
         if (inserted) {
@@ -388,7 +422,7 @@ export const pollEmitIncidents = async (
       // Recover PortMessages silently skipped by Emit's M-ordered TOP-100 multi-date bug
       const nextCursor = parseEmitCursorF(data?.NextSet);
       const initialGaps = nextCursor
-        ? findPortMessageIdGaps(incidents, portMessagePageSize)
+        ? findPortMessageIdGaps(incidents, portMessagePageSize, maxDay ?? undefined)
         : [];
       if (nextCursor && initialGaps.length > 0 && maxPortGapPages > 0) {
         const gapQueue: PortIdGap[] = [...initialGaps];
@@ -418,7 +452,10 @@ export const pollEmitIncidents = async (
           );
           if (gapBps.length === 0) continue;
 
+          let gapInWindow = 0;
           for (const incident of gapBps) {
+            if (isIncidentAfterMaxDate(incident, maxDay)) continue;
+            gapInWindow += 1;
             const { inserted } = await storage.saveIncident(incident);
             incidentsSeen += 1;
             if (inserted) {
@@ -432,8 +469,12 @@ export const pollEmitIncidents = async (
             });
           }
 
-          if (gapBps.length >= portMessagePageSize) {
-            const subGaps = findPortMessageIdGaps(gapBps, portMessagePageSize);
+          if (gapBps.length >= portMessagePageSize && gapInWindow > 0) {
+            const subGaps = findPortMessageIdGaps(
+              gapBps,
+              portMessagePageSize,
+              maxDay ?? undefined,
+            );
             if (subGaps.length > 0) {
               gapQueue.unshift(...subGaps);
             }
@@ -445,23 +486,29 @@ export const pollEmitIncidents = async (
         }
       }
 
+      if (maxDay && inWindowOnPage === 0 && afterMaxDateOnPage > 0) {
+        pastMaxDate = true;
+      }
+
       if (urlChanged) {
         currentUrl = normalizedNext;
-        const checkpoint: PollCheckpoint = {
-          serial,
-          nextRequest: currentUrl,
-          updatedAt: Temporal.Now.instant().toString(),
-        };
-        if (data?.NextSet !== undefined) {
-          checkpoint.nextSet = data.NextSet;
+        if (shouldSaveCheckpoint) {
+          const checkpoint: PollCheckpoint = {
+            serial,
+            nextRequest: currentUrl,
+            updatedAt: Temporal.Now.instant().toString(),
+          };
+          if (data?.NextSet !== undefined) {
+            checkpoint.nextSet = data.NextSet;
+          }
+          if (lastIncidentId !== undefined) {
+            checkpoint.lastIncidentId = lastIncidentId;
+          }
+          if (lastIncidentNumber !== undefined) {
+            checkpoint.lastIncidentNumber = lastIncidentNumber;
+          }
+          await storage.savePollCheckpoint(checkpoint);
         }
-        if (lastIncidentId !== undefined) {
-          checkpoint.lastIncidentId = lastIncidentId;
-        }
-        if (lastIncidentNumber !== undefined) {
-          checkpoint.lastIncidentNumber = lastIncidentNumber;
-        }
-        await storage.savePollCheckpoint(checkpoint);
         currentInterval = initialWaitMs;
       } else {
         currentInterval = computeBackoffMs(
@@ -531,7 +578,7 @@ export const pollEmitIncidents = async (
     }
 
     if (once) {
-      if (hadError || !urlChanged) {
+      if (hadError || !urlChanged || pastMaxDate) {
         stoppedReason = "once_complete";
         break;
       }

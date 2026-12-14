@@ -936,6 +936,93 @@ test("poller recovers skipped PortMessages via idPmin..idPmax when Emit TOP-N sp
   assertEquals(cp?.lastIncidentId, 6533710);
 });
 
+test("poller maxDate skips future-day incidents, stops early past maxDate, and does not overwrite checkpoint", async () => {
+  const storage = new InMemoryStorage();
+  const serial = 876200564;
+
+  // Pre-seed a live checkpoint that maxDate-bounded historical import must not clobber
+  await storage.savePollCheckpoint({
+    serial,
+    nextRequest: `https://api.emit.se/v1/incidents/${serial}?live=1`,
+    updatedAt: "2026-12-14T10:00:00Z",
+    lastIncidentId: 99999999,
+  });
+
+  const feb1 = makePortIncident(6371847, 1, "2026-02-08", "12:00:01.000");
+  const feb2 = makePortIncident(6372623, 46, "2026-02-08", "12:05:32.000");
+  const febSkipped = makePortIncident(6374015, 353, "2026-02-08", "12:42:45.945");
+  const mar1 = makePortIncident(6533710, 3, "2026-03-15", "10:41:21.380");
+  const dec1 = makePortIncident(6933900, 10, "2026-12-12", "11:00:00.000");
+
+  // findPortMessageIdGaps skips gaps whose lower date is strictly after maxDate
+  assertEquals(findPortMessageIdGaps([mar1, dec1], 2, "2026-02-08"), []);
+  assertEquals(findPortMessageIdGaps([feb2, mar1], 2, "2026-02-08"), [
+    { minId: 6372624, maxId: 6533709 },
+  ]);
+
+  const nextSet1 = btoa("idMmin=29535247&idPmin=6533749&idRmin=0");
+  const nextUrl1 = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08&f=${nextSet1}`;
+  const nextSet2 = btoa("idMmin=29535247&idPmin=6933904&idRmin=0");
+  const nextUrl2 = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08&f=${nextSet2}`;
+  const gapUrl1 = buildEmitPortGapUrl(
+    `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
+    { idMmin: 29535247, idPmin: 6372624, idPmax: 6533709, idRmin: 0 },
+  );
+
+  const requestedUrls: string[] = [];
+  const seenIds: number[] = [];
+  const transport: EmitTransport = {
+    async fetchPage(url) {
+      requestedUrls.push(url);
+      if (url === `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`) {
+        return makePage([feb1, feb2, mar1], nextUrl1, nextSet1, serial);
+      }
+      if (url === gapUrl1) {
+        return makePage([febSkipped], nextUrl1, nextSet1, serial);
+      }
+      if (url === nextUrl1) {
+        // Page 2 has ONLY post-maxDate rows -> must stop immediately without fetching nextUrl2 or draining Mar->Dec gap
+        return makePage([mar1, dec1], nextUrl2, nextSet2, serial);
+      }
+      throw new Error(`Should not have fetched ${url}`);
+    },
+  };
+
+  const stats = await pollEmitIncidents({
+    serial,
+    storage,
+    transport,
+    from: "2026-02-08",
+    maxDate: "2026-02-08",
+    once: true,
+    portMessagePageSize: 2,
+    onIncident: ({ incident }) => {
+      seenIds.push(incident.Id);
+    },
+  });
+
+  assertEquals(requestedUrls, [
+    `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
+    gapUrl1,
+    nextUrl1,
+  ]);
+  // Only 2026-02-08 incidents saved/seen; zero Mar/Dec rows polluted storage
+  assertEquals(seenIds, [6371847, 6372623, 6374015]);
+  assertEquals(stats.incidentsSeen, 3);
+  assertEquals(stats.incidentsInserted, 3);
+  assertEquals(stats.stoppedReason, "once_complete");
+
+  const marStored = await storage.listIncidentsOfDay({ serial, year: 2026, month: 3, day: 15 });
+  const decStored = await storage.listIncidentsOfDay({ serial, year: 2026, month: 12, day: 12 });
+  assertEquals(marStored.length, 0);
+  assertEquals(decStored.length, 0);
+
+  // Live checkpoint untouched
+  const cp = await storage.getPollCheckpoint(serial);
+  assertEquals(cp?.nextRequest, `https://api.emit.se/v1/incidents/${serial}?live=1`);
+  assertEquals(cp?.lastIncidentId, 99999999);
+});
+
 test("static check: poller.ts, poll.ts, and to_time_signal.ts have zero Deno.openKv, node:sqlite, or Date.now coupling", async () => {
   const files = [
     new URL("./poller.ts", import.meta.url),
