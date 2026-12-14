@@ -15,7 +15,22 @@ import { SqliteStorage } from "../storage/sqlite.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import type { Race } from "../types.ts";
 
-export const DEFAULT_RESOLUTION_MS = 100;
+export const DEFAULT_RESOLUTION = 10;
+
+export const VALID_RESOLUTIONS = [
+  1,
+  10,
+  100,
+  1_000,
+  10_000,
+  100_000,
+  1_000_000,
+  10_000_000,
+  100_000_000,
+  1_000_000_000,
+] as const;
+
+const VALID_RESOLUTION_SET = new Set<number>(VALID_RESOLUTIONS);
 
 export interface JsonSchemaNode {
   $schema?: string;
@@ -23,6 +38,7 @@ export interface JsonSchemaNode {
   title?: string;
   description?: string;
   type?: string | readonly string[];
+  enum?: readonly unknown[];
   default?: unknown;
   minimum?: number;
   maximum?: number;
@@ -55,13 +71,12 @@ export const RACE_CONFIG_JSON_SCHEMA: JsonSchemaNode = {
       description: "Timing display and tie-ranking configuration",
       additionalProperties: false,
       properties: {
-        resolutionMs: {
+        resolution: {
           type: ["integer", "null"],
-          minimum: 1,
-          maximum: 60_000,
-          default: DEFAULT_RESOLUTION_MS,
+          enum: [...VALID_RESOLUTIONS, null],
+          default: DEFAULT_RESOLUTION,
           description:
-            "Public display & tie-ranking time resolution in ms (CLI also accepts 1s, 0.1s, 1ms, default)",
+            "Public display & tie-ranking precision as ticks/sec: 1 (1s), 10 (0.1s), 100 (0.01s), 1000 (1ms), 1e6 (1µs), 1e9 (1ns)",
         },
       },
     },
@@ -165,12 +180,11 @@ dot-path assignments. Raw archives, signal chunks, and Debug always retain full 
 Options:
   --json                 Output pure JSON to stdout (pipeable to jq)
   --schema               Print available editable config keys & types (no <raceId> needed)
-  --get <path>           Read a specific field (e.g. timing.resolutionMs, fis, active.timeZone)
+  --get <path>           Read a specific field (e.g. timing.resolution, fis, active.timeZone)
   --set <json|k=v|->     Deep-merge a JSON object patch, set dot-path key=value, or "-" for stdin
                          (repeatable; set a key to null to delete/reset it)
   --file <path.json>     Read a JSON merge patch from a file
-  --resolution <val>     Shorthand for timing.resolutionMs (1s, 0.1s, 0.01s, 1ms, or "default")
-  --resolution-ms <ms>   Alias for --resolution
+  --resolution <val>     Shorthand for timing.resolution: 1, 10, 100, 1000, 1e6, 1e9 (or 1s, 0.1s, 1ms, 1us, 1ns, 1e-9, default)
   --sqlite <path>        Local SQLite DB path (default: server/t0.db)
   --remote               Also sync updated race metadata to remote D1 + remote R2 meta.json
   --d1 <name>            Cloudflare D1 database name for --remote (default: nanotime)
@@ -181,18 +195,19 @@ Options:
 
 Examples:
   nt race config --schema
+  nt race config --schema --json
   nt race config 01m9kc47jfktztms0x6rgpv8h7 --json
-  nt race config 01m9kc47jfktztms0x6rgpv8h7 --get timing.resolutionMs
-  nt race config 01m9kc47jfktztms0x6rgpv8h7 --set '{"timing":{"resolutionMs":1000},"fis":{"td":"Ola Nordmann"}}' --remote
-  nt race config 01m9kc47jfktztms0x6rgpv8h7 --set timing.resolutionMs=1s --set fis.official=true --remote
-  echo '{"timing":{"resolutionMs":null}}' | nt race config 01m9kc47jfktztms0x6rgpv8h7 --set - --remote
-  nt race config 01m9kc47jfktztms0x6rgpv8h7 --resolution 1s --remote
+  nt race config 01m9kc47jfktztms0x6rgpv8h7 --get timing.resolution
+  nt race config 01m9kc47jfktztms0x6rgpv8h7 --set '{"timing":{"resolution":1},"fis":{"td":"Ola Nordmann"}}' --remote
+  nt race config 01m9kc47jfktztms0x6rgpv8h7 --set timing.resolution=1e9 --set fis.official=true --remote
+  echo '{"timing":{"resolution":null}}' | nt race config 01m9kc47jfktztms0x6rgpv8h7 --set - --remote
+  nt race config 01m9kc47jfktztms0x6rgpv8h7 --resolution 1 --remote
 `;
 
 export interface RaceConfigOpts {
   raceId: string;
-  /** `undefined` = not specified; `null` = reset to default; `number` = explicit ms. */
-  resolutionMs?: number | null;
+  /** `undefined` = not specified; `null` = reset to default; `number` = ticks/sec (`1..1e9`). */
+  resolution?: number | null;
   json: boolean;
   schema: boolean;
   getPath?: string;
@@ -207,7 +222,28 @@ export interface RaceConfigOpts {
   help: boolean;
 }
 
-export const parseResolutionValue = (raw: string): number | null => {
+const normalizeResolutionNumber = (n: number, raw: string | number): number => {
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(
+      `Invalid resolution "${raw}". Use an integer fraction 1, 10, 100, 1000, 1e6, 1e9 (or 1s, 0.1s, 1ms, 1us, 1ns, 1e-9).`,
+    );
+  }
+  const candidate = n < 1 ? Math.round(1 / n) : Math.round(n);
+  const exact = n < 1
+    ? Math.abs(1 / candidate - n) / n < 1e-9
+    : Math.abs(candidate - n) < 1e-9;
+  if (!exact || !VALID_RESOLUTION_SET.has(candidate)) {
+    throw new Error(
+      `Resolution must be a power-of-10 fraction from 1 (1s) to 1e9 (1ns) (got "${raw}").`,
+    );
+  }
+  return candidate;
+};
+
+export const parseResolutionValue = (raw: string | number): number | null => {
+  if (typeof raw === "number") {
+    return normalizeResolutionNumber(raw, raw);
+  }
   const trimmed = raw.trim().toLowerCase();
   if (!trimmed) {
     throw new Error("Empty resolution value");
@@ -216,48 +252,48 @@ export const parseResolutionValue = (raw: string): number | null => {
     return null;
   }
 
-  let ms: number;
-  if (trimmed.endsWith("ms")) {
+  let ticksPerSec: number;
+  if (trimmed.endsWith("ns")) {
     const n = Number(trimmed.slice(0, -2));
-    if (!Number.isFinite(n)) {
-      throw new Error(`Invalid resolution value: ${raw}`);
-    }
-    ms = n;
+    if (!Number.isFinite(n) || n <= 0) throw new Error(`Invalid resolution value: ${raw}`);
+    ticksPerSec = 1_000_000_000 / n;
+  } else if (trimmed.endsWith("us") || trimmed.endsWith("µs")) {
+    const n = Number(trimmed.slice(0, -2));
+    if (!Number.isFinite(n) || n <= 0) throw new Error(`Invalid resolution value: ${raw}`);
+    ticksPerSec = 1_000_000 / n;
+  } else if (trimmed.endsWith("ms")) {
+    const n = Number(trimmed.slice(0, -2));
+    if (!Number.isFinite(n) || n <= 0) throw new Error(`Invalid resolution value: ${raw}`);
+    ticksPerSec = 1_000 / n;
   } else if (trimmed.endsWith("s")) {
     const n = Number(trimmed.slice(0, -1));
-    if (!Number.isFinite(n)) {
-      throw new Error(`Invalid resolution value: ${raw}`);
-    }
-    ms = Math.round(n * 1000);
+    if (!Number.isFinite(n) || n <= 0) throw new Error(`Invalid resolution value: ${raw}`);
+    ticksPerSec = 1 / n;
   } else {
     const n = Number(trimmed);
-    if (!Number.isFinite(n)) {
+    if (!Number.isFinite(n) || n <= 0) {
       throw new Error(
-        `Invalid resolution value: "${raw}". Use e.g. 1s, 0.1s, 0.01s, 1ms, or 1000.`,
+        `Invalid resolution "${raw}". Use 1, 10, 100, 1000, 1e6, 1e9 (or 1s, 0.1s, 1ms, 1us, 1ns, 1e-9).`,
       );
     }
-    ms = n;
+    return normalizeResolutionNumber(n, raw);
   }
 
-  if (!Number.isInteger(ms) || ms < 1 || ms > 60_000) {
-    throw new Error(
-      `Resolution must be an integer between 1ms and 60000ms (got "${raw}" -> ${ms}ms).`,
-    );
-  }
-  return ms;
+  return normalizeResolutionNumber(ticksPerSec, raw);
 };
 
-export const formatResolutionLabel = (resolutionMs?: number): string => {
-  const eff = typeof resolutionMs === "number" && Number.isFinite(resolutionMs) && resolutionMs >= 1
-    ? Math.floor(resolutionMs)
-    : DEFAULT_RESOLUTION_MS;
-  const secStr = eff >= 1000 && eff % 1000 === 0
-    ? `${eff / 1000}s`
-    : eff >= 10
-    ? `${eff / 1000}s`
-    : `${eff}ms`;
-  const suffix = resolutionMs === undefined ? " (default)" : "";
-  return `${eff}ms (${secStr})${suffix}`;
+export const formatResolutionLabel = (resolution?: number): string => {
+  const eff = typeof resolution === "number" && VALID_RESOLUTION_SET.has(resolution)
+    ? resolution
+    : DEFAULT_RESOLUTION;
+  let unit: string;
+  if (eff === 1) unit = "1s";
+  else if (eff < 1_000) unit = `${1 / eff}s`;
+  else if (eff < 1_000_000) unit = `${1_000 / eff}ms`;
+  else if (eff < 1_000_000_000) unit = `${1_000_000 / eff}µs`;
+  else unit = "1ns";
+  const suffix = resolution === undefined ? " (default)" : "";
+  return `${eff} (${unit})${suffix}`;
 };
 
 export const parseRaceConfigArgs = (argv: string[]): RaceConfigOpts => {
@@ -296,12 +332,21 @@ export const parseRaceConfigArgs = (argv: string[]): RaceConfigOpts => {
       const val = argv[++i];
       if (!val) throw new Error("Missing value for --file");
       opts.patchFile = val;
-    } else if (a === "--resolution" || a === "--resolution-ms") {
+    } else if (a === "--resolution") {
       const val = argv[++i];
       if (val === undefined) {
         throw new Error(`Missing value for ${a}`);
       }
-      opts.resolutionMs = parseResolutionValue(val);
+      opts.resolution = parseResolutionValue(val);
+    } else if (a === "--resolution-ms") {
+      const val = argv[++i];
+      if (val === undefined) {
+        throw new Error(`Missing value for ${a}`);
+      }
+      const trimmed = val.trim().toLowerCase();
+      opts.resolution = trimmed === "default" || trimmed === "reset" || trimmed === "none" || trimmed === "null"
+        ? null
+        : parseResolutionValue(/^\d/.test(trimmed) && !/[a-zµ]$/.test(trimmed) ? `${trimmed}ms` : trimmed);
     } else if (a === "--race") {
       const val = argv[++i];
       if (!val) throw new Error("Missing value for --race");
@@ -350,7 +395,7 @@ const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 const parseDotPathValue = (path: string, raw: string): unknown => {
-  if (path === "timing.resolutionMs") {
+  if (path === "timing.resolution") {
     return parseResolutionValue(raw);
   }
   const trimmed = raw.trim();
@@ -519,8 +564,8 @@ export const buildPatchFromOpts = (
     }
   }
 
-  if (opts.resolutionMs !== undefined) {
-    patches.push({ timing: { resolutionMs: opts.resolutionMs } });
+  if (opts.resolution !== undefined) {
+    patches.push({ timing: { resolution: opts.resolution } });
   }
 
   if (patches.length === 0) return null;
@@ -574,6 +619,10 @@ const validateNodeAgainstSchema = (
     throw new Error(`"${path}" must match type ${types.join(" | ")}`);
   }
 
+  if (node.enum && !node.enum.includes(value)) {
+    throw new Error(`"${path}" must be one of: ${node.enum.filter((x) => x !== null).join(", ")} (or null)`);
+  }
+
   if (value === null || value === undefined) return;
 
   if (typeof value === "string" && node.minLength !== undefined && value.trim().length < node.minLength) {
@@ -602,7 +651,7 @@ const validateNodeAgainstSchema = (
         }
         continue;
       }
-      if (childPath === "timing.resolutionMs" && typeof v === "string") {
+      if (childPath === "timing.resolution" && (typeof v === "string" || (typeof v === "number" && v > 0 && v < 1))) {
         value[k] = parseResolutionValue(v);
       }
       validateNodeAgainstSchema(value[k], childNode, childPath);
@@ -649,7 +698,9 @@ const flattenSchemaRows = (
         : Array.isArray(child.type)
         ? child.type.join(" | ")
         : child.type;
-      const range = child.minimum !== undefined && child.maximum !== undefined
+      const range = child.enum
+        ? ` (1..1e9)`
+        : child.minimum !== undefined && child.maximum !== undefined
         ? ` (${child.minimum}..${child.maximum})`
         : "";
       const def = child.default !== undefined ? ` [default: ${String(child.default)}]` : "";
@@ -780,8 +831,8 @@ export interface RunRaceConfigDeps {
 export interface RunRaceConfigResult {
   race?: Race;
   changed: boolean;
-  previousResolutionMs?: number;
-  nextResolutionMs?: number;
+  previousResolution?: number;
+  nextResolution?: number;
   syncedD1: boolean;
   syncedR2Keys: string[];
 }
@@ -812,7 +863,8 @@ export const runRaceConfig = async (
       throw new Error(`Race not found in ${opts.sqlite}: ${opts.raceId}`);
     }
 
-    const prevRes = race.timing?.resolutionMs;
+    const prevRes = race.timing?.resolution ??
+      (race.timing?.resolutionMs ? parseResolutionValue(`${race.timing.resolutionMs}ms`) ?? undefined : undefined);
     const patch = buildPatchFromOpts(opts, deps.readStdin);
 
     // Inspect / --get mode
@@ -845,8 +897,8 @@ export const runRaceConfig = async (
       return {
         race,
         changed: false,
-        previousResolutionMs: prevRes,
-        nextResolutionMs: prevRes,
+        previousResolution: prevRes,
+        nextResolution: prevRes,
         syncedD1: false,
         syncedR2Keys: [],
       };
@@ -855,14 +907,18 @@ export const runRaceConfig = async (
     validateRaceConfigPatch(patch, race.id);
 
     const beforePlain = toPlainRaceJson(race);
-    const mergedPlain = deepMergePatch(beforePlain, patch);
+    // Drop legacy timing.resolutionMs once timing.resolution is explicitly updated
+    const effectivePatch = isPlainObject(patch.timing)
+      ? { ...patch, timing: { resolutionMs: null, ...patch.timing } }
+      : patch;
+    const mergedPlain = deepMergePatch(beforePlain, effectivePatch);
     // Preserve explicit null on dbUrl if requested
     if (patch.dbUrl === null) {
       delete mergedPlain.dbUrl;
     }
 
     const updatedRace = mergedPlain as unknown as Race;
-    const nextRes = updatedRace.timing?.resolutionMs;
+    const nextRes = updatedRace.timing?.resolution;
     const changed = JSON.stringify(beforePlain) !== JSON.stringify(mergedPlain);
 
     infoLog(`Race:        ${race.id} (${updatedRace.name})`);
@@ -901,8 +957,8 @@ export const runRaceConfig = async (
       return {
         race: updatedRace,
         changed,
-        previousResolutionMs: prevRes,
-        nextResolutionMs: nextRes,
+        previousResolution: prevRes,
+        nextResolution: nextRes,
         syncedD1: false,
         syncedR2Keys: [],
       };
@@ -954,8 +1010,8 @@ export const runRaceConfig = async (
     return {
       race: updatedRace,
       changed,
-      previousResolutionMs: prevRes,
-      nextResolutionMs: nextRes,
+      previousResolution: prevRes,
+      nextResolution: nextRes,
       syncedD1,
       syncedR2Keys,
     };

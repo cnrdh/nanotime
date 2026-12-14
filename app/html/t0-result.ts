@@ -19,11 +19,12 @@ import {
 } from "../helpers/t0api.ts";
 import type { ClientAthleteTimeEntry } from "../timing/race_machine.ts";
 import {
-  decimalsForResolutionMs,
+  DEFAULT_PUBLIC_RESOLUTION,
+  durationToNs,
   formatDurationAtResolution,
-  formatDurationHhMmSs,
-  raceResolutionMs,
-  truncateMsToResolution,
+  formatNsAtResolution,
+  raceResolution,
+  truncateNsToResolution,
 } from "../helpers/duration.ts";
 import { isSectionActiveNow } from "../helpers/active.ts";
 import { raceAthleteHref } from "../helpers/links.ts";
@@ -242,9 +243,9 @@ export class T0Result extends LitElement {
         withSelectedTime as unknown as Starter[],
       ) as Map<string, ResultRow[]>;
     }
-    const resolutionMs = raceResolutionMs(this.race);
+    const resolution = raceResolution(this.race);
     for (const list of this.#results.values()) {
-      let prevBucket: number | null = null;
+      let prevBucket: bigint | null = null;
       let prevRank = 0;
       for (let idx = 0; idx < list.length; idx++) {
         const row = list[idx];
@@ -252,10 +253,7 @@ export class T0Result extends LitElement {
           row.rank = null;
           continue;
         }
-        const bucket = truncateMsToResolution(
-          row.used.total({ unit: "milliseconds" }),
-          resolutionMs,
-        );
+        const bucket = truncateNsToResolution(durationToNs(row.used), resolution);
         const rank = prevBucket !== null && bucket === prevBucket
           ? prevRank
           : idx + 1;
@@ -692,7 +690,7 @@ export class T0Result extends LitElement {
                       </colgroup>
                       <tbody>
                         ${(() => {
-                          const resolutionMs = raceResolutionMs(this.race);
+                          const resolution = raceResolution(this.race);
                           const isFinishView = !this.#selectedStation ||
                             this.#selectedStation.toLowerCase() === "mål" ||
                             this.#selectedStation.toLowerCase() === "finish";
@@ -704,7 +702,7 @@ export class T0Result extends LitElement {
                               this.#groupBy === "group",
                               isFinishView,
                               resolveResultKm(this.race, m.group, this.#selectedStation),
-                              resolutionMs,
+                              resolution,
                               this.race?.id,
                             )
                           );
@@ -716,7 +714,7 @@ export class T0Result extends LitElement {
                 : html`
                   <div class="t0-athlete-list text-sm sm:text-base">
                     ${(() => {
-                      const resolutionMs = raceResolutionMs(this.race);
+                      const resolution = raceResolution(this.race);
                       const isFinishView = !this.#selectedStation ||
                         this.#selectedStation.toLowerCase() === "mål" ||
                         this.#selectedStation.toLowerCase() === "finish";
@@ -728,7 +726,7 @@ export class T0Result extends LitElement {
                           this.#groupBy === "group",
                           isFinishView,
                           resolveResultKm(this.race, m.group, this.#selectedStation),
-                          resolutionMs,
+                          resolution,
                           this.race?.id,
                         )
                       );
@@ -806,18 +804,14 @@ const handleAthleteLinkClick = (
 const formatBehind = (
   used: Temporal.Duration | null,
   leaderUsed: Temporal.Duration | null,
-  resolutionMs: number,
+  resolution: number,
 ): string | null => {
   if (!used || !leaderUsed) return null;
-  const diffMs =
-    truncateMsToResolution(used.total({ unit: "milliseconds" }), resolutionMs) -
-    truncateMsToResolution(
-      leaderUsed.total({ unit: "milliseconds" }),
-      resolutionMs,
-    );
-  if (diffMs <= 0) return null;
-  const dur = Temporal.Duration.from({ milliseconds: diffMs });
-  return `+${formatDurationHhMmSs(dur, decimalsForResolutionMs(resolutionMs))}`;
+  const diffNs =
+    truncateNsToResolution(durationToNs(used), resolution) -
+    truncateNsToResolution(durationToNs(leaderUsed), resolution);
+  if (diffNs <= 0n) return null;
+  return `+${formatNsAtResolution(diffNs, resolution)}`;
 };
 
 const formatClockTooltip = (zdtStr?: string | null): string => {
@@ -921,7 +915,7 @@ const resultRow = (
   showCat = false,
   showMedals = true,
   km: number | null = null,
-  resolutionMs = 100,
+  resolution = DEFAULT_PUBLIC_RESOLUTION,
   raceId?: string,
 ) => {
   const {
@@ -943,7 +937,7 @@ const resultRow = (
     ? String(rank)
     : "";
   const behind = rank && rank > 1
-    ? formatBehind(used, leaderUsed, resolutionMs)
+    ? formatBehind(used, leaderUsed, resolution)
     : null;
   const pctInfo = computePctBehind(used, leaderUsed);
   const speedPace = formatSpeedPace(used, km, lang);
@@ -979,7 +973,7 @@ const resultRow = (
         title="${clockTip}"
         style="display: grid; justify-items: end; gap: 0.08rem; font-variant-numeric: tabular-nums;"
       >
-        <span class="${behind ? "text-xs sm:text-sm t0-result-time-sub" : "text-sm sm:text-base font-medium"}">${used ? formatDurationAtResolution(used, resolutionMs) : flagLabel ?? ""}</span>
+        <span class="${behind ? "text-xs sm:text-sm t0-result-time-sub" : "text-sm sm:text-base font-medium"}">${used ? formatDurationAtResolution(used, resolution) : flagLabel ?? ""}</span>
         ${behind
           ? html`<span class="text-sm sm:text-base t0-result-behind">${behind}</span>`
           : null}
@@ -996,7 +990,7 @@ const resultCompactRow = (
   showCat = false,
   showMedals = true,
   km: number | null = null,
-  resolutionMs = 100,
+  resolution = DEFAULT_PUBLIC_RESOLUTION,
   raceId?: string,
 ) => {
   const { bib, gn, fn, club, team, country, cat, used, clockTime, resultStatus } =
@@ -1008,7 +1002,7 @@ const resultCompactRow = (
     ? String(rank)
     : "";
   const behind = rank && rank > 1
-    ? formatBehind(used, leaderUsed, resolutionMs)
+    ? formatBehind(used, leaderUsed, resolution)
     : null;
   const pctInfo = computePctBehind(used, leaderUsed);
   const speedPace = formatSpeedPace(used, km, lang);
@@ -1053,7 +1047,7 @@ const resultCompactRow = (
         title="${timeTip}"
         style="font-variant-numeric: tabular-nums;"
       >
-        ${used ? formatDurationAtResolution(used, resolutionMs) : flagLabel ?? ""}
+        ${used ? formatDurationAtResolution(used, resolution) : flagLabel ?? ""}
       </td>
     </tr>
   `;
@@ -1140,42 +1134,42 @@ const matchPassForCol = (
 const computeSplitStandings = (
   athletes: ResultRow[],
   cols: ExpectedStationCol[],
-  resolutionMs: number,
+  resolution: number,
 ): Map<string, SplitStanding>[] =>
   cols.map((col) => {
     const entries: {
       id: string;
       elapsed: Temporal.Duration;
-      ms: number;
+      ns: bigint;
       clockTime: string | null;
     }[] = [];
     for (const a of athletes) {
       const m = matchPassForCol(a, col);
       if (!m.elapsed) continue;
-      const ms = m.elapsed.total({ unit: "milliseconds" });
-      if (!Number.isFinite(ms) || ms < 0) continue;
+      const ns = durationToNs(m.elapsed);
+      if (ns < 0n) continue;
       entries.push({
         id: a.id,
         elapsed: m.elapsed,
-        ms,
+        ns,
         clockTime: m.clockTime,
       });
     }
-    entries.sort((a, b) => a.ms - b.ms);
+    entries.sort((a, b) => (a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : 0));
     const map = new Map<string, SplitStanding>();
     const leaderElapsed = entries[0]?.elapsed ?? null;
-    let prevBucket: number | null = null;
+    let prevBucket: bigint | null = null;
     let prevRank = 0;
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i];
-      const bucket = truncateMsToResolution(e.ms, resolutionMs);
+      const bucket = truncateNsToResolution(e.ns, resolution);
       const rank = prevBucket !== null && bucket === prevBucket
         ? prevRank
         : i + 1;
       prevBucket = bucket;
       prevRank = rank;
       const behind = rank > 1
-        ? formatBehind(e.elapsed, leaderElapsed, resolutionMs)
+        ? formatBehind(e.elapsed, leaderElapsed, resolution)
         : null;
       map.set(e.id, {
         elapsed: e.elapsed,
@@ -1206,9 +1200,9 @@ const renderAllStationsTable = ({
   showCat: boolean;
   compact: boolean;
 }) => {
-  const resolutionMs = raceResolutionMs(race);
+  const resolution = raceResolution(race);
   const cols = resolveExpectedStationCols(race, groupName, sectionAthletes, lang);
-  const standingsByCol = computeSplitStandings(sectionAthletes, cols, resolutionMs);
+  const standingsByCol = computeSplitStandings(sectionAthletes, cols, resolution);
 
   return html`
     <div class="t0-table-wrap">
@@ -1242,7 +1236,7 @@ const renderAllStationsTable = ({
               ? String(rank)
               : "";
             const behind = rank && rank > 1
-              ? formatBehind(used, leaderUsed, resolutionMs)
+              ? formatBehind(used, leaderUsed, resolution)
               : null;
             const clubText = [club, team].filter((s) => s?.length).join(" / ");
             const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
@@ -1289,7 +1283,7 @@ const renderAllStationsTable = ({
                         title="${clockTip}"
                         style="font-variant-numeric: tabular-nums;"
                       >
-                        ${used ? formatDurationAtResolution(used, resolutionMs) : flagLabel ?? ""}
+                        ${used ? formatDurationAtResolution(used, resolution) : flagLabel ?? ""}
                       </td>
                     `;
                   }
@@ -1308,7 +1302,7 @@ const renderAllStationsTable = ({
                     >
                       <span class="t0-splits-cell">
                         <span class="t0-splits-cell-main">
-                          <span>${formatDurationAtResolution(st.elapsed, resolutionMs)}</span>
+                          <span>${formatDurationAtResolution(st.elapsed, resolution)}</span>
                           <span
                             class="t0-splits-cell-rank"
                             ?data-leader="${st.rank === 1}"
