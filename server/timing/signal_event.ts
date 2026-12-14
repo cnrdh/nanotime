@@ -6,16 +6,18 @@ import type { StarterStatusFlag } from "../types.ts";
 export const SIGNAL_EVENT_VERSION = 0 as const;
 
 export type SignalSource =
+  | "gate"
+  | "operator"
   | "emit"
   | "camera"
-  | "manual"
   | "photocell"
   | "ble"
   | "rfid"
+  | "manual"
   | "system";
 
 export type GateKind = "start" | "finish" | "aux";
-export type GateState = "open" | "closed";
+export type GateState = "trigger" | "release" | "open" | "closed";
 
 export interface SignalEventBase {
   /** Schema version (`0` = pre-1.0 generic time signal; `1` = legacy Emit-shaped v1). */
@@ -72,11 +74,18 @@ export interface GateSignalEvent extends SignalEventBase {
   seq?: string;
 }
 
-export interface StartOverrideEvent extends SignalEventBase {
+export interface StartSignalEvent extends SignalEventBase {
   op: "start";
-  athleteId: string;
+  /** Athlete ID when explicitly attributed (e.g. `src: "operator"` or matched start). */
+  athleteId?: string;
+  /** Athlete bib (informational / fallback when entered by an operator). */
   bib?: number;
+  /** Transponder/chip/BLE tag ID when a tag station (without a gate) is used as start. */
+  tag?: string;
 }
+
+/** @deprecated Alias for `StartSignalEvent`. */
+export type StartOverrideEvent = StartSignalEvent;
 
 export interface TagLinkEvent extends SignalEventBase {
   op: "tag";
@@ -123,22 +132,28 @@ export type RaceSignalEvent =
 
 export const emitPortToGate = (
   port: readonly [number, number],
-): { gate: GateKind; state: GateState } => ({
+): { gate: GateKind; state: "trigger" | "release" } => ({
   gate: port[0] === 0 ? "start" : port[0] === 1 ? "finish" : "aux",
-  state: port[1] === 1 ? "closed" : "open",
+  state: port[1] === 1 ? "trigger" : "release",
 });
 
 export const resolveGateChannel = (
   ev: Pick<GateSignalEvent, "gate" | "state" | "port">,
-): { gate: GateKind; state: GateState } => {
+): { gate: GateKind; state: "trigger" | "release" } => {
   if (ev.gate && ev.state) {
-    return { gate: ev.gate, state: ev.state };
+    const state = ev.state === "trigger" || ev.state === "closed"
+      ? "trigger"
+      : "release";
+    return { gate: ev.gate, state };
   }
   if (ev.port) {
     return emitPortToGate(ev.port);
   }
-  return { gate: ev.gate ?? "aux", state: ev.state ?? "open" };
+  return { gate: ev.gate ?? "aux", state: "release" };
 };
+
+export const isOperatorSource = (src: SignalSource): boolean =>
+  src === "operator" || src === "manual";
 
 export const signalDevice = (ev: RaceSignalEvent): string | undefined =>
   ev.device ?? ("timer" in ev ? ev.timer : undefined);
@@ -266,8 +281,10 @@ export const emitLineToSignalEvent = (
     serverTimeStamp?: string;
     fallbackNs?: bigint;
     includeRawFallback?: boolean;
+    /** Dedicated start-only chip device serials (emit `op: "start"` instead of `op: "pass"`). */
+    startDevices?: ReadonlySet<string>;
   } = {},
-): PassSignalEvent | GateSignalEvent | RawSignalEvent | null => {
+): PassSignalEvent | StartSignalEvent | GateSignalEvent | RawSignalEvent | null => {
   const trimmed = rawLine.trim();
   if (!trimmed) return null;
   const rawField = opts.raw === false ? undefined : (opts.raw ?? trimmed);
@@ -334,6 +351,19 @@ export const emitLineToSignalEvent = (
     const id = cleanId
       ? `emit:${sig.timer}:${cleanId}`
       : `emit:${sig.timer}:${sig.tag}:${sig.seq}`;
+    if (opts.startDevices?.has(sig.timer)) {
+      return {
+        v: SIGNAL_EVENT_VERSION,
+        op: "start",
+        id,
+        ns: sig.ns.toString(),
+        at,
+        src: "emit",
+        device: sig.timer,
+        tag: String(sig.tag),
+        ...(rawField ? { raw: rawField } : {}),
+      };
+    }
     return {
       v: SIGNAL_EVENT_VERSION,
       op: "pass",
@@ -350,15 +380,45 @@ export const emitLineToSignalEvent = (
   const id = cleanId
     ? `emit:${sig.timer}:${cleanId}`
     : `emit:${sig.timer}:gate:${sig.seq}`;
+  const ch = emitPortToGate([sig.prefix[0], sig.prefix[1]]);
+
+  if (ch.gate === "start" && ch.state === "trigger") {
+    return {
+      v: SIGNAL_EVENT_VERSION,
+      op: "start",
+      id,
+      ns: sig.ns.toString(),
+      at,
+      src: "gate",
+      device: sig.timer,
+      ...(rawField ? { raw: rawField } : {}),
+    };
+  }
+
+  if (ch.gate === "finish" && ch.state === "trigger") {
+    return {
+      v: SIGNAL_EVENT_VERSION,
+      op: "pass",
+      id,
+      ns: sig.ns.toString(),
+      at,
+      src: "photocell",
+      device: sig.timer,
+      station: "finish",
+      ...(rawField ? { raw: rawField } : {}),
+    };
+  }
+
   return {
     v: SIGNAL_EVENT_VERSION,
     op: "gate",
     id,
     ns: sig.ns.toString(),
     at,
-    src: "emit",
+    src: "gate",
     device: sig.timer,
-    ...emitPortToGate([sig.prefix[0], sig.prefix[1]]),
+    gate: ch.gate,
+    state: ch.state,
     ...(rawField ? { raw: rawField } : {}),
   };
 };

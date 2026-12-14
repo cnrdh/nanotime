@@ -15,7 +15,6 @@ import { chipCheck, raceSearchBox } from "./filter_bar.ts";
 import type { Race, Starter } from "t0/server/types.ts";
 import {
   type GateKind,
-  type GateState,
   isLegacyRawChunkRef,
   type RaceSignalEvent,
   resolveGateChannel,
@@ -53,7 +52,7 @@ interface DebugRowItem {
   athlete: Starter | null;
   used: string | null;
   deltaMs: number | null;
-  gateChannel?: { gate: GateKind; state: GateState };
+  gateChannel?: { gate: GateKind; state: "trigger" | "release" };
   rawRef?: string;
   event: RaceSignalEvent;
 }
@@ -181,7 +180,7 @@ const shortEventId = (ev: RaceSignalEvent): string => {
 };
 
 const describeGateChannel = (
-  ch: { gate: GateKind; state: GateState },
+  ch: { gate: GateKind; state: "trigger" | "release" },
 ): string => {
   const gateKind = ch.gate === "start"
     ? "Start gate"
@@ -198,7 +197,7 @@ const extractEmitColumns = (
   let seq = "seq" in ev && ev.seq !== undefined ? String(ev.seq) : "";
   if (
     (!code || !seq) &&
-    ev.src === "emit" &&
+    (ev.src === "emit" || ev.src === "gate" || ev.src === "photocell") &&
     ev.raw &&
     !isLegacyRawChunkRef(ev.raw)
   ) {
@@ -253,6 +252,7 @@ const phaseBadgeStyle = (phase: DebugPhase): string => {
     case "unknown-chip":
     case "invalid":
       return "color: var(--color-error);";
+    case "start":
     case "gate":
       return "color: var(--color-gate);";
     case "finish":
@@ -389,6 +389,51 @@ const buildDebugRows = (
     const isNew = markNew && !prevSeenIds.has(ev.id);
     const nsBig = BigInt(ev.ns);
     const clock = clockFromNs(nsBig, tz);
+
+    if (ev.op === "start") {
+      const dev = signalDevice(ev) ?? "";
+      const st = dev ? resolveStationInfo(race, dev) : null;
+      const { code, seq } = extractEmitColumns(ev);
+      const matchedAth = (ev.athleteId ? byId.get(ev.athleteId) : undefined) ??
+        (ev.bib !== undefined ? byBib.get(ev.bib) : undefined) ??
+        (ev.tag ? byTag.get(ev.tag) : undefined) ??
+        byStartNs.get(nsBig) ??
+        null;
+      const plannedStartNs = matchedAth
+        ? resolveStartNs(race, { ...matchedAth, start: undefined }).startNs
+        : null;
+      const cls = classifyDebugEvent({
+        event: ev,
+        nsBig,
+        window: raceWindow,
+        athlete: matchedAth,
+        athleteStartNs: plannedStartNs,
+        athleteFinishNs: null,
+        stationRole: "start",
+      });
+      rows.push({
+        id: ev.id,
+        isNew,
+        level: cls.level,
+        phase: cls.phase,
+        timeText: clock,
+        serial: dev || ev.src,
+        code,
+        stationName: st?.name ?? ev.src,
+        seq,
+        eventIdLabel: shortEventId(ev),
+        chip: ev.tag ?? "",
+        athlete: matchedAth,
+        used: cls.used,
+        deltaMs: cls.deltaMs,
+        ...(ev.src === "gate"
+          ? { gateChannel: { gate: "start" as const, state: "trigger" as const } }
+          : {}),
+        rawRef: ev.raw,
+        event: ev,
+      });
+      continue;
+    }
 
     if (ev.op === "gate") {
       const dev = signalDevice(ev) ?? "";
@@ -891,6 +936,7 @@ export class T0Debug extends LitElement {
       total: 0,
       before: 0,
       after: 0,
+      start: 0,
       unknown: 0,
       gate: 0,
       pass: 0,
@@ -905,6 +951,9 @@ export class T0Debug extends LitElement {
       if (!meetsLogLevel(r.level, this.#logLevel)) continue;
       counts.total++;
       switch (r.phase) {
+        case "start":
+          counts.start++;
+          break;
         case "unknown-chip":
           counts.unknown++;
           if (r.chip) {
@@ -964,6 +1013,8 @@ export class T0Debug extends LitElement {
       activeFilters.push(t("debug.before", lang));
     } else if (this.#phaseFilter === "after") {
       activeFilters.push(t("debug.after", lang));
+    } else if (this.#phaseFilter === "start") {
+      activeFilters.push("start");
     } else if (this.#phaseFilter === "unknown-chip") {
       activeFilters.push(t("debug.unknownChip", lang));
     } else if (this.#phaseFilter === "gate") {
@@ -1105,6 +1156,20 @@ export class T0Debug extends LitElement {
                   >
                     <span style="${phaseBadgeStyle("unknown-chip")}">${counts.unknown}</span>
                     <span>${t("debug.unknownChip", lang)}</span>
+                  </button>
+                `
+                : null}
+
+              ${counts.start > 0 || this.#phaseFilter === "start"
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-pressed="${this.#phaseFilter === "start"}"
+                    @click="${() => togglePhase("start")}"
+                  >
+                    <span style="${phaseBadgeStyle("start")}">${counts.start}</span>
+                    <span>start</span>
                   </button>
                 `
                 : null}

@@ -519,34 +519,44 @@ describe("R2 per-race snapshots", () => {
     assert.equal(liveEvent.raw, futureTypeLine);
   });
 
-  it("emits generic v:0 gate signals (gate + state + device + inline raw) without Emit-only keys", async () => {
+  it("emits unified v:0 start signals for gate trigger, start-mat chip, and release telemetry", async () => {
     const storage = new InMemoryStorage();
     const bucket = new MockR2Bucket();
-    await storage.saveRace(sampleRace);
-    await storage.saveRaceAthlete(sampleRace.id, sampleStarter);
+    const raceWithStartMat: Race = {
+      ...sampleRace,
+      timers: [
+        ...sampleRace.timers,
+        { id: "2002", serial: 2002, name: "Start", role: "start" } as never,
+      ],
+    };
+    await storage.saveRace(raceWithStartMat);
+    await storage.saveRaceAthlete(raceWithStartMat.id, sampleStarter);
 
-    const gateOpenLine =
+    const gateReleaseLine =
       "!6933476\tY1001\tBP\tF0-0 10:00:00.250\tC248\tM64\tW10:00:00.260\tz2026-12-12 10:00:00";
-    const gateClosedLine =
+    const gateTriggerLine =
       "!6933477\tY1001\tBP\tF0-1 10:00:00.500\tC248\tM65\tW10:00:00.510\tz2026-12-12 10:00:00";
+    const startMatChipLine =
+      "!6933478\tY2002\tBM\tE10:00:01.000\tN555111\tC100\tM1\tz2026-12-12 10:00:01";
 
     const liveChunk = await appendLiveSignalChunk(
-      sampleRace,
-      { rawEmitLines: [gateOpenLine, gateClosedLine] },
+      raceWithStartMat,
+      { rawEmitLines: [gateReleaseLine, gateTriggerLine, startMatChipLine] },
       storage,
       bucket,
     );
     assert.ok(liveChunk);
 
     const storedSig = bucket.store.get(
-      signalChunkKey(sampleRace.id, liveChunk.name),
+      signalChunkKey(raceWithStartMat.id, liveChunk.name),
     );
     const events = storedSig!.body
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l));
-    assert.equal(events.length, 2);
+    assert.equal(events.length, 3);
 
+    // F0-0 -> hardware release telemetry (debug only, not a start pulse)
     assert.deepEqual(events[0], {
       v: 0,
       op: "gate",
@@ -555,22 +565,40 @@ describe("R2 per-race snapshots", () => {
         "2026-12-12T10:00:00.250+01:00[Europe/Oslo]",
       ).epochNanoseconds.toString(),
       at: events[0].at,
-      src: "emit",
+      src: "gate",
       device: "1001",
       gate: "start",
-      state: "open",
-      raw: gateOpenLine,
+      state: "release",
+      raw: gateReleaseLine,
     });
-    assert.equal(events[1].v, 0);
-    assert.equal(events[1].op, "gate");
-    assert.equal(events[1].device, "1001");
-    assert.equal(events[1].gate, "start");
-    assert.equal(events[1].state, "closed");
-    assert.equal(events[1].raw, gateClosedLine);
-    assert.equal(events[1].port, undefined);
-    assert.equal(events[1].timer, undefined);
-    assert.equal(events[1].code, undefined);
-    assert.equal(events[1].seq, undefined);
-    assert.equal(events[1].by, undefined);
+
+    // F0-1 -> generic start signal from gate
+    assert.deepEqual(events[1], {
+      v: 0,
+      op: "start",
+      id: "emit:1001:6933477",
+      ns: Temporal.ZonedDateTime.from(
+        "2026-12-12T10:00:00.500+01:00[Europe/Oslo]",
+      ).epochNanoseconds.toString(),
+      at: events[1].at,
+      src: "gate",
+      device: "1001",
+      raw: gateTriggerLine,
+    });
+
+    // Dedicated start-only chip mat -> generic start signal from emit with tag
+    assert.deepEqual(events[2], {
+      v: 0,
+      op: "start",
+      id: "emit:2002:6933478",
+      ns: Temporal.ZonedDateTime.from(
+        "2026-12-12T10:00:01.000+01:00[Europe/Oslo]",
+      ).epochNanoseconds.toString(),
+      at: events[2].at,
+      src: "emit",
+      device: "2002",
+      tag: "555111",
+      raw: startMatChipLine,
+    });
   });
 });

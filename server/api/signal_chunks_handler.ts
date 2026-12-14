@@ -164,6 +164,8 @@ export const createRawEmitChunkTextHandler = (storage: StorageBackend) => {
 };
 
 const VALID_SOURCES = new Set<SignalSource>([
+  "gate",
+  "operator",
   "emit",
   "camera",
   "manual",
@@ -226,10 +228,10 @@ export const createAppendSignalEventHandler = (
       });
     }
 
-    const srcCandidate = String(body.src ?? "manual") as SignalSource;
+    const srcCandidate = String(body.src ?? "operator") as SignalSource;
     const src: SignalSource = VALID_SOURCES.has(srcCandidate)
       ? srcCandidate
-      : "manual";
+      : "operator";
     const note = typeof body.note === "string" && body.note.trim()
       ? body.note.trim()
       : undefined;

@@ -1,5 +1,6 @@
 import type { Race, Starter } from "../../server/types.ts";
 import {
+  isOperatorSource,
   type RaceSignalEvent,
   resolveGateChannel,
 } from "../../server/timing/signal_event.ts";
@@ -28,6 +29,7 @@ export const meetsLogLevel = (
 export type DebugPhase =
   | "before"
   | "after"
+  | "start"
   | "pass"
   | "finish"
   | "unknown-chip"
@@ -112,10 +114,62 @@ export const classifyDebugEvent = ({
     ? Number(nsBig - window.untilNs) / 1_000_000
     : null;
 
+  if (ev.op === "start") {
+    const startDeltaMs = athleteStartNs !== null
+      ? Number(nsBig - athleteStartNs) / 1_000_000
+      : null;
+    if (isOperatorSource(ev.src)) {
+      return {
+        phase: "start",
+        level: "info",
+        deltaMs: startDeltaMs,
+        used: null,
+      };
+    }
+    if (athlete) {
+      return {
+        phase: "start",
+        level: "info",
+        deltaMs: startDeltaMs,
+        used: null,
+      };
+    }
+    if (isBeforeRace) {
+      return {
+        phase: "before",
+        level: "debug",
+        deltaMs: raceWindowDeltaMs,
+        used: null,
+      };
+    }
+    if (isAfterRace) {
+      return {
+        phase: "after",
+        level: "debug",
+        deltaMs: raceWindowDeltaMs,
+        used: null,
+      };
+    }
+    if (ev.tag) {
+      return {
+        phase: "unknown-chip",
+        level: "error",
+        deltaMs: null,
+        used: null,
+      };
+    }
+    return {
+      phase: "start",
+      level: "warn",
+      deltaMs: null,
+      used: null,
+    };
+  }
+
   if (ev.op === "gate") {
     if (athlete) {
       return {
-        phase: "gate",
+        phase: "start",
         level: "info",
         deltaMs: athleteStartNs !== null
           ? Number(nsBig - athleteStartNs) / 1_000_000
@@ -140,9 +194,17 @@ export const classifyDebugEvent = ({
       };
     }
     const ch = resolveGateChannel(ev);
+    if (ch.gate === "start" && ch.state === "trigger") {
+      return {
+        phase: "start",
+        level: "warn",
+        deltaMs: null,
+        used: null,
+      };
+    }
     return {
       phase: "gate",
-      level: ch.state === "closed" ? "warn" : "debug",
+      level: "debug",
       deltaMs: null,
       used: null,
     };

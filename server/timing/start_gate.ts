@@ -339,7 +339,7 @@ export const matchStartGateSignal = async ({
     id: `gate-match:${signal.timer}:${cleanGateId}`,
     ns: signal.ns.toString(),
     at: Temporal.Now.instant().toString(),
-    src: "photocell",
+    src: "gate",
     device: signal.timer,
     athleteId: updatedStarter.id,
     ...(updatedStarter.bib !== undefined ? { bib: updatedStarter.bib } : {}),

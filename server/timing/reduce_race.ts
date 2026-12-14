@@ -11,12 +11,14 @@ import {
   compareSignalEvents,
   emitPortToGate,
   type GateSignalEvent,
+  isOperatorSource,
   type PassSignalEvent,
   type RaceSignalEvent,
   resolveGateChannel,
   SIGNAL_EVENT_VERSION,
   signalActor,
   signalDevice,
+  type StartSignalEvent,
 } from "./signal_event.ts";
 
 export interface ReducedStationInfo {
@@ -295,8 +297,11 @@ export const reduceRaceState = ({
     }
   }
 
-  // 4. Pass 1a: Replay non-voided tag, flag, and explicit start overrides in canonical order
-  const activeGateEvents: GateSignalEvent[] = [];
+  // 4. Pass 1a: Replay non-voided tag & flag mutations first (so retroactive chip links apply to start events too)
+  const operatorStarts: StartSignalEvent[] = [];
+  const attributedHardwareStarts: StartSignalEvent[] = [];
+  const unattributedStartTriggers: (StartSignalEvent | GateSignalEvent)[] = [];
+
   for (const ev of signalLog) {
     if (voidedTargets.has(ev.id)) continue;
 
@@ -325,22 +330,58 @@ export const reduceRaceState = ({
     }
 
     if (ev.op === "start") {
-      const ath = athletesById.get(ev.athleteId) ??
-        (ev.bib !== undefined ? athletesByBib.get(ev.bib) : undefined);
-      if (ath) {
-        ath.start = BigInt(ev.ns);
-        touchedAthleteIds.add(ath.id);
+      const hasIdentity = Boolean(
+        ev.athleteId || ev.bib !== undefined || ev.tag,
+      );
+      if (!hasIdentity) {
+        unattributedStartTriggers.push(ev);
+      } else if (isOperatorSource(ev.src)) {
+        operatorStarts.push(ev);
+      } else {
+        attributedHardwareStarts.push(ev);
       }
       continue;
     }
 
     if (ev.op === "gate") {
-      activeGateEvents.push(ev);
+      unattributedStartTriggers.push(ev);
     }
   }
 
-  // 5. Pass 1b: Pure start-gate matching for active op: "gate" events
-  if (activeGateEvents.length > 0) {
+  const resolveStartBearers = (ev: StartSignalEvent): Starter[] => {
+    if (ev.athleteId) {
+      const a = athletesById.get(ev.athleteId);
+      return a ? [a] : [];
+    }
+    if (ev.bib !== undefined) {
+      const a = athletesByBib.get(ev.bib);
+      return a ? [a] : [];
+    }
+    if (ev.tag) {
+      return tagToAthletes.get(ev.tag) ?? [];
+    }
+    return [];
+  };
+
+  // Precedence: operator start overrides always win; then attributed hardware starts (e.g. start-mat chip read)
+  const operatorStartedIds = new Set<string>();
+  for (const ev of operatorStarts) {
+    for (const ath of resolveStartBearers(ev)) {
+      ath.start = BigInt(ev.ns);
+      operatorStartedIds.add(ath.id);
+      touchedAthleteIds.add(ath.id);
+    }
+  }
+  for (const ev of attributedHardwareStarts) {
+    for (const ath of resolveStartBearers(ev)) {
+      if (operatorStartedIds.has(ath.id)) continue;
+      ath.start = BigInt(ev.ns);
+      touchedAthleteIds.add(ath.id);
+    }
+  }
+
+  // 5. Pass 1b: Pure start-gate matching for unattributed start triggers (`op: "start", src: "gate"` & legacy `op: "gate"`)
+  if (unattributedStartTriggers.length > 0) {
     const portStatus = gateOptions?.portStatus ?? DEFAULT_PORT_STATUS;
     const allowedStations = resolveAllowedGateStations(
       race,
@@ -361,10 +402,15 @@ export const reduceRaceState = ({
       plannedStartCache.set(ath.id, computePlannedStartNs(race, ath));
     }
 
-    for (const ev of activeGateEvents) {
-      const { gate, state } = resolveGateChannel(ev);
-      const expectedState = portStatus === 1 ? "closed" : "open";
-      if (gate !== "start" || state !== expectedState) continue;
+    for (const ev of unattributedStartTriggers) {
+      if (ev.op === "gate") {
+        const { gate, state } = resolveGateChannel(ev);
+        const expectedState = portStatus === 1 ? "trigger" : "release";
+        if (gate !== "start" || state !== expectedState) continue;
+      } else if (portStatus !== 1) {
+        // Explicit non-default portStatus=0 disables trigger-only v0 start matching
+        continue;
+      }
       const dev = signalDevice(ev);
       if (!dev) continue;
       const normTimer = normalizeTimerId(dev);
@@ -566,20 +612,35 @@ export const timeSignalToPassEvent = (sig: TimeSignal): PassSignalEvent => {
   };
 };
 
-export const gateSignalToGateEvent = (sig: GateSignal): GateSignalEvent => {
+export const gateSignalToGateEvent = (
+  sig: GateSignal,
+): StartSignalEvent | GateSignalEvent => {
   const cleanId = canonicalEmitId(sig.id);
   const id = cleanId
     ? `emit:${sig.timer}:${cleanId}`
     : `emit:${sig.timer}:gate:${sig.seq}`;
+  const ch = emitPortToGate([sig.prefix[0], sig.prefix[1]]);
+  if (ch.gate === "start" && ch.state === "trigger") {
+    return {
+      v: SIGNAL_EVENT_VERSION,
+      op: "start",
+      id,
+      ns: sig.ns.toString(),
+      at: isoUtcFromNs(sig.ns),
+      src: "gate",
+      device: sig.timer,
+    };
+  }
   return {
     v: SIGNAL_EVENT_VERSION,
     op: "gate",
     id,
     ns: sig.ns.toString(),
     at: isoUtcFromNs(sig.ns),
-    src: "emit",
+    src: "gate",
     device: sig.timer,
-    ...emitPortToGate([sig.prefix[0], sig.prefix[1]]),
+    gate: ch.gate,
+    state: ch.state,
   };
 };
 

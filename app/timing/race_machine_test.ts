@@ -182,17 +182,15 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
     const passV1Ns = zdtNs("2026-12-12T11:23:00.250+01:00[Europe/Oslo]").toString();
 
     const ndjson = [
-      // v:0 generic start gate (device + gate + state + inline raw)
+      // v:0 generic start signal from gate (no port tuple, no Emit-only fields)
       JSON.stringify({
         v: 0,
-        op: "gate",
+        op: "start",
         id: "emit:876300011:10",
         ns: gateV0Ns,
         at: "2026-12-12T10:08:00.250Z",
-        src: "emit",
+        src: "gate",
         device: "876300011",
-        gate: "start",
-        state: "closed",
         raw: "!10\tY876300011\tBP\tF0-1 11:08:00.250\tC248\tM10\tz2026-12-12 11:08:00",
       }),
       // Legacy v:1 finish pass (timer + by + code + seq + #L raw ref)
@@ -216,6 +214,37 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
     const ath2 = machine.getAthleteResult("ath-2");
     assert.equal(ath2?.used, "PT15M");
     assert.equal(ath2?.allSignals[0].raw, "raw/emit/000001-legacyabcdef.txt#L20");
+
+    // Emit start-mat chip signal (`op: "start", src: "emit", tag`) + operator override precedence (`op: "start", src: "operator", by`)
+    const chipStartNs = zdtNs("2026-12-12T11:08:02.000+01:00[Europe/Oslo]").toString();
+    machine.applySignalEvents([
+      {
+        v: 0,
+        op: "start",
+        id: "emit:2002:99",
+        ns: chipStartNs,
+        at: "2026-12-12T10:08:02Z",
+        src: "emit",
+        device: "2002",
+        tag: "4000002",
+      },
+    ]);
+    assert.equal(machine.getAthleteResult("ath-2")?.used, "PT14M58.25S");
+
+    const opStartNs = zdtNs("2026-12-12T11:08:05.250+01:00[Europe/Oslo]").toString();
+    machine.applySignalEvents([
+      {
+        v: 0,
+        op: "start",
+        id: "op-start-override",
+        ns: opStartNs,
+        at: "2026-12-12T10:09:00Z",
+        src: "operator",
+        by: "che@nanotime.app",
+        athleteId: "ath-2",
+      },
+    ]);
+    assert.equal(machine.getAthleteResult("ath-2")?.used, "PT14M55S");
   });
 
   it("handles camera pass, retroactive chip link, start override, flag, and void events live", () => {
@@ -357,19 +386,17 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
     const athStartNs = zdtNs("2026-12-12T11:07:30.000+01:00[Europe/Oslo]");
     const athFinishNs = zdtNs("2026-12-12T11:25:42.000+01:00[Europe/Oslo]");
 
-    // 1. Gate before race window -> phase: before, level: debug
+    // 1. Start trigger before race window -> phase: before, level: debug
     const preGateNs = zdtNs("2026-12-12T10:45:00.000+01:00[Europe/Oslo]");
     const preGate = classifyDebugEvent({
       event: {
         v: 0,
-        op: "gate",
+        op: "start",
         id: "g-pre",
         ns: preGateNs.toString(),
         at: "2026-12-12T09:45:00Z",
-        src: "emit",
+        src: "gate",
         device: "876300011",
-        gate: "start",
-        state: "closed",
       },
       nsBig: preGateNs,
       window: win,
@@ -382,7 +409,7 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
     assert.equal(preGate.level, "debug");
     assert.equal(preGate.deltaMs, -900_000);
 
-    // 2. Gate after race window -> phase: after, level: debug
+    // 2. Gate release after race window -> phase: after, level: debug
     const postGateNs = zdtNs("2026-12-12T15:10:00.000+01:00[Europe/Oslo]");
     const postGate = classifyDebugEvent({
       event: {
@@ -391,10 +418,10 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         id: "g-post",
         ns: postGateNs.toString(),
         at: "2026-12-12T14:10:00Z",
-        src: "emit",
+        src: "gate",
         device: "876300011",
         gate: "start",
-        state: "open",
+        state: "release",
       },
       nsBig: postGateNs,
       window: win,
@@ -407,19 +434,19 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
     assert.equal(postGate.level, "debug");
     assert.equal(postGate.deltaMs, 600_000);
 
-    // 3. In-race gate open (unmatched F0-0 release) -> debug; gate closed (unmatched F0-1) -> warn; matched -> info
+    // 3. In-race gate release (F0-0) -> gate/debug; unmatched start trigger -> start/warn; matched start -> start/info
     const inRaceNs = zdtNs("2026-12-12T11:10:00.000+01:00[Europe/Oslo]");
-    const openGate = classifyDebugEvent({
+    const releaseGate = classifyDebugEvent({
       event: {
         v: 0,
         op: "gate",
-        id: "g-open",
+        id: "g-rel",
         ns: inRaceNs.toString(),
         at: "2026-12-12T10:10:00Z",
-        src: "emit",
+        src: "gate",
         device: "876300011",
         gate: "start",
-        state: "open",
+        state: "release",
       },
       nsBig: inRaceNs,
       window: win,
@@ -428,20 +455,18 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
       athleteFinishNs: null,
       stationRole: "start",
     });
-    assert.equal(openGate.phase, "gate");
-    assert.equal(openGate.level, "debug");
+    assert.equal(releaseGate.phase, "gate");
+    assert.equal(releaseGate.level, "debug");
 
-    const unmatchedClosedGate = classifyDebugEvent({
+    const unmatchedStart = classifyDebugEvent({
       event: {
         v: 0,
-        op: "gate",
-        id: "g-closed",
+        op: "start",
+        id: "s-unmatched",
         ns: inRaceNs.toString(),
         at: "2026-12-12T10:10:00Z",
-        src: "emit",
+        src: "gate",
         device: "876300011",
-        gate: "start",
-        state: "closed",
       },
       nsBig: inRaceNs,
       window: win,
@@ -450,20 +475,18 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
       athleteFinishNs: null,
       stationRole: "start",
     });
-    assert.equal(unmatchedClosedGate.phase, "gate");
-    assert.equal(unmatchedClosedGate.level, "warn");
+    assert.equal(unmatchedStart.phase, "start");
+    assert.equal(unmatchedStart.level, "warn");
 
-    const matchedGate = classifyDebugEvent({
+    const matchedStart = classifyDebugEvent({
       event: {
         v: 0,
-        op: "gate",
-        id: "g-match",
+        op: "start",
+        id: "s-match",
         ns: athStartNs.toString(),
         at: "2026-12-12T10:07:30Z",
-        src: "emit",
+        src: "gate",
         device: "876300011",
-        gate: "start",
-        state: "closed",
       },
       nsBig: athStartNs,
       window: win,
@@ -472,8 +495,29 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
       athleteFinishNs: null,
       stationRole: "start",
     });
-    assert.equal(matchedGate.phase, "gate");
-    assert.equal(matchedGate.level, "info");
+    assert.equal(matchedStart.phase, "start");
+    assert.equal(matchedStart.level, "info");
+
+    const operatorStart = classifyDebugEvent({
+      event: {
+        v: 0,
+        op: "start",
+        id: "s-op",
+        ns: athStartNs.toString(),
+        at: "2026-12-12T10:08:00Z",
+        src: "operator",
+        by: "che@nanotime.app",
+        athleteId: starter.id,
+      },
+      nsBig: athStartNs,
+      window: win,
+      athlete: starter,
+      athleteStartNs: athStartNs,
+      athleteFinishNs: null,
+      stationRole: "start",
+    });
+    assert.equal(operatorStart.phase, "start");
+    assert.equal(operatorStart.level, "info");
 
     // 4. Unknown chip before race -> before/debug; during race -> unknown-chip/error
     const preChip = classifyDebugEvent({

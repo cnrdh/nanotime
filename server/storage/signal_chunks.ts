@@ -211,6 +211,42 @@ export interface BuiltDualChunk {
 }
 
 /**
+ * Returns device serials whose ONLY configured role in this race is `"start"`
+ * (i.e. a dedicated chip start mat without a shared finish/split loop), so
+ * chip passes from those devices emit `op: "start"` directly.
+ */
+const dedicatedStartDevices = (race: Race): Set<string> => {
+  const startIds = new Set<string>();
+  const nonStartIds = new Set<string>();
+  const record = (id: unknown, role: string | undefined) => {
+    const s = String(id ?? "").trim();
+    if (!s) return;
+    const norm = s.startsWith("emit:") ? s.slice(5) : s;
+    if (role === "start") {
+      startIds.add(s);
+      startIds.add(norm);
+    } else {
+      nonStartIds.add(s);
+      nonStartIds.add(norm);
+    }
+  };
+  for (const t of race.timers ?? []) {
+    record(t.id, t.role);
+    if ("serial" in t && t.serial !== undefined) record(t.serial, t.role);
+  }
+  for (const g of race.groups ?? []) {
+    for (const gt of g.timers ?? []) {
+      for (const id of gt.ids ?? []) record(id, gt.role);
+    }
+  }
+  const onlyStart = new Set<string>();
+  for (const id of startIds) {
+    if (!nonStartIds.has(id)) onlyStart.add(id);
+  }
+  return onlyStart;
+};
+
+/**
  * Build paired immutable `raw/emit/*.txt` and nanotime-sorted `signal/*.ndjson`
  * chunks from raw Emit entries + any non-Emit operator/manual events.
  */
@@ -220,6 +256,7 @@ export const buildRaceDualChunks = async (
   maxLinesPerChunk = DEFAULT_CHUNK_LINES,
 ): Promise<BuiltDualChunk[]> => {
   const timeZone = race.active.timeZone || "Europe/Oslo";
+  const startDevices = dedicatedStartDevices(race);
   const [rawEntries, operatorEvents] = await Promise.all([
     collectRaceRawEmitEntries(race, storage),
     storage.listRaceEvents(race.id),
@@ -246,6 +283,7 @@ export const buildRaceDualChunks = async (
         serverTimeStamp: entry.serverTimeStamp,
         fallbackNs: entry.ns,
         includeRawFallback: true,
+        startDevices,
       });
       if (ev) allEvents.push(ev);
     }
@@ -365,6 +403,7 @@ export const appendLiveSignalChunk = async (
   const interpreted: RaceSignalEvent[] = [...extraEvents];
 
   if (cleanedRaw.length > 0) {
+    const startDevices = dedicatedStartDevices(race);
     rawBody = cleanedRaw.join("\n") + "\n";
     rawName = await formatChunkName(nextSeq, rawBody, "txt");
     const recordedAt = new Date().toISOString();
@@ -374,6 +413,7 @@ export const appendLiveSignalChunk = async (
         recordedAt,
         fallbackNs: fallbackNowNs,
         includeRawFallback: true,
+        startDevices,
       });
       if (ev) interpreted.push(ev);
     }
