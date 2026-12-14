@@ -32,7 +32,8 @@
     "retry": "Retry",
     "podium": "Podium",
     "top6": "Top 6",
-    "printPdf": "Save PDF / Print"
+    "printPdf": "Save PDF / Print",
+    "nations": "Nations"
   },
   "nav": {
     "results": "Results",

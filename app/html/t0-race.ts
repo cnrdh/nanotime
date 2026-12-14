@@ -760,7 +760,7 @@ const racePrintHeader = ({
     statBits.push(`${t("info.classes", lang)}: ${stats.classes}`);
   }
   if (stats.nations > 1) {
-    statBits.push(`NSA: ${stats.nations}`);
+    statBits.push(`${t("common.nations", lang)}: ${stats.nations}`);
   }
 
   return html`
@@ -785,13 +785,13 @@ const racePrintHeader = ({
       </div>
 
       ${techBits.length > 0
-        ? html`<div class="t0-print-tech-row mono">${techBits.join(" · ")}</div>`
+        ? html`<div class="t0-print-tech-row mono">${techBits.map((b) => html`<span>${b}</span>`)}</div>`
         : null}
 
       <div class="t0-print-stats-row mono">
-        <span>${statBits.join(" · ")}</span>
+        <span class="t0-print-inline-list">${statBits.map((b) => html`<span>${b}</span>`)}</span>
         ${filterBits.length > 0
-          ? html`<span>${t("common.activeFilters", lang)}: ${filterBits.join(" · ")}</span>`
+          ? html`<span class="t0-print-inline-list"><span>${t("common.activeFilters", lang)}:</span>${filterBits.map((b) => html`<span>${b}</span>`)}</span>`
           : null}
       </div>
     </header>
