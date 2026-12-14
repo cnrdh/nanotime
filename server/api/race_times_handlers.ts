@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { streamText } from "hono/streaming";
+import { formatZdtIsoNs } from "../helpers/fast_time.ts";
 import { stringify } from "../helpers/json.ts";
 import type { RaceResultRecord, StorageBackend } from "../storage/types.ts";
 import { reduceRaceStateFromStorage } from "../timing/reduce_race.ts";
@@ -49,10 +50,10 @@ export const createTimesHandler = (storage: StorageBackend) => {
           : stored;
 
         const start = isSingle && result.startNs !== null
-          ? new Temporal.ZonedDateTime(result.startNs, timeZone).toString()
+          ? formatZdtIsoNs(result.startNs, timeZone)
           : null;
         const finish = result.finishNs !== null
-          ? new Temporal.ZonedDateTime(result.finishNs, timeZone).toString()
+          ? formatZdtIsoNs(result.finishNs, timeZone)
           : null;
 
         const passes = result.passes.map((p) => ({
@@ -67,7 +68,7 @@ export const createTimesHandler = (storage: StorageBackend) => {
                 timer: p.timer ?? "",
                 tag: p.tag ?? "",
                 ns: p.ns,
-                z: new Temporal.ZonedDateTime(p.ns, timeZone),
+                z: formatZdtIsoNs(p.ns, timeZone),
               },
             }
             : {}),

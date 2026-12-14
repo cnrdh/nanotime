@@ -1,3 +1,8 @@
+import {
+  formatClockMsNs,
+  formatIsoDurationNs,
+  formatZdtIsoNs,
+} from "../helpers/fast_time.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
 import type { RaceResultRecord, StorageBackend } from "../storage/types.ts";
 import type { EmitStation, Race, Starter } from "../types.ts";
@@ -115,16 +120,11 @@ const DEFAULT_PHOTOCELL_PREFERRED_BEFORE_MS = 50;
 const DEFAULT_PHOTOCELL_BOUNCE_MS = 180;
 const DEFAULT_PHOTOCELL_BUNCH_MS = 250;
 
-const pad2 = (n: number) => String(n).padStart(2, "0");
-const pad3 = (n: number) => String(n).padStart(3, "0");
-
 export const zdtIsoFromNs = (ns: bigint, timeZone: string): string =>
-  new Temporal.ZonedDateTime(ns, timeZone).toString();
+  formatZdtIsoNs(ns, timeZone);
 
-export const clockFromNs = (ns: bigint, timeZone: string): string => {
-  const z = new Temporal.ZonedDateTime(ns, timeZone);
-  return `${pad2(z.hour)}:${pad2(z.minute)}:${pad2(z.second)}.${pad3(z.millisecond)}`;
-};
+export const clockFromNs = (ns: bigint, timeZone: string): string =>
+  formatClockMsNs(ns, timeZone);
 
 const normalizeTimerId = (raw: string): string => {
   const stripped = raw.startsWith("emit:") ? raw.slice(5) : raw;
@@ -629,6 +629,7 @@ export const reduceRaceState = ({
     if (ev.op === "pass") passEventsById.set(ev.id, ev);
   }
 
+  const nowIso = Temporal.Now.instant().toString();
   for (const athlete of athletesById.values()) {
     const bucket = signalsByAthlete.get(athlete.id);
     const active = bucket?.active ?? [];
@@ -638,6 +639,7 @@ export const reduceRaceState = ({
       race,
       athlete,
       signals: active,
+      nowIso,
     });
     resultsByAthleteId.set(athlete.id, result);
   }
@@ -818,6 +820,7 @@ export const reduceRaceState = ({
           race,
           athlete: fin.athlete,
           signals: bucket.active,
+          nowIso,
         });
         resultsByAthleteId.set(fin.athlete.id, updated);
       }
@@ -888,11 +891,7 @@ export const reduceRaceState = ({
         if (seenStations.has(stKey)) continue;
         seenStations.add(stKey);
         const used = startNs !== null && nsBig >= startNs
-          ? Temporal.Instant.fromEpochNanoseconds(startNs)
-            .until(Temporal.Instant.fromEpochNanoseconds(nsBig), {
-              largestUnit: "hours",
-            })
-            .toString()
+          ? formatIsoDurationNs(nsBig - startNs)
           : null;
         liveEvents.push({
           eventId: bearersCount === 1 ? ev.id : `${ev.id}:${athlete.id}`,

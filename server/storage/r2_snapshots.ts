@@ -1,4 +1,5 @@
 import type { Context } from "hono";
+import { formatZdtIsoNs } from "../helpers/fast_time.ts";
 import { stringify } from "../helpers/json.ts";
 import type { TimeSignal } from "../kv/time_signal.ts";
 import {
@@ -111,10 +112,10 @@ export const buildRaceTimesNdjson = async (
       : stored;
 
     const start = result.startNs !== null
-      ? new Temporal.ZonedDateTime(result.startNs, timeZone).toString()
+      ? formatZdtIsoNs(result.startNs, timeZone)
       : null;
     const finish = result.finishNs !== null
-      ? new Temporal.ZonedDateTime(result.finishNs, timeZone).toString()
+      ? formatZdtIsoNs(result.finishNs, timeZone)
       : null;
 
     const passes = result.passes.map((p) => ({
@@ -129,7 +130,7 @@ export const buildRaceTimesNdjson = async (
             timer: p.timer ?? "",
             tag: p.tag ?? "",
             ns: p.ns,
-            z: new Temporal.ZonedDateTime(p.ns, timeZone),
+            z: formatZdtIsoNs(p.ns, timeZone),
           },
         }
         : {}),
