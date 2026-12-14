@@ -5,9 +5,10 @@ import {
   compareSignalEvents,
   emitLineToSignalEvent,
   fallbackNsFromRawEmit,
-  type RaceSignalEvent,
+  stringifyTimeSignal,
   synthesizeEmitGateLine,
   synthesizeEmitTagLine,
+  type TimeSignalEvent,
 } from "../timing/signal_event.ts";
 import type { Race, SignalChunk } from "../types.ts";
 import type { R2BucketLike } from "./r2_snapshots.ts";
@@ -268,7 +269,7 @@ export const buildRaceDualChunks = async (
 
   // 1. Build byte-identical cold raw/emit archive chunks & interpret each line as a self-contained v0 signal event
   const rawChunks: { seq: number; name: string; body: string }[] = [];
-  const allEvents: RaceSignalEvent[] = [];
+  const allEvents: TimeSignalEvent[] = [];
 
   for (let i = 0; i < rawEntries.length; i += size) {
     const seq = rawChunks.length + 1;
@@ -300,7 +301,7 @@ export const buildRaceDualChunks = async (
   for (let i = 0; i < allEvents.length; i += size) {
     const seq = out.length + 1;
     const slice = allEvents.slice(i, i + size);
-    const signalBody = slice.map((e) => JSON.stringify(e)).join("\n") + "\n";
+    const signalBody = slice.map(stringifyTimeSignal).join("\n") + "\n";
     const signalName = await formatChunkName(seq, signalBody, "ndjson");
     const pairedRaw = rawChunks[seq - 1];
     out.push({
@@ -311,8 +312,8 @@ export const buildRaceDualChunks = async (
       signalName,
       signalBody,
       lines: slice.length,
-      fromNs: slice[0]?.ns,
-      untilNs: slice[slice.length - 1]?.ns,
+      fromNs: slice[0]?.ns.toString(),
+      untilNs: slice[slice.length - 1]?.ns.toString(),
     });
   }
 
@@ -382,7 +383,7 @@ export const publishRaceSignalChunks = async (
  */
 export const appendLiveSignalChunk = async (
   race: Race,
-  input: { rawEmitLines?: string[]; events?: RaceSignalEvent[] },
+  input: { rawEmitLines?: string[]; events?: TimeSignalEvent[] },
   storage: StorageBackend,
   bucket: R2BucketLike,
 ): Promise<SignalChunk | null> => {
@@ -400,14 +401,14 @@ export const appendLiveSignalChunk = async (
 
   let rawName: string | undefined;
   let rawBody: string | undefined;
-  const interpreted: RaceSignalEvent[] = [...extraEvents];
+  const interpreted: TimeSignalEvent[] = [...extraEvents];
 
   if (cleanedRaw.length > 0) {
     const startDevices = dedicatedStartDevices(race);
     rawBody = cleanedRaw.join("\n") + "\n";
     rawName = await formatChunkName(nextSeq, rawBody, "txt");
-    const recordedAt = new Date().toISOString();
-    const fallbackNowNs = Temporal.Now.instant().epochNanoseconds;
+    const recordedAt = Temporal.Now.instant();
+    const fallbackNowNs = recordedAt.epochNanoseconds;
     for (const rawLine of cleanedRaw) {
       const ev = emitLineToSignalEvent(rawLine, timeZone, {
         recordedAt,
@@ -432,7 +433,7 @@ export const appendLiveSignalChunk = async (
     });
   }
 
-  const signalBody = interpreted.map((e) => JSON.stringify(e)).join("\n") + "\n";
+  const signalBody = interpreted.map(stringifyTimeSignal).join("\n") + "\n";
   const signalName = await formatChunkName(nextSeq, signalBody, "ndjson");
 
   await bucket.put(signalChunkKey(race.id, signalName), signalBody, {
@@ -445,8 +446,8 @@ export const appendLiveSignalChunk = async (
   return await storage.appendRaceSignalChunk(race.id, {
     name: signalName,
     lines: interpreted.length,
-    fromNs: interpreted[0]?.ns,
-    untilNs: interpreted[interpreted.length - 1]?.ns,
+    fromNs: interpreted[0]?.ns.toString(),
+    untilNs: interpreted[interpreted.length - 1]?.ns.toString(),
     ...(rawName ? { raw: rawName } : {}),
   });
 };

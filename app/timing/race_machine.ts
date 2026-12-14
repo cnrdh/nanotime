@@ -5,7 +5,10 @@ import {
   reduceRaceState,
   zdtIsoFromNs,
 } from "../../server/timing/reduce_race.ts";
-import { type RaceSignalEvent } from "../../server/timing/signal_event.ts";
+import {
+  parseTimeSignal,
+  type TimeSignalEvent,
+} from "../../server/timing/signal_event.ts";
 import type { Race, SignalChunk, Starter } from "../../server/types.ts";
 
 export type RacePhase = "upcoming" | "live" | "completed";
@@ -108,7 +111,7 @@ export class RaceStateMachine {
   readonly #seenEventIds = new Set<string>();
   readonly #seenChunkNames = new Set<string>();
   readonly #listeners = new Set<() => void>();
-  readonly #rawEvents: RaceSignalEvent[] = [];
+  readonly #rawEvents: TimeSignalEvent[] = [];
   readonly #legacyEvents: ClientLiveEvent[] = [];
   readonly #legacyResults = new Map<string, ClientAthleteTimeEntry>();
 
@@ -160,7 +163,7 @@ export class RaceStateMachine {
   }
 
   /** Nanotime-ordered interpreted signal log (all sources, immutable, with blame). */
-  get signalLog(): readonly RaceSignalEvent[] {
+  get signalLog(): readonly TimeSignalEvent[] {
     return this.#getReduced().signalLog;
   }
 
@@ -271,7 +274,7 @@ export class RaceStateMachine {
   }
 
   /** All immutable signal events affecting an athlete (passes, starts, tags, flags, voids). */
-  getAthleteAudit(athleteId: string): RaceSignalEvent[] {
+  getAthleteAudit(athleteId: string): TimeSignalEvent[] {
     const reduced = this.#getReduced();
     const athlete = reduced.athletesById.get(athleteId);
     const tagSet = new Set((athlete?.tags ?? []).map(String));
@@ -312,8 +315,8 @@ export class RaceStateMachine {
    * Idempotent on `event.id`, replays cleanly from immutable initial starters
    * so retroactive `tag` / `start` / `gate` / `flag` / `void` edits are exact.
    */
-  applySignalEvents(incoming: RaceSignalEvent[]): number {
-    const fresh: RaceSignalEvent[] = [];
+  applySignalEvents(incoming: TimeSignalEvent[]): number {
+    const fresh: TimeSignalEvent[] = [];
     let isRetroactive = false;
 
     for (const ev of incoming) {
@@ -324,16 +327,12 @@ export class RaceStateMachine {
       if (ev.op !== "pass") {
         isRetroactive = true;
       } else {
-        try {
-          const evNs = BigInt(ev.ns);
-          if (this.#lastEventTailNs !== null && evNs < this.#lastEventTailNs) {
-            isRetroactive = true;
-          }
-          if (this.#lastEventTailNs === null || evNs > this.#lastEventTailNs) {
-            this.#lastEventTailNs = evNs;
-          }
-        } catch {
+        const evNs = ev.ns;
+        if (this.#lastEventTailNs !== null && evNs < this.#lastEventTailNs) {
           isRetroactive = true;
+        }
+        if (this.#lastEventTailNs === null || evNs > this.#lastEventTailNs) {
+          this.#lastEventTailNs = evNs;
         }
       }
     }
@@ -350,19 +349,19 @@ export class RaceStateMachine {
   }
 
   /** Apply an operator event immediately and notify all subscribed UI views. */
-  ingestLocalEvents(events: RaceSignalEvent[]): number {
+  ingestLocalEvents(events: TimeSignalEvent[]): number {
     const applied = this.applySignalEvents(events);
     if (applied > 0) this.#notify();
     return applied;
   }
 
   applySignalNdjson(text: string): number {
-    const parsed: RaceSignalEvent[] = [];
+    const parsed: TimeSignalEvent[] = [];
     for (const line of text.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       try {
-        parsed.push(JSON.parse(trimmed) as RaceSignalEvent);
+        parsed.push(parseTimeSignal(JSON.parse(trimmed)));
       } catch {
         // ignore malformed line
       }

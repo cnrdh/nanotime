@@ -22,6 +22,7 @@ import {
 } from "./signal_chunks.ts";
 import { processIncidentIntoSignals } from "../timing/engine.ts";
 import { reduceRaceState } from "../timing/reduce_race.ts";
+import { parseTimeSignal } from "../timing/signal_event.ts";
 import type { Race, Starter } from "../types.ts";
 
 class MockR2Bucket implements R2BucketLike {
@@ -489,7 +490,7 @@ describe("R2 per-race snapshots", () => {
     const reduced = reduceRaceState({
       race: sampleRace,
       initialStarters: [sampleStarter],
-      events: signalEvents,
+      events: signalEvents.map((e) => parseTimeSignal(e)),
     });
     assert.equal(reduced.signalLog.length, 3);
     assert.equal(

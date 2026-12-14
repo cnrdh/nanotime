@@ -1,7 +1,13 @@
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
-import { compareSignalEvents, type RaceSignalEvent } from "../timing/signal_event.ts";
+import {
+  compareSignalEvents,
+  parseTimeSignal,
+  serializeTimeSignal,
+  type TimeSignalEvent,
+  type TimeSignalJson,
+} from "../timing/signal_event.ts";
 import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
   EmitIncidentRecord,
@@ -647,23 +653,23 @@ export class DenoKvStorage implements StorageBackend {
 
   async saveRaceEvent(
     raceId: string,
-    event: RaceSignalEvent,
+    event: TimeSignalEvent,
   ): Promise<{ inserted: boolean }> {
     const key = ["race_event", raceId, event.id];
-    const existing = await this.#kv.get<RaceSignalEvent>(key);
+    const existing = await this.#kv.get<TimeSignalJson>(key);
     if (existing.value !== null) return { inserted: false };
-    await this.#kv.set(key, event);
+    await this.#kv.set(key, serializeTimeSignal(event));
     return { inserted: true };
   }
 
-  async listRaceEvents(raceId: string): Promise<RaceSignalEvent[]> {
-    const out: RaceSignalEvent[] = [];
+  async listRaceEvents(raceId: string): Promise<TimeSignalEvent[]> {
+    const out: TimeSignalEvent[] = [];
     for await (
-      const entry of this.#kv.list<RaceSignalEvent>({
+      const entry of this.#kv.list<TimeSignalJson>({
         prefix: ["race_event", raceId],
       })
     ) {
-      if (entry.value) out.push(entry.value);
+      if (entry.value) out.push(parseTimeSignal(entry.value));
     }
     out.sort(compareSignalEvents);
     return out;

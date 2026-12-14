@@ -367,7 +367,7 @@ export const reduceRaceState = ({
   const operatorStartedIds = new Set<string>();
   for (const ev of operatorStarts) {
     for (const ath of resolveStartBearers(ev)) {
-      ath.start = BigInt(ev.ns);
+      ath.start = ev.ns;
       operatorStartedIds.add(ath.id);
       touchedAthleteIds.add(ath.id);
     }
@@ -375,7 +375,7 @@ export const reduceRaceState = ({
   for (const ev of attributedHardwareStarts) {
     for (const ath of resolveStartBearers(ev)) {
       if (operatorStartedIds.has(ath.id)) continue;
-      ath.start = BigInt(ev.ns);
+      ath.start = ev.ns;
       touchedAthleteIds.add(ath.id);
     }
   }
@@ -418,7 +418,7 @@ export const reduceRaceState = ({
         continue;
       }
 
-      const gateNs = BigInt(ev.ns);
+      const gateNs = ev.ns;
       let best: { athlete: Starter; absNs: bigint } | null = null;
       let tied = false;
 
@@ -498,7 +498,9 @@ export const reduceRaceState = ({
     const bearers = resolvePassBearers(ev);
     if (bearers.length === 0) continue;
 
-    const nsBig = BigInt(ev.ns);
+    const nsBig = ev.ns;
+    const nsStr = nsBig.toString();
+    const atStr = ev.at.toString();
     const z = zdtIsoFromNs(nsBig, timeZone);
     const dev = signalDevice(ev);
     const actor = signalActor(ev);
@@ -514,12 +516,12 @@ export const reduceRaceState = ({
         eventId: ev.id,
         timer: timerId,
         ...(ev.tag ? { tag: ev.tag } : {}),
-        ns: ev.ns,
+        ns: nsStr,
         z,
         ...(ev.seq !== undefined ? { seq: ev.seq } : {}),
         src: ev.src,
         by: actor,
-        at: ev.at,
+        at: atStr,
         ...(ev.note ? { note: ev.note } : {}),
         ...(ev.raw ? { raw: ev.raw } : {}),
         ...(isVoided ? { voided: true } : {}),
@@ -591,14 +593,14 @@ export const reduceRaceState = ({
         const { ev, nsBig, dev, actor, bearersCount } = cand;
         liveEvents.push({
           eventId: bearersCount === 1 ? ev.id : `${ev.id}:${athlete.id}`,
-          ns: ev.ns,
+          ns: nsBig.toString(),
           UnitId: Number(dev ?? 0) || 0,
           IncidentNumber: Number(ev.seq ?? 0) || 0,
           IncidentTimeStamp: clockFromNs(nsBig, timeZone),
           used: passRec.elapsedIso ?? null,
           src: ev.src,
           by: actor,
-          at: ev.at,
+          at: ev.at.toString(),
           ...(ev.note ? { note: ev.note } : {}),
           ...(ev.raw ? { raw: ev.raw } : {}),
           station: {
@@ -635,14 +637,14 @@ export const reduceRaceState = ({
           : null;
         liveEvents.push({
           eventId: bearersCount === 1 ? ev.id : `${ev.id}:${athlete.id}`,
-          ns: ev.ns,
+          ns: nsBig.toString(),
           UnitId: Number(dev ?? 0) || 0,
           IncidentNumber: Number(ev.seq ?? 0) || 0,
           IncidentTimeStamp: clockFromNs(nsBig, timeZone),
           used,
           src: ev.src,
           by: actor,
-          at: ev.at,
+          at: ev.at.toString(),
           ...(ev.note ? { note: ev.note } : {}),
           ...(ev.raw ? { raw: ev.raw } : {}),
           station,
@@ -679,8 +681,8 @@ export const reduceRaceState = ({
   };
 };
 
-const isoUtcFromNs = (ns: bigint): string =>
-  Temporal.Instant.fromEpochNanoseconds(ns).toString();
+const instantFromNs = (ns: bigint): Temporal.Instant =>
+  Temporal.Instant.fromEpochNanoseconds(ns);
 
 export const timeSignalToPassEvent = (sig: TimeSignal): TimeSignalPass => {
   const cleanId = canonicalEmitId(sig.id);
@@ -691,8 +693,8 @@ export const timeSignalToPassEvent = (sig: TimeSignal): TimeSignalPass => {
     v: SIGNAL_EVENT_VERSION,
     op: "pass",
     id,
-    ns: sig.ns.toString(),
-    at: isoUtcFromNs(sig.ns),
+    ns: sig.ns,
+    at: instantFromNs(sig.ns),
     src: "emit",
     device: sig.timer,
     tag: String(sig.tag),
@@ -712,8 +714,8 @@ export const gateSignalToGateEvent = (
       v: SIGNAL_EVENT_VERSION,
       op: "start",
       id,
-      ns: sig.ns.toString(),
-      at: isoUtcFromNs(sig.ns),
+      ns: sig.ns,
+      at: instantFromNs(sig.ns),
       src: "gate",
       device: sig.timer,
     };
@@ -722,8 +724,8 @@ export const gateSignalToGateEvent = (
     v: SIGNAL_EVENT_VERSION,
     op: "gate",
     id,
-    ns: sig.ns.toString(),
-    at: isoUtcFromNs(sig.ns),
+    ns: sig.ns,
+    at: instantFromNs(sig.ns),
     src: "gate",
     device: sig.timer,
     gate: ch.gate,

@@ -12,9 +12,10 @@ import {
 } from "../storage/signal_chunks.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import {
-  type RaceSignalEvent,
+  serializeTimeSignal,
   SIGNAL_EVENT_VERSION,
   type SignalSource,
+  type TimeSignalEvent,
 } from "../timing/signal_event.ts";
 import type { StarterStatusFlag } from "../types.ts";
 import {
@@ -218,7 +219,6 @@ export const createAppendSignalEventHandler = (
 
     const op = String(body.op ?? "");
     const nowInstant = Temporal.Now.instant();
-    const at = nowInstant.toString();
     const nsRaw = body.ns !== undefined && body.ns !== null
       ? String(body.ns).trim()
       : nowInstant.epochNanoseconds.toString();
@@ -227,6 +227,7 @@ export const createAppendSignalEventHandler = (
         message: "ns must be Unix epoch nanoseconds",
       });
     }
+    const ns = BigInt(nsRaw);
 
     const srcCandidate = String(body.src ?? "operator") as SignalSource;
     const src: SignalSource = VALID_SOURCES.has(srcCandidate)
@@ -242,14 +243,14 @@ export const createAppendSignalEventHandler = (
     const base = {
       v: SIGNAL_EVENT_VERSION,
       id,
-      ns: nsRaw,
-      at,
+      ns,
+      at: nowInstant,
       by: user.email,
       src,
       ...(note ? { note } : {}),
     };
 
-    let event: RaceSignalEvent;
+    let event: TimeSignalEvent;
     if (op === "pass") {
       const athleteId = typeof body.athleteId === "string"
         ? body.athleteId.trim()
@@ -355,6 +356,9 @@ export const createAppendSignalEventHandler = (
       });
     }
 
-    return c.json({ ok: true, inserted, event, chunk }, inserted ? 201 : 200);
+    return c.json(
+      { ok: true, inserted, event: serializeTimeSignal(event), chunk },
+      inserted ? 201 : 200,
+    );
   };
 };

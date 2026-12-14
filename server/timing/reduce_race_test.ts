@@ -25,12 +25,14 @@ import { reduceRaceState } from "./reduce_race.ts";
 import {
   emitLineToSignalEvent,
   type RaceSignalEvent,
+  stringifyTimeSignal,
   synthesizeEmitTagLine,
 } from "./signal_event.ts";
 import { matchStartGateSignalsBatch } from "./start_gate.ts";
 
 const zdtNs = (iso: string): bigint =>
   Temporal.ZonedDateTime.from(iso).epochNanoseconds;
+const inst = (iso: string): Temporal.Instant => Temporal.Instant.from(iso);
 
 const makeRace = (overrides: Partial<Race> = {}): Race =>
   ({
@@ -95,9 +97,9 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
     const race = makeRace();
     const starters = makeStarters();
 
-    const gateNs = zdtNs("2026-12-12T11:00:01.250+01:00[Europe/Oslo]").toString();
-    const overrideNs = zdtNs("2026-12-12T11:00:02.000+01:00[Europe/Oslo]").toString();
-    const finishNs = zdtNs("2026-12-12T11:15:01.250+01:00[Europe/Oslo]").toString();
+    const gateNs = zdtNs("2026-12-12T11:00:01.250+01:00[Europe/Oslo]");
+    const overrideNs = zdtNs("2026-12-12T11:00:02.000+01:00[Europe/Oslo]");
+    const finishNs = zdtNs("2026-12-12T11:15:01.250+01:00[Europe/Oslo]");
 
     const baseEvents: RaceSignalEvent[] = [
       {
@@ -105,7 +107,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         op: "gate",
         id: "emit:876100008:gate1",
         ns: gateNs,
-        at: "2026-12-12T10:00:01Z",
+        at: inst("2026-12-12T10:00:01Z"),
         by: "emit:876100008",
         src: "emit",
         timer: "876100008",
@@ -118,7 +120,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         op: "pass",
         id: "emit:876200564:fin1",
         ns: finishNs,
-        at: "2026-12-12T10:15:01Z",
+        at: inst("2026-12-12T10:15:01Z"),
         by: "emit:876200564",
         src: "emit",
         timer: "876200564",
@@ -129,7 +131,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
 
     // 1. op:gate sets exact millisecond start -> 15m00.000s elapsed
     const r1 = reduceRaceState({ race, initialStarters: starters, events: baseEvents });
-    assert.equal(r1.resultsByAthleteId.get("ath-1")?.startNs, BigInt(gateNs));
+    assert.equal(r1.resultsByAthleteId.get("ath-1")?.startNs, gateNs);
     assert.equal(r1.resultsByAthleteId.get("ath-1")?.usedDurationIso, "PT15M");
 
     // 2. Operator op:start overrides gate -> 14m59.250s elapsed
@@ -138,7 +140,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
       op: "start",
       id: "op-start-1",
       ns: overrideNs,
-      at: "2026-12-12T10:16:00Z",
+      at: inst("2026-12-12T10:16:00Z"),
       by: "admin@nanotime.app",
       src: "manual",
       athleteId: "ath-1",
@@ -148,7 +150,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
       initialStarters: starters,
       events: [...baseEvents, startOverride],
     });
-    assert.equal(r2.resultsByAthleteId.get("ath-1")?.startNs, BigInt(overrideNs));
+    assert.equal(r2.resultsByAthleteId.get("ath-1")?.startNs, overrideNs);
     assert.equal(r2.resultsByAthleteId.get("ath-1")?.usedDurationIso, "PT14M59.25S");
 
     // 3. Voiding op:start restores op:gate!
@@ -156,8 +158,8 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
       v: 1,
       op: "void",
       id: "op-void-start-1",
-      ns: zdtNs("2026-12-12T11:17:00+01:00[Europe/Oslo]").toString(),
-      at: "2026-12-12T10:17:00Z",
+      ns: zdtNs("2026-12-12T11:17:00+01:00[Europe/Oslo]"),
+      at: inst("2026-12-12T10:17:00Z"),
       by: "admin@nanotime.app",
       src: "manual",
       target: "op-start-1",
@@ -167,7 +169,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
       initialStarters: starters,
       events: [...baseEvents, startOverride, voidStart],
     });
-    assert.equal(r3.resultsByAthleteId.get("ath-1")?.startNs, BigInt(gateNs));
+    assert.equal(r3.resultsByAthleteId.get("ath-1")?.startNs, gateNs);
     assert.equal(r3.resultsByAthleteId.get("ath-1")?.usedDurationIso, "PT15M");
 
     // 4. op:flag + void op:flag restores FIN, and initialStarters is never mutated
@@ -175,8 +177,8 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
       v: 1,
       op: "flag",
       id: "op-flag-1",
-      ns: zdtNs("2026-12-12T11:18:00+01:00[Europe/Oslo]").toString(),
-      at: "2026-12-12T10:18:00Z",
+      ns: zdtNs("2026-12-12T11:18:00+01:00[Europe/Oslo]"),
+      at: inst("2026-12-12T10:18:00Z"),
       by: "admin@nanotime.app",
       src: "manual",
       athleteId: "ath-1",
@@ -186,8 +188,8 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
       v: 1,
       op: "void",
       id: "op-void-flag-1",
-      ns: zdtNs("2026-12-12T11:19:00+01:00[Europe/Oslo]").toString(),
-      at: "2026-12-12T10:19:00Z",
+      ns: zdtNs("2026-12-12T11:19:00+01:00[Europe/Oslo]"),
+      at: inst("2026-12-12T10:19:00Z"),
       by: "admin@nanotime.app",
       src: "manual",
       target: "op-flag-1",
@@ -237,8 +239,8 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
       v: 1,
       op: "pass",
       id: "cam-fin-2",
-      ns: zdtNs("2026-12-12T11:19:30+01:00[Europe/Oslo]").toString(),
-      at: "2026-12-12T10:19:31Z",
+      ns: zdtNs("2026-12-12T11:19:30+01:00[Europe/Oslo]"),
+      at: inst("2026-12-12T10:19:31Z"),
       by: "admin@nanotime.app",
       src: "camera",
       athleteId: "ath-2",
@@ -293,8 +295,8 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
       v: 1,
       op: "pass",
       id: "ev-1",
-      ns: zdtNs("2020-01-01T11:05:00+01:00[Europe/Oslo]").toString(),
-      at: "2020-01-01T10:05:00Z",
+      ns: zdtNs("2020-01-01T11:05:00+01:00[Europe/Oslo]"),
+      at: inst("2020-01-01T10:05:00Z"),
       by: "emit:876300011",
       src: "emit",
       timer: "876300011",
@@ -304,8 +306,8 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
       v: 1,
       op: "pass",
       id: "ev-2",
-      ns: zdtNs("2020-01-01T11:15:00+01:00[Europe/Oslo]").toString(),
-      at: "2020-01-01T10:15:00Z",
+      ns: zdtNs("2020-01-01T11:15:00+01:00[Europe/Oslo]"),
+      at: inst("2020-01-01T10:15:00Z"),
       by: "emit:876200564",
       src: "emit",
       timer: "876200564",
@@ -318,9 +320,9 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
       fetchSignalChunkNdjson: async (_raceId: string, name: string) => {
         if (name.startsWith("000001")) {
           if (failFirst) return null;
-          return JSON.stringify(ev1) + "\n";
+          return stringifyTimeSignal(ev1) + "\n";
         }
-        return JSON.stringify(ev2) + "\n";
+        return stringifyTimeSignal(ev2) + "\n";
       },
     };
 

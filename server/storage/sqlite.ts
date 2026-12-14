@@ -4,8 +4,10 @@ import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
 import {
   compareSignalEvents,
-  type RaceSignalEvent,
+  parseTimeSignal,
   signalActor,
+  stringifyTimeSignal,
+  type TimeSignalEvent,
 } from "../timing/signal_event.ts";
 import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
@@ -1021,7 +1023,7 @@ export class SqliteStorage implements StorageBackend {
 
   saveRaceEvent(
     raceId: string,
-    event: RaceSignalEvent,
+    event: TimeSignalEvent,
   ): Promise<{ inserted: boolean }> {
     const res = this.#db
       .prepare(
@@ -1031,23 +1033,23 @@ export class SqliteStorage implements StorageBackend {
       .run(
         raceId,
         event.id,
-        event.ns,
-        event.at,
+        event.ns.toString(),
+        event.at.toString(),
         event.op,
         signalActor(event),
         event.src,
-        JSON.stringify(event),
+        stringifyTimeSignal(event),
       );
     const inserted = Number(res.changes ?? 0) > 0;
     if (inserted) this.#bumpCursor(raceId);
     return Promise.resolve({ inserted });
   }
 
-  listRaceEvents(raceId: string): Promise<RaceSignalEvent[]> {
+  listRaceEvents(raceId: string): Promise<TimeSignalEvent[]> {
     const rows = this.#db
       .prepare("SELECT data FROM race_events WHERE race_id = ?")
       .all(raceId) as { data: string }[];
-    const events = rows.map((r) => JSON.parse(r.data) as RaceSignalEvent);
+    const events = rows.map((r) => parseTimeSignal(JSON.parse(r.data)));
     events.sort(compareSignalEvents);
     return Promise.resolve(events);
   }

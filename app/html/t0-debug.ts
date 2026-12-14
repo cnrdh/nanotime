@@ -18,6 +18,7 @@ import {
   isLegacyRawChunkRef,
   resolveGateChannel,
   signalDevice,
+  stringifyTimeSignal,
   type TimeSignalEvent,
 } from "t0/server/timing/signal_event.ts";
 import {
@@ -108,13 +109,7 @@ const rowDetailsSortKey = (row: DebugRowItem): string => {
   return row.event.note || row.stationName || row.event.id;
 };
 
-const rowClockNs = (row: DebugRowItem): bigint => {
-  try {
-    return BigInt(row.event.ns);
-  } catch {
-    return 0n;
-  }
-};
+const rowClockNs = (row: DebugRowItem): bigint => row.event.ns;
 
 const compareDebugRows = (
   a: DebugRowItem,
@@ -387,7 +382,7 @@ const buildDebugRows = (
   for (let i = log.length - 1; i >= 0; i--) {
     const ev = log[i];
     const isNew = markNew && !prevSeenIds.has(ev.id);
-    const nsBig = BigInt(ev.ns);
+    const nsBig = ev.ns;
     const clock = clockFromNs(nsBig, tz);
 
     if (ev.op === "start") {
@@ -623,7 +618,7 @@ class T0DebugDetails extends LitElement {
     let panel = null;
     if (this.open) {
       const rawDisplay = rawInfo.line ??
-        (rawInfo.loading ? "…" : JSON.stringify(row.event));
+        (rawInfo.loading ? "…" : stringifyTimeSignal(row.event));
       panel = html`
         <div class="t0-debug-panel">
           <code class="t0-debug-raw-code">${rawDisplay}</code>

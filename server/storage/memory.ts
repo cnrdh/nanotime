@@ -1,7 +1,13 @@
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
-import { compareSignalEvents, type RaceSignalEvent } from "../timing/signal_event.ts";
+import {
+  compareSignalEvents,
+  parseTimeSignal,
+  serializeTimeSignal,
+  type TimeSignalEvent,
+  type TimeSignalJson,
+} from "../timing/signal_event.ts";
 import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
   EmitIncidentRecord,
@@ -242,7 +248,7 @@ export class InMemoryStorage implements StorageBackend {
   #results = new Map<string, Map<string, RaceResultRecord>>();
   #cursors = new Map<string, number>();
   #signalChunks = new Map<string, SignalChunk[]>();
-  #events = new Map<string, Map<string, RaceSignalEvent>>();
+  #events = new Map<string, Map<string, TimeSignalJson>>();
   #watchers = new Map<string, Set<() => void>>();
   #closeListeners = new Set<() => void>();
 
@@ -536,7 +542,7 @@ export class InMemoryStorage implements StorageBackend {
 
   saveRaceEvent(
     raceId: string,
-    event: RaceSignalEvent,
+    event: TimeSignalEvent,
   ): Promise<{ inserted: boolean }> {
     let raceMap = this.#events.get(raceId);
     if (!raceMap) {
@@ -546,15 +552,15 @@ export class InMemoryStorage implements StorageBackend {
     if (raceMap.has(event.id)) {
       return Promise.resolve({ inserted: false });
     }
-    raceMap.set(event.id, structuredClone(event));
+    raceMap.set(event.id, serializeTimeSignal(event));
     this.#bumpCursor(raceId);
     return Promise.resolve({ inserted: true });
   }
 
-  listRaceEvents(raceId: string): Promise<RaceSignalEvent[]> {
+  listRaceEvents(raceId: string): Promise<TimeSignalEvent[]> {
     const raceMap = this.#events.get(raceId);
     if (!raceMap) return Promise.resolve([]);
-    const events = [...raceMap.values()].map((e) => structuredClone(e));
+    const events = [...raceMap.values()].map((e) => parseTimeSignal(e));
     events.sort(compareSignalEvents);
     return Promise.resolve(events);
   }
