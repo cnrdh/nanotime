@@ -9,10 +9,13 @@ import { InMemoryStorage } from "../../storage/memory.ts";
 import { parseEmitText } from "./parse.ts";
 import { pollIncidentsFromEmitApi } from "./poll.ts";
 import {
+  buildEmitPortGapUrl,
   EmitHttpError,
   type EmitTransport,
   FetchEmitTransport,
+  findPortMessageIdGaps,
   normalizeNextRequest,
+  parseEmitCursorF,
   pollEmitIncidents,
   sleep,
 } from "./poller.ts";
@@ -822,6 +825,115 @@ test("normalizeNextRequest handles relative, query-only, and empty NextRequest v
     normalizeNextRequest("?Next=10", cur),
     "https://api.emit.se/v1/incidents/876200564?Next=10",
   );
+});
+
+const makePortIncident = (
+  id: number,
+  incidentNumber: number,
+  date: string,
+  time: string,
+  port = "0-1",
+  serial = 876200564,
+): EmitIncident => ({
+  MessageType: "PortMessage",
+  OriginalMessage:
+    `!${id}\tY${serial}\tBP\tF${port} ${time}\tC248\tM${incidentNumber}\tW${time}\tz${date} ${time.slice(0, 8)}\t`,
+  Id: id,
+  UnitId: serial,
+  IncidentTimeStamp: time,
+  PostCode: 248,
+  IncidentNumber: incidentNumber,
+  ServerTimeStamp: `${date}T${time.slice(0, 8)}`,
+});
+
+test("poller recovers skipped PortMessages via idPmin..idPmax when Emit TOP-N spans multiple dates", async () => {
+  assertEquals(
+    parseEmitCursorF(btoa("idMmin=29535247&idPmin=6533749&idRmin=0")),
+    { idMmin: 29535247, idPmin: 6533749, idRmin: 0 },
+  );
+  assertEquals(parseEmitCursorF("set-1"), null);
+
+  const feb1 = makePortIncident(6371847, 1, "2026-02-08", "12:00:01.000");
+  const feb2 = makePortIncident(6372623, 46, "2026-02-08", "12:05:32.000");
+  const febSkipped1 = makePortIncident(6372630, 48, "2026-02-08", "12:06:12.564", "1-1");
+  const febSkipped2 = makePortIncident(6374015, 353, "2026-02-08", "12:42:45.945", "0-1");
+  const febSkipped3 = makePortIncident(6374484, 480, "2026-02-08", "13:11:07.570", "1-1");
+  const mar1 = makePortIncident(6533710, 3, "2026-03-15", "10:41:21.380");
+
+  // Below pageSize -> no gap
+  assertEquals(findPortMessageIdGaps([feb1, feb2, mar1], 100), []);
+  // At pageSize=3 across two dates -> detects exact gap [6372624..6533709]
+  assertEquals(findPortMessageIdGaps([feb1, feb2, mar1], 3), [
+    { minId: 6372624, maxId: 6533709 },
+  ]);
+  // Single-date at pageSize -> no gap
+  assertEquals(findPortMessageIdGaps([feb1, feb2, febSkipped1], 3), []);
+
+  // End-to-end pollEmitIncidents drains multi-page gap and preserves main forward checkpoint
+  const storage = new InMemoryStorage();
+  const serial = 876200564;
+  const requestedUrls: string[] = [];
+  const seenIds: number[] = [];
+
+  const nextSet1 = btoa("idMmin=29535247&idPmin=6533749&idRmin=0");
+  const nextUrl1 = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08&f=${nextSet1}`;
+
+  const gapUrl1 = buildEmitPortGapUrl(
+    `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
+    { idMmin: 29535247, idPmin: 6372624, idPmax: 6533709, idRmin: 0 },
+  );
+  const gapUrl2 = buildEmitPortGapUrl(
+    `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
+    { idMmin: 29535247, idPmin: 6374016, idPmax: 6533709, idRmin: 0 },
+  );
+
+  const transport: EmitTransport = {
+    async fetchPage(url) {
+      requestedUrls.push(url);
+      if (url === `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`) {
+        return makePage([feb1, feb2, mar1], nextUrl1, nextSet1, serial);
+      }
+      if (url === gapUrl1) {
+        // First gap page fills pageSize=2 (returns febSkipped1 + febSkipped2) -> triggers second gap page
+        return makePage([febSkipped1, febSkipped2], nextUrl1, nextSet1, serial);
+      }
+      if (url === gapUrl2) {
+        // Final gap page (< pageSize=2) -> completes gap drain
+        return makePage([febSkipped3], nextUrl1, nextSet1, serial);
+      }
+      if (url === nextUrl1) {
+        return makePage([], nextUrl1, nextSet1, serial);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  };
+
+  const stats = await pollEmitIncidents({
+    serial,
+    storage,
+    transport,
+    from: "2026-02-08",
+    resumeFromCheckpoint: false,
+    once: true,
+    portMessagePageSize: 2,
+    onIncident: ({ incident }) => {
+      seenIds.push(incident.Id);
+    },
+  });
+
+  assertEquals(requestedUrls, [
+    `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
+    gapUrl1,
+    gapUrl2,
+    nextUrl1,
+  ]);
+  assertEquals(seenIds, [6371847, 6372623, 6533710, 6372630, 6374015, 6374484]);
+  assertEquals(stats.incidentsSeen, 6);
+  assertEquals(stats.incidentsInserted, 6);
+
+  const cp = await storage.getPollCheckpoint(serial);
+  assertEquals(cp?.nextRequest, nextUrl1);
+  assertEquals(cp?.lastIncidentId, 6533710);
 });
 
 test("static check: poller.ts, poll.ts, and to_time_signal.ts have zero Deno.openKv, node:sqlite, or Date.now coupling", async () => {
