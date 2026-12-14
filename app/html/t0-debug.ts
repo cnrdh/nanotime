@@ -28,19 +28,20 @@ import {
 import { resolveStartNs } from "t0/server/timing/engine.ts";
 import { parseEmitText } from "t0/server/ingest/emit/parse.ts";
 import type { RaceStateMachine } from "../timing/race_machine.ts";
-
-type DebugPhase =
-  | "pre-start"
-  | "pass"
-  | "finish"
-  | "unknown-chip"
-  | "gate"
-  | "invalid"
-  | "edit";
+import {
+  classifyDebugEvent,
+  DEBUG_LOG_LEVEL_RANK,
+  DEBUG_LOG_LEVELS,
+  type DebugLogLevel,
+  type DebugPhase,
+  meetsLogLevel,
+  resolveRaceWindowNs,
+} from "../timing/debug_classify.ts";
 
 interface DebugRowItem {
   id: string;
   isNew: boolean;
+  level: DebugLogLevel;
   phase: DebugPhase;
   timeText: string;
   serial: string;
@@ -59,6 +60,7 @@ interface DebugRowItem {
 
 type DebugSortKey =
   | "clock"
+  | "level"
   | "seq"
   | "chip"
   | "phase"
@@ -130,6 +132,10 @@ const compareDebugRows = (
       cmp = na < nb ? -1 * mult : na > nb ? 1 * mult : 0;
       break;
     }
+    case "level":
+      cmp = (DEBUG_LOG_LEVEL_RANK[a.level] - DEBUG_LOG_LEVEL_RANK[b.level]) *
+        mult;
+      break;
     case "seq":
       cmp = compareNullableNum(parseOptionalNum(a.seq), parseOptionalNum(b.seq), mult);
       break;
@@ -212,10 +218,7 @@ const extractEmitColumns = (
 };
 
 const shouldExpandByDefault = (row: DebugRowItem): boolean =>
-  row.phase === "unknown-chip" ||
-  row.phase === "pre-start" ||
-  row.phase === "invalid" ||
-  (row.phase === "gate" && !row.athlete);
+  row.level === "error" || row.level === "warn";
 
 const formatDelta = (deltaMs: number | null, used: string | null): string => {
   if (used) return formatDurationHhMmSs(used, 1);
@@ -232,10 +235,21 @@ const formatDelta = (deltaMs: number | null, used: string | null): string => {
   return `${sign}${base}.${String(ms).padStart(3, "0").slice(0, 1)}`;
 };
 
+const levelBadgeStyle = (level: DebugLogLevel): string => {
+  switch (level) {
+    case "error":
+      return "color: var(--color-error);";
+    case "warn":
+      return "color: var(--color-warn);";
+    case "info":
+      return "color: var(--color-live);";
+    default:
+      return "color: var(--muted-foreground);";
+  }
+};
+
 const phaseBadgeStyle = (phase: DebugPhase): string => {
   switch (phase) {
-    case "pre-start":
-      return "color: var(--color-warn);";
     case "unknown-chip":
     case "invalid":
       return "color: var(--color-error);";
@@ -353,6 +367,20 @@ const buildDebugRows = (
     }
   }
 
+  const raceWindow = resolveRaceWindowNs(race);
+  const byFinishNs = new Map<string, bigint>();
+  for (const [athId, res] of machine.getResults()) {
+    if (!res.finish) continue;
+    try {
+      byFinishNs.set(
+        athId,
+        Temporal.ZonedDateTime.from(res.finish).epochNanoseconds,
+      );
+    } catch {
+      // ignore unparseable finish timestamp
+    }
+  }
+
   const log = machine.signalLog;
   const rows: DebugRowItem[] = [];
 
@@ -367,17 +395,23 @@ const buildDebugRows = (
       const st = resolveStationInfo(race, dev);
       const { code, seq } = extractEmitColumns(ev);
       const matchedAth = byStartNs.get(nsBig) ?? null;
-      let deltaMs: number | null = null;
-      if (matchedAth) {
-        const { startNs } = resolveStartNs(race, { ...matchedAth, start: undefined });
-        if (startNs !== null) {
-          deltaMs = Number(nsBig - startNs) / 1_000_000;
-        }
-      }
+      const plannedStartNs = matchedAth
+        ? resolveStartNs(race, { ...matchedAth, start: undefined }).startNs
+        : null;
+      const cls = classifyDebugEvent({
+        event: ev,
+        nsBig,
+        window: raceWindow,
+        athlete: matchedAth,
+        athleteStartNs: plannedStartNs,
+        athleteFinishNs: null,
+        stationRole: st.role,
+      });
       rows.push({
         id: ev.id,
         isNew,
-        phase: "gate",
+        level: cls.level,
+        phase: cls.phase,
         timeText: clock,
         serial: dev,
         code,
@@ -386,8 +420,8 @@ const buildDebugRows = (
         eventIdLabel: shortEventId(ev),
         chip: "",
         athlete: matchedAth,
-        used: null,
-        deltaMs,
+        used: cls.used,
+        deltaMs: cls.deltaMs,
         gateChannel: resolveGateChannel(ev),
         rawRef: ev.raw,
         event: ev,
@@ -403,39 +437,23 @@ const buildDebugRows = (
       const dev = signalDevice(ev);
       const st = resolveStationInfo(race, dev, ev.station);
       const { code, seq } = extractEmitColumns(ev);
-
-      let phase: DebugPhase = "pass";
-      let used: string | null = null;
-      let deltaMs: number | null = null;
-
-      if (!ath) {
-        phase = "unknown-chip";
-      } else {
-        const { startNs } = resolveStartNs(race, ath);
-        if (startNs !== null) {
-          const diffNs = nsBig - startNs;
-          deltaMs = Number(diffNs) / 1_000_000;
-          if (ev.src === "emit" && diffNs <= 0n) {
-            phase = "pre-start";
-          } else {
-            phase = st.role === "finish" ? "finish" : "pass";
-            if (diffNs >= 0n) {
-              used = Temporal.Instant.fromEpochNanoseconds(startNs)
-                .until(Temporal.Instant.fromEpochNanoseconds(nsBig), {
-                  largestUnit: "hours",
-                })
-                .toString();
-            }
-          }
-        } else {
-          phase = st.role === "finish" ? "finish" : "pass";
-        }
-      }
+      const athleteStartNs = ath ? resolveStartNs(race, ath).startNs : null;
+      const athleteFinishNs = ath ? byFinishNs.get(ath.id) ?? null : null;
+      const cls = classifyDebugEvent({
+        event: ev,
+        nsBig,
+        window: raceWindow,
+        athlete: ath,
+        athleteStartNs,
+        athleteFinishNs,
+        stationRole: st.role,
+      });
 
       rows.push({
         id: ev.id,
         isNew,
-        phase,
+        level: cls.level,
+        phase: cls.phase,
         timeText: clock,
         serial: dev ?? ev.station ?? ev.src,
         code,
@@ -444,8 +462,8 @@ const buildDebugRows = (
         eventIdLabel: shortEventId(ev),
         chip: ev.tag ?? "",
         athlete: ath,
-        used,
-        deltaMs,
+        used: cls.used,
+        deltaMs: cls.deltaMs,
         rawRef: ev.raw,
         event: ev,
       });
@@ -457,10 +475,20 @@ const buildDebugRows = (
       const st = dev ? resolveStationInfo(race, dev) : null;
       const ath = ev.tag ? byTag.get(ev.tag) ?? null : null;
       const { code, seq } = extractEmitColumns(ev);
+      const cls = classifyDebugEvent({
+        event: ev,
+        nsBig,
+        window: raceWindow,
+        athlete: ath,
+        athleteStartNs: null,
+        athleteFinishNs: null,
+        stationRole: st?.role ?? "",
+      });
       rows.push({
         id: ev.id,
         isNew,
-        phase: "invalid",
+        level: cls.level,
+        phase: cls.phase,
         timeText: clock,
         serial: dev ?? "",
         code,
@@ -469,8 +497,8 @@ const buildDebugRows = (
         eventIdLabel: shortEventId(ev),
         chip: ev.tag ?? "",
         athlete: ath,
-        used: null,
-        deltaMs: null,
+        used: cls.used,
+        deltaMs: cls.deltaMs,
         rawRef: ev.raw,
         event: ev,
       });
@@ -479,10 +507,20 @@ const buildDebugRows = (
 
     const athId = "athleteId" in ev ? ev.athleteId : undefined;
     const ath = athId ? byId.get(athId) ?? null : null;
+    const cls = classifyDebugEvent({
+      event: ev,
+      nsBig,
+      window: raceWindow,
+      athlete: ath,
+      athleteStartNs: null,
+      athleteFinishNs: null,
+      stationRole: "",
+    });
     rows.push({
       id: ev.id,
       isNew,
-      phase: "edit",
+      level: cls.level,
+      phase: cls.phase,
       timeText: clock,
       serial: ev.src,
       code: "",
@@ -491,8 +529,8 @@ const buildDebugRows = (
       eventIdLabel: shortEventId(ev),
       chip: "",
       athlete: ath,
-      used: null,
-      deltaMs: null,
+      used: cls.used,
+      deltaMs: cls.deltaMs,
       rawRef: ev.raw,
       event: ev,
     });
@@ -618,6 +656,9 @@ export class T0Debug extends LitElement {
 
   @state()
   accessor #query = "";
+
+  @state()
+  accessor #logLevel: DebugLogLevel = "info";
 
   @state()
   accessor #phaseFilter = "";
@@ -768,6 +809,9 @@ export class T0Debug extends LitElement {
     const q = this.#query.trim().toLowerCase();
 
     const visible = this.#rows.filter((row) => {
+      if (!meetsLogLevel(row.level, this.#logLevel)) {
+        return false;
+      }
       if (this.#phaseFilter && row.phase !== this.#phaseFilter) {
         return false;
       }
@@ -776,6 +820,7 @@ export class T0Debug extends LitElement {
       }
       if (!q) return true;
       const hay = [
+        row.level,
         row.phase,
         row.timeText,
         row.serial,
@@ -836,9 +881,16 @@ export class T0Debug extends LitElement {
       `;
     };
 
+    const levelCounts: Record<DebugLogLevel, number> = {
+      error: 0,
+      warn: 0,
+      info: 0,
+      debug: 0,
+    };
     const counts = {
-      total: this.#rows.length,
-      preStart: 0,
+      total: 0,
+      before: 0,
+      after: 0,
       unknown: 0,
       gate: 0,
       pass: 0,
@@ -847,10 +899,12 @@ export class T0Debug extends LitElement {
     };
     const unknownChipCounts = new Map<string, number>();
     for (const r of this.#rows) {
+      levelCounts[r.level]++;
+      if (r.phase === "before") counts.before++;
+      if (r.phase === "after") counts.after++;
+      if (!meetsLogLevel(r.level, this.#logLevel)) continue;
+      counts.total++;
       switch (r.phase) {
-        case "pre-start":
-          counts.preStart++;
-          break;
         case "unknown-chip":
           counts.unknown++;
           if (r.chip) {
@@ -882,6 +936,9 @@ export class T0Debug extends LitElement {
     const togglePhase = (phase: string) => {
       const next = this.#phaseFilter === phase ? "" : phase;
       this.#phaseFilter = next;
+      if ((next === "before" || next === "after") && this.#logLevel !== "debug") {
+        this.#logLevel = "debug";
+      }
       if (next !== "unknown-chip") {
         this.#chipFilter = "";
       }
@@ -900,8 +957,13 @@ export class T0Debug extends LitElement {
       : "var(--color-live)";
 
     const activeFilters: string[] = [];
-    if (this.#phaseFilter === "pre-start") {
-      activeFilters.push(t("debug.preStart", lang));
+    if (this.#logLevel !== "info") {
+      activeFilters.push(`${t("debug.colLevel", lang)}: ${this.#logLevel}`);
+    }
+    if (this.#phaseFilter === "before") {
+      activeFilters.push(t("debug.before", lang));
+    } else if (this.#phaseFilter === "after") {
+      activeFilters.push(t("debug.after", lang));
     } else if (this.#phaseFilter === "unknown-chip") {
       activeFilters.push(t("debug.unknownChip", lang));
     } else if (this.#phaseFilter === "gate") {
@@ -938,6 +1000,38 @@ export class T0Debug extends LitElement {
       <div style="display: grid; gap: 0.65rem; margin-top: 0.55rem;">
         ${this.#filtersOpen
           ? html`
+            <div
+              class="t0-debug-pills mono"
+              role="group"
+              aria-label="${t("debug.colLevel", lang)}"
+            >
+              ${DEBUG_LOG_LEVELS.map((lvl) => {
+                const pressed = this.#logLevel === lvl;
+                return html`
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-pressed="${pressed}"
+                    title="${t("debug.colLevel", lang)} ≥ ${lvl}"
+                    @click="${() => {
+                      this.#logLevel = lvl;
+                      if (
+                        lvl !== "debug" &&
+                        (this.#phaseFilter === "before" ||
+                          this.#phaseFilter === "after")
+                      ) {
+                        this.#phaseFilter = "";
+                      }
+                    }}"
+                  >
+                    <span style="${levelBadgeStyle(lvl)}">${lvl}</span>
+                    <span class="text-muted-foreground">${levelCounts[lvl]}</span>
+                    ${chipCheck(pressed)}
+                  </button>
+                `;
+              })}
+            </div>
+
             <div class="t0-debug-pills mono">
               ${isLive
                 ? html`
@@ -973,16 +1067,30 @@ export class T0Debug extends LitElement {
                 <span class="text-muted-foreground">${t("debug.events", lang)}</span>
               </button>
 
-              ${counts.preStart > 0 || this.#phaseFilter === "pre-start"
+              ${counts.before > 0 || this.#phaseFilter === "before"
                 ? html`
                   <button
                     type="button"
                     class="t0-chip"
-                    aria-pressed="${this.#phaseFilter === "pre-start"}"
-                    @click="${() => togglePhase("pre-start")}"
+                    aria-pressed="${this.#phaseFilter === "before"}"
+                    @click="${() => togglePhase("before")}"
                   >
-                    <span style="${phaseBadgeStyle("pre-start")}">${counts.preStart}</span>
-                    <span>${t("debug.preStart", lang)}</span>
+                    <span style="${phaseBadgeStyle("before")}">${counts.before}</span>
+                    <span>${t("debug.before", lang)}</span>
+                  </button>
+                `
+                : null}
+
+              ${counts.after > 0 || this.#phaseFilter === "after"
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-pressed="${this.#phaseFilter === "after"}"
+                    @click="${() => togglePhase("after")}"
+                  >
+                    <span style="${phaseBadgeStyle("after")}">${counts.after}</span>
+                    <span>${t("debug.after", lang)}</span>
                   </button>
                 `
                 : null}
@@ -1105,6 +1213,7 @@ export class T0Debug extends LitElement {
           >
             <colgroup>
               <col class="t0-debug-col-clock" />
+              <col class="t0-debug-col-level" />
               <col class="t0-debug-col-seq" />
               <col class="t0-debug-col-chip" />
               <col class="t0-debug-col-phase" />
@@ -1117,6 +1226,7 @@ export class T0Debug extends LitElement {
             <thead>
               <tr>
                 ${renderSortTh("clock", t("debug.colClock", lang))}
+                ${renderSortTh("level", t("debug.colLevel", lang))}
                 ${renderSortTh("seq", "#", { num: true, title: "Emit unit sequence (M)" })}
                 ${renderSortTh("chip", t("debug.colChip", lang), { num: true })}
                 ${renderSortTh("phase", t("debug.colPhase", lang))}
@@ -1134,6 +1244,9 @@ export class T0Debug extends LitElement {
                   <tr class="t0-table-row t0-debug-row ${row.isNew ? "t0-debug-row-new" : ""}">
                     <td class="t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
                       ${row.timeText}
+                    </td>
+                    <td class="t0-col-nowrap" style="font-weight: 600; ${levelBadgeStyle(row.level)}">
+                      ${row.level}
                     </td>
                     <td class="t0-col-num t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;">
                       ${row.seq}

@@ -1599,11 +1599,15 @@ t0-header {
 
 .t0-debug-table {
   table-layout: fixed;
-  min-width: 66rem;
+  min-width: 70rem;
 }
 
 .t0-debug-col-clock {
   width: 7.75rem;
+}
+
+.t0-debug-col-level {
+  width: 4.5rem;
 }
 
 .t0-debug-col-phase {

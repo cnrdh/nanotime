@@ -5,6 +5,11 @@ import { InMemoryStorage } from "../../server/storage/memory.ts";
 import { buildRaceTimesNdjson } from "../../server/storage/r2_snapshots.ts";
 import { buildRaceDualChunks } from "../../server/storage/signal_chunks.ts";
 import type { Race, Starter } from "../../server/types.ts";
+import {
+  classifyDebugEvent,
+  meetsLogLevel,
+  resolveRaceWindowNs,
+} from "./debug_classify.ts";
 import { RaceStateMachine } from "./race_machine.ts";
 
 const zdtNs = (iso: string): bigint =>
@@ -343,5 +348,270 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
     const loaded = machine.applyLegacyTimesNdjson(legacyLine + "\n");
     assert.equal(loaded, 1);
     assert.equal(machine.getAthleteResult("ath-2")?.used, "PT14M10.5S");
+  });
+
+  it("classifies before/after on all message types at debug level and assigns log levels", () => {
+    const race = makeRace(); // active: 11:00..15:00 Europe/Oslo
+    const starter = makeStarters()[0]; // start ~11:07:30
+    const win = resolveRaceWindowNs(race);
+    const athStartNs = zdtNs("2026-12-12T11:07:30.000+01:00[Europe/Oslo]");
+    const athFinishNs = zdtNs("2026-12-12T11:25:42.000+01:00[Europe/Oslo]");
+
+    // 1. Gate before race window -> phase: before, level: debug
+    const preGateNs = zdtNs("2026-12-12T10:45:00.000+01:00[Europe/Oslo]");
+    const preGate = classifyDebugEvent({
+      event: {
+        v: 0,
+        op: "gate",
+        id: "g-pre",
+        ns: preGateNs.toString(),
+        at: "2026-12-12T09:45:00Z",
+        src: "emit",
+        device: "876300011",
+        gate: "start",
+        state: "closed",
+      },
+      nsBig: preGateNs,
+      window: win,
+      athlete: null,
+      athleteStartNs: null,
+      athleteFinishNs: null,
+      stationRole: "start",
+    });
+    assert.equal(preGate.phase, "before");
+    assert.equal(preGate.level, "debug");
+    assert.equal(preGate.deltaMs, -900_000);
+
+    // 2. Gate after race window -> phase: after, level: debug
+    const postGateNs = zdtNs("2026-12-12T15:10:00.000+01:00[Europe/Oslo]");
+    const postGate = classifyDebugEvent({
+      event: {
+        v: 0,
+        op: "gate",
+        id: "g-post",
+        ns: postGateNs.toString(),
+        at: "2026-12-12T14:10:00Z",
+        src: "emit",
+        device: "876300011",
+        gate: "start",
+        state: "open",
+      },
+      nsBig: postGateNs,
+      window: win,
+      athlete: null,
+      athleteStartNs: null,
+      athleteFinishNs: null,
+      stationRole: "start",
+    });
+    assert.equal(postGate.phase, "after");
+    assert.equal(postGate.level, "debug");
+    assert.equal(postGate.deltaMs, 600_000);
+
+    // 3. In-race gate open (unmatched F0-0 release) -> debug; gate closed (unmatched F0-1) -> warn; matched -> info
+    const inRaceNs = zdtNs("2026-12-12T11:10:00.000+01:00[Europe/Oslo]");
+    const openGate = classifyDebugEvent({
+      event: {
+        v: 0,
+        op: "gate",
+        id: "g-open",
+        ns: inRaceNs.toString(),
+        at: "2026-12-12T10:10:00Z",
+        src: "emit",
+        device: "876300011",
+        gate: "start",
+        state: "open",
+      },
+      nsBig: inRaceNs,
+      window: win,
+      athlete: null,
+      athleteStartNs: null,
+      athleteFinishNs: null,
+      stationRole: "start",
+    });
+    assert.equal(openGate.phase, "gate");
+    assert.equal(openGate.level, "debug");
+
+    const unmatchedClosedGate = classifyDebugEvent({
+      event: {
+        v: 0,
+        op: "gate",
+        id: "g-closed",
+        ns: inRaceNs.toString(),
+        at: "2026-12-12T10:10:00Z",
+        src: "emit",
+        device: "876300011",
+        gate: "start",
+        state: "closed",
+      },
+      nsBig: inRaceNs,
+      window: win,
+      athlete: null,
+      athleteStartNs: null,
+      athleteFinishNs: null,
+      stationRole: "start",
+    });
+    assert.equal(unmatchedClosedGate.phase, "gate");
+    assert.equal(unmatchedClosedGate.level, "warn");
+
+    const matchedGate = classifyDebugEvent({
+      event: {
+        v: 0,
+        op: "gate",
+        id: "g-match",
+        ns: athStartNs.toString(),
+        at: "2026-12-12T10:07:30Z",
+        src: "emit",
+        device: "876300011",
+        gate: "start",
+        state: "closed",
+      },
+      nsBig: athStartNs,
+      window: win,
+      athlete: starter,
+      athleteStartNs: athStartNs,
+      athleteFinishNs: null,
+      stationRole: "start",
+    });
+    assert.equal(matchedGate.phase, "gate");
+    assert.equal(matchedGate.level, "info");
+
+    // 4. Unknown chip before race -> before/debug; during race -> unknown-chip/error
+    const preChip = classifyDebugEvent({
+      event: {
+        v: 0,
+        op: "pass",
+        id: "p-pre-unk",
+        ns: preGateNs.toString(),
+        at: "2026-12-12T09:45:00Z",
+        src: "emit",
+        device: "876200564",
+        tag: "99999",
+      },
+      nsBig: preGateNs,
+      window: win,
+      athlete: null,
+      athleteStartNs: null,
+      athleteFinishNs: null,
+      stationRole: "finish",
+    });
+    assert.equal(preChip.phase, "before");
+    assert.equal(preChip.level, "debug");
+
+    const inRaceChip = classifyDebugEvent({
+      event: {
+        v: 0,
+        op: "pass",
+        id: "p-in-unk",
+        ns: inRaceNs.toString(),
+        at: "2026-12-12T10:10:00Z",
+        src: "emit",
+        device: "876200564",
+        tag: "99999",
+      },
+      nsBig: inRaceNs,
+      window: win,
+      athlete: null,
+      athleteStartNs: null,
+      athleteFinishNs: null,
+      stationRole: "finish",
+    });
+    assert.equal(inRaceChip.phase, "unknown-chip");
+    assert.equal(inRaceChip.level, "error");
+
+    // 5. Athlete pass before their own start -> before/debug; after their finish -> after/debug; finish -> finish/info
+    const warmupNs = zdtNs("2026-12-12T11:02:00.000+01:00[Europe/Oslo]");
+    const warmup = classifyDebugEvent({
+      event: {
+        v: 0,
+        op: "pass",
+        id: "p-warm",
+        ns: warmupNs.toString(),
+        at: "2026-12-12T10:02:00Z",
+        src: "emit",
+        device: "876300011",
+        tag: "4383071",
+      },
+      nsBig: warmupNs,
+      window: win,
+      athlete: starter,
+      athleteStartNs: athStartNs,
+      athleteFinishNs: athFinishNs,
+      stationRole: "pass",
+    });
+    assert.equal(warmup.phase, "before");
+    assert.equal(warmup.level, "debug");
+
+    const postFinishNs = zdtNs("2026-12-12T11:30:00.000+01:00[Europe/Oslo]");
+    const postFinish = classifyDebugEvent({
+      event: {
+        v: 0,
+        op: "pass",
+        id: "p-post-fin",
+        ns: postFinishNs.toString(),
+        at: "2026-12-12T10:30:00Z",
+        src: "emit",
+        device: "876200564",
+        tag: "4383071",
+      },
+      nsBig: postFinishNs,
+      window: win,
+      athlete: starter,
+      athleteStartNs: athStartNs,
+      athleteFinishNs: athFinishNs,
+      stationRole: "finish",
+    });
+    assert.equal(postFinish.phase, "after");
+    assert.equal(postFinish.level, "debug");
+
+    const actualFinish = classifyDebugEvent({
+      event: {
+        v: 0,
+        op: "pass",
+        id: "p-fin",
+        ns: athFinishNs.toString(),
+        at: "2026-12-12T10:25:42Z",
+        src: "emit",
+        device: "876200564",
+        tag: "4383071",
+      },
+      nsBig: athFinishNs,
+      window: win,
+      athlete: starter,
+      athleteStartNs: athStartNs,
+      athleteFinishNs: athFinishNs,
+      stationRole: "finish",
+    });
+    assert.equal(actualFinish.phase, "finish");
+    assert.equal(actualFinish.level, "info");
+
+    // 6. Malformed raw message: before race -> debug; in race -> error
+    const rawInRace = classifyDebugEvent({
+      event: {
+        v: 0,
+        op: "raw",
+        id: "r-in",
+        ns: inRaceNs.toString(),
+        at: "2026-12-12T10:10:00Z",
+        src: "emit",
+        reason: "missing-timestamp",
+      },
+      nsBig: inRaceNs,
+      window: win,
+      athlete: null,
+      athleteStartNs: null,
+      athleteFinishNs: null,
+      stationRole: "",
+    });
+    assert.equal(rawInRace.phase, "invalid");
+    assert.equal(rawInRace.level, "error");
+
+    // 7. Cumulative log level threshold
+    assert.equal(meetsLogLevel("debug", "info"), false);
+    assert.equal(meetsLogLevel("info", "info"), true);
+    assert.equal(meetsLogLevel("warn", "info"), true);
+    assert.equal(meetsLogLevel("error", "info"), true);
+    assert.equal(meetsLogLevel("info", "warn"), false);
+    assert.equal(meetsLogLevel("warn", "warn"), true);
+    assert.equal(meetsLogLevel("debug", "debug"), true);
   });
 });
