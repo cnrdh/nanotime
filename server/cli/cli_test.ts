@@ -47,6 +47,11 @@ import {
   parseResolutionValue,
   runRaceConfig,
 } from "./race_config.ts";
+import { parseRaceDeleteArgs } from "./race_delete.ts";
+import { parseRaceListArgs } from "./race_list.ts";
+import { parseSeedR2Args } from "./seed_r2.ts";
+import { parseFlagCliArgs, runFlagCli } from "./set_flag.ts";
+import { parseRemotePollArgs } from "./trigger_remote_poll.ts";
 import {
   decimalsForResolution,
   formatDurationAtResolution,
@@ -1484,4 +1489,128 @@ test("routes and links handle /race/:id/:tab, /race/:id/:athlete, /athlete/:id, 
     athleteProfileHref({ gn: "Noah", fn: "Olsen", validatedId: "fis-99" }),
     "https://nanotime.app/athlete/fis-99",
   );
+});
+
+test("CLI --remote consistency: local by default, --remote targets production everywhere", async () => {
+  // 1. race delete: safe local default, explicit --remote, forbid --local --remote
+  const delLocal = parseRaceDeleteArgs(["race-del-1"]);
+  assertEquals(delLocal.remote, false);
+  const delRemote = parseRaceDeleteArgs(["race-del-1", "--remote", "--d1", "custom-d1"]);
+  assertEquals(delRemote.remote, true);
+  assertEquals(delRemote.d1, "custom-d1");
+  assertThrows(() => parseRaceDeleteArgs(["race-del-1", "--local", "--remote"]));
+
+  // 2. race list: local default, --remote queries D1
+  assertEquals(parseRaceListArgs([]).remote, false);
+  assertEquals(parseRaceListArgs(["--remote"]).remote, true);
+
+  // 3. r2 seed: --remote auto-defaults bucket to nanotime
+  const seedRem = parseSeedR2Args(["--remote"]);
+  assertEquals(seedRem.remote, true);
+  assertEquals(seedRem.bucket, "nanotime");
+
+  // 4. emit poll remote: defaults to https://nanotime.app/api/admin/poll (not localhost!)
+  const pollRem = parseRemotePollArgs([], {});
+  assertEquals(pollRem.url, "https://nanotime.app/api/admin/poll");
+  const pollLocal = parseRemotePollArgs(["--local"], {});
+  assertEquals(pollLocal.url, "http://localhost:8787/api/admin/poll");
+
+  // 5. race config --remote reads from remote D1 (not local SQLite) and writes remote-only races
+  const remoteRace = {
+    id: "remote-only-race",
+    name: "Prod Race",
+    where: { venue: { name: "Storelva" } },
+    orgs: [],
+    active: {
+      from: "2026-12-12T11:00:00+01:00[Europe/Oslo]",
+      until: "2026-12-12T14:00:00+01:00[Europe/Oslo]",
+      timeZone: "Europe/Oslo",
+    },
+    timing: { resolution: 1 },
+    timers: [],
+    categories: [],
+  };
+  const emptyLocal = new InMemoryStorage();
+  const remGetLogs: string[] = [];
+  await runRaceConfig(
+    parseRaceConfigArgs(["remote-only-race", "--remote", "--get", "timing.resolution"]),
+    {
+      storage: emptyLocal,
+      log: (l) => remGetLogs.push(l),
+      readRemoteD1: () => ({ race: remoteRace as never, chunks: [] }),
+    },
+  );
+  assertEquals(remGetLogs.join(""), "1");
+
+  let syncedRemoteRes: number | undefined;
+  const r2Writes: string[] = [];
+  await runRaceConfig(
+    parseRaceConfigArgs(["remote-only-race", "--remote", "--set", "timing.resolution=1000"]),
+    {
+      storage: emptyLocal,
+      log: () => {},
+      readRemoteD1: () => ({ race: remoteRace as never, chunks: [] }),
+      syncRemoteD1: (r) => {
+        syncedRemoteRes = r.timing?.resolution;
+      },
+      remoteR2Bucket: {
+        async put(k) {
+          r2Writes.push(k);
+        },
+        async get() {
+          return null;
+        },
+      },
+    },
+  );
+  assertEquals(syncedRemoteRes, 1000);
+  assertEquals(r2Writes, ["v0/race/remote-only-race/meta.json"]);
+
+  // 6. flag --remote reads & writes remote D1 + R2 startlist snapshot
+  const flagCfg = parseFlagCliArgs([
+    "--race",
+    "remote-only-race",
+    "--bib",
+    "7",
+    "--set",
+    "DNS",
+    "--yes",
+    "--remote",
+  ]);
+  assertEquals(flagCfg.remote, true);
+  assertEquals(flagCfg.raceId, "remote-only-race");
+
+  let d1FlagSql = "";
+  const flagR2Keys: string[] = [];
+  const exitCode = await runFlagCli(flagCfg, {
+    storage: emptyLocal,
+    log: () => {},
+    readRemote: () => ({
+      race: remoteRace as never,
+      athletes: [{
+        id: "ath-7",
+        bib: 7,
+        gn: "Ada",
+        fn: "Lovelace",
+        gender: "f",
+        cat: "K senior",
+        startplanned: "11:00:00",
+        tags: [],
+      }],
+    }),
+    execRemoteD1: (_d1, sql) => {
+      d1FlagSql = sql;
+    },
+    remoteR2Bucket: {
+      async put(k) {
+        flagR2Keys.push(k);
+      },
+      async get() {
+        return null;
+      },
+    },
+  });
+  assertEquals(exitCode, 0);
+  assert.ok(d1FlagSql.includes('"status":"DNS"'));
+  assertEquals(flagR2Keys, ["v0/race/remote-only-race/startlist.ndjson"]);
 });

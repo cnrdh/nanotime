@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import "../helpers/temporal_polyfill.ts";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,11 +8,21 @@ import { stringify } from "../helpers/json.ts";
 import {
   publishRaceSnapshots,
   type R2BucketLike,
-  type R2PutOptions,
 } from "../storage/r2_snapshots.ts";
+import { InMemoryStorage } from "../storage/memory.ts";
 import { SqliteStorage } from "../storage/sqlite.ts";
 import type { StorageBackend } from "../storage/types.ts";
-import type { Race } from "../types.ts";
+import type { Race, SignalChunk } from "../types.ts";
+import {
+  createWranglerR2Bucket as createSharedWranglerR2Bucket,
+  DEFAULT_BUCKET,
+  DEFAULT_D1,
+  DEFAULT_JURISDICTION,
+  DEFAULT_SQLITE,
+  execRemoteD1,
+  queryRemoteD1,
+  sqlString,
+} from "./remote_cf.ts";
 
 export const DEFAULT_RESOLUTION = 10;
 
@@ -347,13 +356,13 @@ export const parseRaceConfigArgs = (argv: string[]): RaceConfigOpts => {
       opts.resolution = trimmed === "default" || trimmed === "reset" || trimmed === "none" || trimmed === "null"
         ? null
         : parseResolutionValue(/^\d/.test(trimmed) && !/[a-zµ]$/.test(trimmed) ? `${trimmed}ms` : trimmed);
-    } else if (a === "--race") {
+    } else if (a === "--race" || a === "--race-id") {
       const val = argv[++i];
-      if (!val) throw new Error("Missing value for --race");
+      if (!val) throw new Error(`Missing value for ${a}`);
       opts.raceId = val.trim();
-    } else if (a === "--sqlite") {
+    } else if (a === "--sqlite" || a === "--sqlite-path") {
       const val = argv[++i];
-      if (!val) throw new Error("Missing value for --sqlite");
+      if (!val) throw new Error(`Missing value for ${a}`);
       opts.sqlite = val;
     } else if (a === "--d1") {
       const val = argv[++i];
@@ -733,90 +742,53 @@ export const formatSchemaText = (): string => {
 const toPlainRaceJson = (race: Race): Record<string, unknown> =>
   JSON.parse(stringify(race)) as Record<string, unknown>;
 
-const formatSqlString = (raw: string): string => {
-  if (!raw.includes("\n") && !raw.includes("\r")) {
-    return `'${raw.replace(/'/g, "''")}'`;
-  }
-  const parts: string[] = [];
-  let buf = "";
-  for (const ch of raw) {
-    if (ch === "\n") {
-      if (buf.length > 0) {
-        parts.push(`'${buf.replace(/'/g, "''")}'`);
-        buf = "";
-      }
-      parts.push("char(10)");
-    } else if (ch === "\r") {
-      if (buf.length > 0) {
-        parts.push(`'${buf.replace(/'/g, "''")}'`);
-        buf = "";
-      }
-      parts.push("char(13)");
-    } else {
-      buf += ch;
-    }
-  }
-  if (buf.length > 0) {
-    parts.push(`'${buf.replace(/'/g, "''")}'`);
-  }
-  return parts.join(" || ");
-};
-
-const createWranglerR2Bucket = (
+const defaultReadRemoteD1 = (
+  raceId: string,
   opts: RaceConfigOpts,
-  tmpDir: string,
-  log: (line: string) => void,
-): R2BucketLike => ({
-  async put(
-    key: string,
-    value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
-    putOpts?: R2PutOptions,
-  ) {
-    const text = typeof value === "string" ? value : String(value);
-    const bytes = Buffer.byteLength(text, "utf8");
-    const ct = putOpts?.httpMetadata?.contentType ?? "application/octet-stream";
-    const cc = putOpts?.httpMetadata?.cacheControl ?? "";
-
-    const tmpFile = join(tmpDir, key.replace(/[^\w.-]/g, "_"));
-    writeFileSync(tmpFile, text, "utf8");
-    const args = [
-      "wrangler",
-      "r2",
-      "object",
-      "put",
-      `${opts.bucket}/${key}`,
-      "--file",
-      tmpFile,
-      "--content-type",
-      ct,
-      "--remote",
-    ];
-    if (cc) args.push("--cache-control", cc);
-    if (opts.jurisdiction) args.push("--jurisdiction", opts.jurisdiction);
-
-    execFileSync("npx", args, { stdio: "pipe" });
-    log(`[r2:rem] ${key} (${bytes} B)`);
-  },
-  async get() {
-    return null;
-  },
-});
+): { race: Race | null; chunks: SignalChunk[] } => {
+  const rows = queryRemoteD1<{ data: string }>(
+    opts.d1,
+    `SELECT data FROM races WHERE id = ${sqlString(raceId)};`,
+  );
+  if (rows.length === 0) return { race: null, chunks: [] };
+  const race = JSON.parse(rows[0].data) as Race;
+  let chunks: SignalChunk[] = [];
+  try {
+    const chunkRows = queryRemoteD1<{
+      seq: number;
+      name: string;
+      line_count: number;
+      from_ns: string | null;
+      until_ns: string | null;
+      raw_name: string | null;
+      created_at: string;
+    }>(
+      opts.d1,
+      `SELECT seq, name, line_count, from_ns, until_ns, raw_name, created_at FROM race_signal_chunks WHERE race_id = ${sqlString(raceId)} ORDER BY seq ASC;`,
+    );
+    chunks = chunkRows.map((c) => ({
+      seq: Number(c.seq),
+      name: c.name,
+      lines: Number(c.line_count),
+      ...(c.from_ns ? { fromNs: c.from_ns } : {}),
+      ...(c.until_ns ? { untilNs: c.until_ns } : {}),
+      ...(c.raw_name ? { raw: c.raw_name } : {}),
+      ...(c.created_at ? { createdAt: c.created_at } : {}),
+    }));
+  } catch {
+    // older D1 schema without race_signal_chunks
+  }
+  return { race, chunks };
+};
 
 const defaultSyncRemoteD1 = (
   race: Race,
   opts: RaceConfigOpts,
-  tmpDir: string,
   log: (line: string) => void,
 ): void => {
   const dataJson = stringify(race);
-  const sql = `INSERT INTO races (id, data) VALUES (${formatSqlString(race.id)}, ${formatSqlString(dataJson)}) ON CONFLICT(id) DO UPDATE SET data = excluded.data;\n`;
-  const sqlFile = join(tmpDir, `race_config_${race.id}.sql`);
-  writeFileSync(sqlFile, sql, "utf8");
-  execFileSync(
-    "npx",
-    ["wrangler", "d1", "execute", opts.d1, "--remote", "--file", sqlFile],
-    { stdio: "pipe" },
-  );
+  const sql = `INSERT INTO races (id, data) VALUES (${sqlString(race.id)}, ${sqlString(dataJson)}) ON CONFLICT(id) DO UPDATE SET data = excluded.data;`;
+  execRemoteD1(opts.d1, sql);
   log(`[d1:rem] Updated races(${race.id}) in ${opts.d1}`);
 };
 
@@ -824,6 +796,12 @@ export interface RunRaceConfigDeps {
   storage?: StorageBackend;
   log?: (line: string) => void;
   readStdin?: () => string;
+  readRemoteD1?: (
+    raceId: string,
+    opts: RaceConfigOpts,
+  ) =>
+    | Promise<{ race: Race | null; chunks?: SignalChunk[] }>
+    | { race: Race | null; chunks?: SignalChunk[] };
   syncRemoteD1?: (race: Race, opts: RaceConfigOpts) => Promise<void> | void;
   remoteR2Bucket?: R2BucketLike;
 }
@@ -853,19 +831,52 @@ export const runRaceConfig = async (
     return { changed: false, syncedD1: false, syncedR2Keys: [] };
   }
 
-  const ownsStorage = !deps.storage;
-  const storage = deps.storage ?? new SqliteStorage(resolve(opts.sqlite));
+  const sqliteAbs = resolve(opts.sqlite || DEFAULT_SQLITE);
+  const hasLocalDb = Boolean(deps.storage) || existsSync(sqliteAbs);
+  const ownsStorage = !deps.storage && hasLocalDb;
+  const storage: StorageBackend | null = deps.storage ??
+    (hasLocalDb ? new SqliteStorage(sqliteAbs) : null);
   const tmpDir = mkdtempSync(join(tmpdir(), "nanotime-race-config-"));
 
   try {
-    const race = await storage.getRace(opts.raceId);
-    if (!race) {
-      throw new Error(`Race not found in ${opts.sqlite}: ${opts.raceId}`);
+    const patch = buildPatchFromOpts(opts, deps.readStdin);
+    let race: Race | null = null;
+    let localHasRace = false;
+    let remoteChunks: SignalChunk[] = [];
+
+    if (opts.remote && !patch) {
+      // Remote read: always read directly from remote D1 so --remote reflects production!
+      const rem = deps.readRemoteD1
+        ? await deps.readRemoteD1(opts.raceId, opts)
+        : defaultReadRemoteD1(opts.raceId, opts);
+      race = rem.race;
+      remoteChunks = rem.chunks ?? [];
+      if (!race) {
+        throw new Error(`Race not found in remote D1 (${opts.d1}): ${opts.raceId}`);
+      }
+    } else {
+      if (storage) {
+        race = await storage.getRace(opts.raceId);
+        localHasRace = Boolean(race);
+      }
+      if (!race && opts.remote) {
+        const rem = deps.readRemoteD1
+          ? await deps.readRemoteD1(opts.raceId, opts)
+          : defaultReadRemoteD1(opts.raceId, opts);
+        race = rem.race;
+        remoteChunks = rem.chunks ?? [];
+      }
+      if (!race) {
+        throw new Error(
+          opts.remote
+            ? `Race not found in ${opts.sqlite} or remote D1 (${opts.d1}): ${opts.raceId}`
+            : `Race not found in ${opts.sqlite}: ${opts.raceId}`,
+        );
+      }
     }
 
     const prevRes = race.timing?.resolution ??
       (race.timing?.resolutionMs ? parseResolutionValue(`${race.timing.resolutionMs}ms`) ?? undefined : undefined);
-    const patch = buildPatchFromOpts(opts, deps.readStdin);
 
     // Inspect / --get mode
     if (!patch) {
@@ -885,6 +896,7 @@ export const runRaceConfig = async (
         log(JSON.stringify(plain, null, 2));
       } else {
         const dateStr = String(race.active?.from ?? "").slice(0, 10) || "-";
+        log(`Source:      ${opts.remote ? `D1 (${opts.d1}, remote)` : `SQLite (${opts.sqlite})`}`);
         log(`Race:        ${race.id}`);
         log(`Name:        ${race.name}`);
         log(`Date:        ${dateStr}`);
@@ -930,7 +942,7 @@ export const runRaceConfig = async (
 
     if (opts.dryRun) {
       const targets = [
-        `SQLite (${opts.sqlite})`,
+        ...(localHasRace ? [`SQLite (${opts.sqlite})`] : []),
         ...(opts.remote
           ? [
             `D1 (${opts.d1}, remote)`,
@@ -964,8 +976,10 @@ export const runRaceConfig = async (
       };
     }
 
-    await storage.saveRace(updatedRace);
-    infoLog(`[sqlite] Saved race ${race.id} in ${opts.sqlite}`);
+    if (storage && localHasRace) {
+      await storage.saveRace(updatedRace);
+      infoLog(`[sqlite] Saved race ${race.id} in ${opts.sqlite}`);
+    }
 
     let syncedD1 = false;
     let syncedR2Keys: string[] = [];
@@ -974,13 +988,32 @@ export const runRaceConfig = async (
       if (deps.syncRemoteD1) {
         await deps.syncRemoteD1(updatedRace, opts);
       } else {
-        defaultSyncRemoteD1(updatedRace, opts, tmpDir, infoLog);
+        defaultSyncRemoteD1(updatedRace, opts, infoLog);
       }
       syncedD1 = true;
 
       const bucket = deps.remoteR2Bucket ??
-        createWranglerR2Bucket(opts, tmpDir, infoLog);
-      const pubRes = await publishRaceSnapshots(updatedRace, storage, bucket, {
+        createSharedWranglerR2Bucket({
+          bucket: opts.bucket || DEFAULT_BUCKET,
+          jurisdiction: opts.jurisdiction ?? DEFAULT_JURISDICTION,
+          remote: true,
+          tmpDir,
+          log: infoLog,
+        });
+
+      let pubStorage: StorageBackend;
+      if (storage && localHasRace) {
+        pubStorage = storage;
+      } else {
+        const mem = new InMemoryStorage();
+        await mem.saveRace(updatedRace);
+        if (remoteChunks.length > 0) {
+          await mem.replaceRaceSignalChunks(updatedRace.id, remoteChunks);
+        }
+        pubStorage = mem;
+      }
+
+      const pubRes = await publishRaceSnapshots(updatedRace, pubStorage, bucket, {
         only: ["meta"],
         persistManifest: false,
       });
@@ -1017,7 +1050,7 @@ export const runRaceConfig = async (
     };
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
-    if (ownsStorage) {
+    if (ownsStorage && storage) {
       await storage.close();
     }
   }

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import "../helpers/temporal_polyfill.ts";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { SqliteStorage } from "../storage/sqlite.ts";
 import {
   publishRaceSnapshots,
@@ -11,56 +11,72 @@ import {
   type R2PutOptions,
   type RaceSnapshotKind,
 } from "../storage/r2_snapshots.ts";
+import {
+  createWranglerR2Bucket,
+  DEFAULT_BUCKET,
+  DEFAULT_D1,
+  DEFAULT_JURISDICTION,
+  DEFAULT_SQLITE,
+  execRemoteD1,
+  sqlNullableString,
+  sqlString,
+} from "./remote_cf.ts";
 
-const HELP = `Usage: npm run r2:seed -- [options]
+export const HELP = `Usage: nt r2 seed [options]
 
-Export per-race snapshots (v0/race/{id}/meta.json, startlist.ndjson, times.ndjson, live.ndjson)
-from local SQLite to a local directory or directly to a Cloudflare R2 bucket via wrangler.
+Export per-race snapshots (v0/race/{id}/meta.json, startlist.ndjson, times.ndjson,
+live.ndjson, signal/*.ndjson, raw/emit/*.txt) from local SQLite to a local directory,
+local Wrangler R2, or remote Cloudflare R2 (--remote).
 
 Options:
   --sqlite <path>     SQLite DB path (default: server/t0.db)
   --race <id>         Only seed a single race ID (default: all races)
   --only <list>       Comma-separated subset: signal,meta,startlist,times,live
   --out <dir>         Write snapshots to a local directory (e.g. ./r2-out)
-  --bucket <name>     Upload to Cloudflare R2 bucket via wrangler (e.g. nanotime)
-  --jurisdiction <j>  R2 jurisdiction (default: eu; pass "" for default global)
-  --remote            Upload to remote R2 (default: local wrangler R2)
+  --bucket <name>     R2 bucket name (default: nanotime when --remote is set)
+  --d1 <name>         Cloudflare D1 database for --remote chunk manifest sync (default: nanotime)
+  --jurisdiction <j>  R2 jurisdiction (default: eu; pass "" for global)
+  --remote            Upload to remote R2 and sync race_signal_chunks to remote D1
   --dry-run           Print keys & sizes without writing/uploading
   -h, --help          Show this help
 
 Examples:
-  npm run r2:seed -- --dry-run
-  npm run r2:seed -- --out ./r2-export
-  npm run r2:seed -- --bucket nanotime --remote
-  npm run r2:seed -- --race 01m9kc47jfktztms0x6rgpv8h7 --bucket nanotime --remote
+  nt r2 seed --dry-run
+  nt r2 seed --out ./r2-export
+  nt r2 seed --remote
+  nt r2 seed --race 01m9kc47jfktztms0x6rgpv8h7 --remote
 `;
 
-interface CliOpts {
+export interface SeedR2Opts {
   sqlite: string;
   raceId?: string;
   only?: RaceSnapshotKind[];
   outDir?: string;
   bucket?: string;
+  d1: string;
   jurisdiction: string;
   remote: boolean;
   dryRun: boolean;
+  help: boolean;
 }
 
-const parseArgs = (argv: string[]): CliOpts => {
-  const opts: CliOpts = {
-    sqlite: "server/t0.db",
-    jurisdiction: "eu",
+export const parseSeedR2Args = (argv: string[]): SeedR2Opts => {
+  const opts: SeedR2Opts = {
+    sqlite: DEFAULT_SQLITE,
+    d1: DEFAULT_D1,
+    jurisdiction: DEFAULT_JURISDICTION,
     remote: false,
     dryRun: false,
+    help: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-h" || a === "--help") {
-      console.log(HELP);
-      process.exit(0);
-    } else if (a === "--sqlite") {
+      opts.help = true;
+      return opts;
+    } else if (a === "--sqlite" || a === "--sqlite-path") {
       opts.sqlite = argv[++i];
-    } else if (a === "--race") {
+    } else if (a === "--race" || a === "--race-id") {
       opts.raceId = argv[++i];
     } else if (a === "--only") {
       opts.only = argv[++i]
@@ -71,6 +87,8 @@ const parseArgs = (argv: string[]): CliOpts => {
       opts.outDir = argv[++i];
     } else if (a === "--bucket") {
       opts.bucket = argv[++i];
+    } else if (a === "--d1") {
+      opts.d1 = argv[++i];
     } else if (a === "--jurisdiction") {
       opts.jurisdiction = argv[++i] ?? "";
     } else if (a === "--remote") {
@@ -81,76 +99,68 @@ const parseArgs = (argv: string[]): CliOpts => {
       throw new Error(`Unknown option: ${a}`);
     }
   }
+  if (opts.remote && !opts.bucket) {
+    opts.bucket = DEFAULT_BUCKET;
+  }
   if (!opts.dryRun && !opts.outDir && !opts.bucket) {
-    throw new Error("Specify --out <dir>, --bucket <name>, or --dry-run");
+    throw new Error("Specify --out <dir>, --bucket <name>, --remote, or --dry-run");
   }
   return opts;
 };
 
-const createAdapterBucket = (opts: CliOpts, tmpDir: string): R2BucketLike => ({
-  async put(
-    key: string,
-    value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
-    putOpts?: R2PutOptions,
-  ) {
-    const text = typeof value === "string" ? value : String(value);
-    const bytes = Buffer.byteLength(text, "utf8");
-    const ct = putOpts?.httpMetadata?.contentType ?? "application/octet-stream";
-    const cc = putOpts?.httpMetadata?.cacheControl ?? "";
+const createAdapterBucket = (opts: SeedR2Opts, tmpDir: string): R2BucketLike => {
+  const wranglerBucket = opts.bucket
+    ? createWranglerR2Bucket({
+      bucket: opts.bucket,
+      jurisdiction: opts.jurisdiction,
+      remote: opts.remote,
+      tmpDir,
+      log: (line) => console.log(line),
+    })
+    : null;
 
-    if (opts.dryRun) {
-      console.log(
-        `[dry-run] ${key.padEnd(56)} ${String(bytes).padStart(8)} B  ${cc}`,
-      );
-      return;
-    }
+  return {
+    async put(
+      key: string,
+      value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
+      putOpts?: R2PutOptions,
+    ) {
+      const text = typeof value === "string" ? value : String(value);
+      const bytes = Buffer.byteLength(text, "utf8");
+      const cc = putOpts?.httpMetadata?.cacheControl ?? "";
 
-    if (opts.outDir) {
-      const dest = resolve(opts.outDir, key);
-      mkdirSync(dirname(dest), { recursive: true });
-      writeFileSync(dest, text, "utf8");
-      console.log(`[file]    ${key.padEnd(56)} ${String(bytes).padStart(8)} B`);
-    }
+      if (opts.dryRun) {
+        console.log(
+          `[dry-run] ${key.padEnd(56)} ${String(bytes).padStart(8)} B  ${cc}`,
+        );
+        return;
+      }
 
-    if (opts.bucket) {
-      const tmpFile = join(tmpDir, key.replace(/[^\w.-]/g, "_"));
-      writeFileSync(tmpFile, text, "utf8");
-      const args = [
-        "wrangler",
-        "r2",
-        "object",
-        "put",
-        `${opts.bucket}/${key}`,
-        "--file",
-        tmpFile,
-        "--content-type",
-        ct,
-      ];
-      if (cc) args.push("--cache-control", cc);
-      if (opts.jurisdiction) args.push("--jurisdiction", opts.jurisdiction);
-      if (opts.remote) args.push("--remote");
-      else args.push("--local");
+      if (opts.outDir) {
+        const dest = resolve(opts.outDir, key);
+        mkdirSync(dirname(dest), { recursive: true });
+        writeFileSync(dest, text, "utf8");
+        console.log(`[file]    ${key.padEnd(56)} ${String(bytes).padStart(8)} B`);
+      }
 
-      execFileSync("npx", args, { stdio: "pipe" });
-      console.log(
-        `[r2${opts.remote ? ":rem" : ":loc"}] ${key.padEnd(56)} ${String(bytes).padStart(8)} B`,
-      );
-    }
-  },
-  async get() {
-    return null;
-  },
-});
-
-const sqlStr = (val: string | undefined | null): string =>
-  val === undefined || val === null
-    ? "NULL"
-    : `'${String(val).replace(/'/g, "''")}'`;
+      if (wranglerBucket) {
+        await wranglerBucket.put(key, text, putOpts);
+      }
+    },
+    async get() {
+      return null;
+    },
+  };
+};
 
 const main = async () => {
-  const opts = parseArgs(process.argv.slice(2));
+  const opts = parseSeedR2Args(process.argv.slice(2));
+  if (opts.help) {
+    console.log(HELP);
+    process.exit(0);
+  }
   const storage = new SqliteStorage(resolve(opts.sqlite));
-  const tmpDir = mkdtempSync(join(tmpdir(), "nanotime-r2-"));
+  const tmpDir = mkdtempSync(resolve(tmpdir(), "nanotime-r2-"));
 
   try {
     const races = opts.raceId
@@ -176,16 +186,16 @@ const main = async () => {
 
       if (opts.remote && opts.bucket && !opts.dryRun && res.signalChunks) {
         d1ChunkStmts.push(
-          `DELETE FROM race_signal_chunks WHERE race_id = ${sqlStr(race.id)};`,
+          `DELETE FROM race_signal_chunks WHERE race_id = ${sqlString(race.id)};`,
         );
         for (const c of res.signalChunks) {
           d1ChunkStmts.push(
             `INSERT INTO race_signal_chunks (race_id, seq, name, line_count, from_ns, until_ns, raw_name, created_at) VALUES (${
-              sqlStr(race.id)
-            }, ${c.seq}, ${sqlStr(c.name)}, ${c.lines}, ${sqlStr(c.fromNs)}, ${
-              sqlStr(c.untilNs)
-            }, ${sqlStr(c.raw)}, ${
-              sqlStr(c.createdAt ?? new Date().toISOString())
+              sqlString(race.id)
+            }, ${c.seq}, ${sqlString(c.name)}, ${c.lines}, ${sqlNullableString(c.fromNs)}, ${
+              sqlNullableString(c.untilNs)
+            }, ${sqlNullableString(c.raw)}, ${
+              sqlString(c.createdAt ?? new Date().toISOString())
             });`,
           );
         }
@@ -193,15 +203,9 @@ const main = async () => {
     }
 
     if (d1ChunkStmts.length > 0) {
-      const sqlFile = join(tmpDir, "sync_signal_chunks.sql");
-      writeFileSync(sqlFile, d1ChunkStmts.join("\n") + "\n", "utf8");
-      execFileSync(
-        "npx",
-        ["wrangler", "d1", "execute", "nanotime", "--remote", "--file", sqlFile],
-        { stdio: "pipe" },
-      );
+      execRemoteD1(opts.d1, d1ChunkStmts.join("\n"));
       console.log(
-        `[d1:rem] Synced race_signal_chunks manifest for ${races.length} race(s).`,
+        `[d1:rem] Synced race_signal_chunks manifest for ${races.length} race(s) in ${opts.d1}.`,
       );
     }
 
@@ -214,7 +218,13 @@ const main = async () => {
   }
 };
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+const isDirectRun = () =>
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+
+if (isDirectRun()) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}

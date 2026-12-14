@@ -21,6 +21,14 @@ import {
 import { rawEmitChunkKey, signalChunkKey } from "../storage/signal_chunks.ts";
 import { SqliteStorage } from "../storage/sqlite.ts";
 
+import {
+  DEFAULT_BUCKET,
+  DEFAULT_D1,
+  DEFAULT_JURISDICTION,
+  DEFAULT_SQLITE,
+  REPO_ROOT,
+} from "./remote_cf.ts";
+
 const HELP = `Usage: nt prune [options]
 
 Find and optionally delete time signals (race_tag_signals, race_gate_signals,
@@ -36,6 +44,7 @@ Options:
   --remote            With --delete, also prune remote D1, delete stale R2 chunks,
                       and re-seed signal/meta snapshots for affected races
   --sqlite <path>     SQLite DB path (default: server/t0.db)
+  --d1 <name>         Cloudflare D1 database name for --remote (default: nanotime)
   --bucket <name>     R2 bucket name for --remote (default: nanotime)
   --jurisdiction <j>  R2 jurisdiction for --remote (default: eu)
   --json              Output NDJSON preview/summary records
@@ -57,6 +66,7 @@ interface CliOpts {
   doDelete: boolean;
   remote: boolean;
   sqlite: string;
+  d1: string;
   bucket: string;
   jurisdiction: string;
   asJson: boolean;
@@ -69,9 +79,10 @@ const parseArgs = (argv: string[]): CliOpts => {
     sampleLimit: 5,
     doDelete: false,
     remote: false,
-    sqlite: "server/t0.db",
-    bucket: "nanotime",
-    jurisdiction: "eu",
+    sqlite: DEFAULT_SQLITE,
+    d1: DEFAULT_D1,
+    bucket: DEFAULT_BUCKET,
+    jurisdiction: DEFAULT_JURISDICTION,
     asJson: false,
     yes: false,
   };
@@ -80,7 +91,7 @@ const parseArgs = (argv: string[]): CliOpts => {
     if (a === "-h" || a === "--help") {
       console.log(HELP);
       process.exit(0);
-    } else if (a === "--race") {
+    } else if (a === "--race" || a === "--race-id") {
       opts.raceId = argv[++i]?.trim();
     } else if (a === "--pad-days") {
       const n = Number(argv[++i]);
@@ -98,8 +109,10 @@ const parseArgs = (argv: string[]): CliOpts => {
       opts.doDelete = true;
     } else if (a === "--remote") {
       opts.remote = true;
-    } else if (a === "--sqlite") {
+    } else if (a === "--sqlite" || a === "--sqlite-path") {
       opts.sqlite = argv[++i];
+    } else if (a === "--d1") {
+      opts.d1 = argv[++i];
     } else if (a === "--bucket") {
       opts.bucket = argv[++i];
     } else if (a === "--jurisdiction") {
@@ -307,7 +320,7 @@ const createRemoteR2Bucket = (
     ];
     if (cc) args.push("--cache-control", cc);
     if (jurisdiction) args.push("--jurisdiction", jurisdiction);
-    execFileSync("npx", args, { stdio: "pipe" });
+    execFileSync("npx", args, { cwd: REPO_ROOT, stdio: "pipe" });
     log(`[r2:put] ${key.padEnd(58)} ${String(bytes).padStart(8)} B`);
   },
   async get() {
@@ -330,7 +343,7 @@ const deleteR2Object = (
     "--remote",
   ];
   if (jurisdiction) args.push("--jurisdiction", jurisdiction);
-  execFileSync("npx", args, { stdio: "pipe" });
+  execFileSync("npx", args, { cwd: REPO_ROOT, stdio: "pipe" });
   log(`[r2:del] ${key}`);
 };
 
@@ -381,7 +394,7 @@ const main = async () => {
         `SQLite (${opts.sqlite})`,
         ...(opts.remote
           ? [
-            "D1 (nanotime, remote)",
+            `D1 (${opts.d1}, remote)`,
             `R2 (${opts.bucket}, jurisdiction=${
               opts.jurisdiction || "default"
             }, remote)`,
@@ -446,12 +459,12 @@ const main = async () => {
               "wrangler",
               "d1",
               "execute",
-              "nanotime",
+              opts.d1,
               "--remote",
               "--file",
               deleteSqlFile,
             ],
-            { stdio: opts.asJson ? "pipe" : "inherit" },
+            { cwd: REPO_ROOT, stdio: opts.asJson ? "pipe" : "inherit" },
           );
           remoteD1Executed = true;
           log(`[d1]     Executed ${stmts.length} DELETE statement(s) on remote D1.`);
@@ -526,12 +539,12 @@ const main = async () => {
                   "wrangler",
                   "d1",
                   "execute",
-                  "nanotime",
+                  opts.d1,
                   "--remote",
                   "--file",
                   syncSqlFile,
                 ],
-                { stdio: opts.asJson ? "pipe" : "inherit" },
+                { cwd: REPO_ROOT, stdio: opts.asJson ? "pipe" : "inherit" },
               );
               log(
                 `[d1]     Synced updated race_signal_chunks manifest for ${localRes.affectedRaceIds.length} race(s).`,
@@ -546,7 +559,7 @@ const main = async () => {
       }
     } else if (localRes.affectedRaceIds.length > 0) {
       log(
-        `\nNote: local race_signal_chunks cleared for ${localRes.affectedRaceIds.length} race(s). Run \`nt r2 seed --only signal,meta --bucket nanotime --remote\` (or re-run with --remote) to update R2.`,
+        `\nNote: local race_signal_chunks cleared for ${localRes.affectedRaceIds.length} race(s). Run \`nt r2 seed --only signal,meta --remote\` (or re-run with --remote) to update R2.`,
       );
     }
 

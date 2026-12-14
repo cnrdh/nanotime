@@ -189,6 +189,7 @@ export const parseVerifyCliArgs = (
     const inlineVal = eqIdx >= 0 ? token.slice(eqIdx + 1) : undefined;
 
     switch (flag) {
+      case "--race":
       case "--race-id": {
         const { val, nextIdx } = takeValue(i, inlineVal, flag);
         config.raceId = val.trim();
@@ -219,6 +220,7 @@ export const parseVerifyCliArgs = (
         i = nextIdx;
         break;
       }
+      case "--sqlite":
       case "--sqlite-path": {
         const { val, nextIdx } = takeValue(i, inlineVal, flag);
         config.sqlitePath = val.trim();
