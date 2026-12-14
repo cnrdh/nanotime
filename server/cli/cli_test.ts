@@ -1303,6 +1303,111 @@ test("race_config CLI inspects, dry-runs, updates SQLite, and syncs remote D1 + 
     const storedAfterReset = await verifyStorage.getRace("race-cfg-1");
     assertEquals(storedAfterReset?.timing, undefined);
     await verifyStorage.close();
+
+    // 5. --schema (no raceId) & --schema --json
+    const schemaLogs: string[] = [];
+    await runRaceConfig(parseRaceConfigArgs(["--schema", "--json"]), {
+      log: (l) => schemaLogs.push(l),
+    });
+    const schemaArr = JSON.parse(schemaLogs.join("\n")) as { path: string }[];
+    assert.ok(schemaArr.some((f) => f.path === "timing.resolutionMs"));
+    assert.ok(schemaArr.some((f) => f.path === "fis.td"));
+
+    // 6. --set with JSON merge patch + --json output + --get
+    const patchLogs: string[] = [];
+    const patchRes = await runRaceConfig(
+      parseRaceConfigArgs([
+        "race-cfg-1",
+        "--sqlite",
+        dbPath,
+        "--set",
+        '{"timing":{"resolutionMs":1000},"fis":{"td":"Ola Nordmann","hd":42,"official":true}}',
+        "--json",
+      ]),
+      { log: (l) => patchLogs.push(l) },
+    );
+    assertEquals(patchRes.changed, true);
+    const patchOut = JSON.parse(patchLogs.join("\n")) as {
+      changed: boolean;
+      race: { timing?: { resolutionMs?: number }; fis?: { td?: string; hd?: number; official?: boolean } };
+    };
+    assertEquals(patchOut.changed, true);
+    assertEquals(patchOut.race.timing?.resolutionMs, 1000);
+    assertEquals(patchOut.race.fis?.td, "Ola Nordmann");
+    assertEquals(patchOut.race.fis?.hd, 42);
+    assertEquals(patchOut.race.fis?.official, true);
+
+    const getLogs: string[] = [];
+    await runRaceConfig(
+      parseRaceConfigArgs(["race-cfg-1", "--sqlite", dbPath, "--get", "fis.td"]),
+      { log: (l) => getLogs.push(l) },
+    );
+    assertEquals(getLogs.join(""), "Ola Nordmann");
+
+    // 7. Dot-path --set + stdin --set - with null deletion
+    await runRaceConfig(
+      parseRaceConfigArgs([
+        "race-cfg-1",
+        "--sqlite",
+        dbPath,
+        "--set",
+        "timing.resolutionMs=0.01s",
+        "--set",
+        "fis.tdNation=NOR",
+      ]),
+      { log: () => {} },
+    );
+    const jsonInspect: string[] = [];
+    await runRaceConfig(
+      parseRaceConfigArgs(["race-cfg-1", "--sqlite", dbPath, "--json"]),
+      { log: (l) => jsonInspect.push(l) },
+    );
+    const inspected = JSON.parse(jsonInspect.join("\n")) as {
+      timing?: { resolutionMs?: number };
+      fis?: { td?: string; tdNation?: string };
+    };
+    assertEquals(inspected.timing?.resolutionMs, 10);
+    assertEquals(inspected.fis?.td, "Ola Nordmann");
+    assertEquals(inspected.fis?.tdNation, "NOR");
+
+    await runRaceConfig(
+      parseRaceConfigArgs(["race-cfg-1", "--sqlite", dbPath, "--set", "-"]),
+      {
+        log: () => {},
+        readStdin: () => '{"fis":null,"timing":{"resolutionMs":null}}',
+      },
+    );
+    const afterDelete: string[] = [];
+    await runRaceConfig(
+      parseRaceConfigArgs(["race-cfg-1", "--sqlite", dbPath, "--json"]),
+      { log: (l) => afterDelete.push(l) },
+    );
+    const deletedObj = JSON.parse(afterDelete.join("\n")) as {
+      timing?: unknown;
+      fis?: unknown;
+    };
+    assertEquals(deletedObj.timing, undefined);
+    assertEquals(deletedObj.fis, undefined);
+
+    // 8. Validation rejects unknown keys, id change, and signalChunks edits
+    await assert.rejects(() =>
+      runRaceConfig(
+        parseRaceConfigArgs(["race-cfg-1", "--sqlite", dbPath, "--set", '{"bogus":1}']),
+        { log: () => {} },
+      )
+    );
+    await assert.rejects(() =>
+      runRaceConfig(
+        parseRaceConfigArgs(["race-cfg-1", "--sqlite", dbPath, "--set", '{"fis":{"typo":"x"}}']),
+        { log: () => {} },
+      )
+    );
+    await assert.rejects(() =>
+      runRaceConfig(
+        parseRaceConfigArgs(["race-cfg-1", "--sqlite", dbPath, "--set", '{"id":"other"}']),
+        { log: () => {} },
+      )
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

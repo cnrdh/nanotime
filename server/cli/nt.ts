@@ -14,7 +14,7 @@ Usage:
 Commands:
   nt dev [opts]             Start local dev servers (Node API + Vite app, or --cf)
   nt race list [opts]       List races in storage (ID, date, EQ ID, starters, dbUrl)
-  nt race config <id>       Inspect or update per-race timing config (e.g. --resolution 1s)
+  nt race config <id>       Get/set race config via JSON (--json, --get, --set, --schema)
   nt race delete <id>       Permanently delete a race (D1 + EU R2 + local SQLite; or --local)
   nt emit poll [opts]       Poll Emit API & match start gate into SQLite
   nt emit poll remote       Trigger remote Worker poll/sync
