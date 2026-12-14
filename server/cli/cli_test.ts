@@ -42,6 +42,10 @@ import {
   runVerifyCli,
 } from "./verify_eq.ts";
 import {
+  parseImportEqArgs,
+  runImportEqCli,
+} from "./import_eq.ts";
+import {
   formatResolutionLabel,
   parseRaceConfigArgs,
   parseResolutionValue,
@@ -1622,4 +1626,190 @@ test("CLI --env=production consistency: local by default, --env=production targe
   assertEquals(exitCode, 0);
   assert.ok(d1FlagSql.includes('"status":"DNS"'));
   assertEquals(flagR2Keys, ["v0/race/remote-only-race/startlist.ndjson"]);
+});
+
+test("nt eq import CLI parses args, imports metadata/flags/Emit, reuses race idempotently, and syncs prod D1/R2", async () => {
+  const def = parseImportEqArgs(["85443"]);
+  assertEquals(def.eqEventId, 85443);
+  assertEquals(def.env, "local");
+  assertEquals(def.pollEmit, true);
+  assertEquals(def.matchStartGate, true);
+  assertEquals(def.importFlags, false);
+
+  const prod = parseImportEqArgs([
+    "85443",
+    "--env=production",
+    "--flags",
+    "--no-emit",
+    "--json",
+  ]);
+  assertEquals(prod.env, "production");
+  assertEquals(prod.importFlags, true);
+  assertEquals(prod.pollEmit, false);
+  assertEquals(prod.json, true);
+  assertThrows(() => parseImportEqArgs(["85443", "--env=local", "--env=production"]));
+
+  const eqClient: EqMetadataClient = {
+    async getEvent() {
+      return {
+        UID: 85443,
+        Navn: "Adventsrennet Import Test",
+        Sted: "Storelva",
+        Arrangor: "Kvaløysletta Skilag",
+        TidsSone: "Europe/Oslo",
+        ForsteStart: "2026-12-12T11:00:00",
+        StoppTid: "2026-12-12T14:00:00",
+        Klasser: {
+          "1": { Navn: "K 17 år", Kjonn: "f" },
+        },
+        Puljer: {
+          "1": {
+            EtappeUID: 1,
+            Navn: "5 km",
+          },
+        },
+        Stasjoner: {
+          "1": {
+            Navn: "Mål",
+            Alias: "876200564248",
+            StasjonsOppsett: {
+              "1": {
+                EtappeUID: 1,
+                Er_stopp: true,
+                Navn: "Mål",
+                Sortering: 1,
+                Km: 5,
+              },
+            },
+          },
+        },
+      } satisfies EqEventInput;
+    },
+    async getContestants() {
+      return {
+        "101": {
+          Utover: { UID: 101, Fornavn: "Maren", Etternavn: "Berg", Land: { ISO2: "NO" } },
+          Startnummer: 1,
+          Pulje: { Navn: "5 km" },
+          Klasse: { Navn: "K 17 år", Kjonn: "f" },
+          Chips: "555001",
+          Status: { Navn: "Påmeldt", Visible: true },
+          EtappeDeltaker: { "1": { Starttid: "2026-12-12T11:00:00" } },
+        },
+        "102": {
+          Utover: { UID: 102, Fornavn: "Siri", Etternavn: "Dns", Land: { ISO2: "NO" } },
+          Startnummer: 2,
+          Pulje: { Navn: "5 km" },
+          Klasse: { Navn: "K 17 år", Kjonn: "f" },
+          Chips: "555002",
+          Status: { Navn: "DNS", Visible: true },
+          EtappeDeltaker: { "1": { Starttid: "2026-12-12T11:00:30" } },
+        },
+      } as unknown as Record<string, EqContestantInput>;
+    },
+  };
+
+  let fetchedPages = 0;
+  const transport: EmitTransport = {
+    async fetchPage(url) {
+      fetchedPages += 1;
+      const list = fetchedPages === 1
+        ? [
+          makeBpIncident({
+            id: 1001,
+            serial: 876200564,
+            incidentNumber: 1,
+            code: 248,
+            fField: "0-1 11:00:00.500",
+            zDateTime: "2026-12-12 11:00:00",
+          }),
+          makeBmIncident({
+            id: 1002,
+            serial: 876200564,
+            incidentNumber: 2,
+            tag: 555001,
+            code: 248,
+            eTime: "11:15:00.500",
+            zDateTime: "2026-12-12 11:15:01",
+          }),
+        ]
+        : [];
+      return {
+        Incidents: list,
+        NextRequest: url,
+        NextSet: `set-${fetchedPages}`,
+      } as unknown as EmitIncidentApiV1;
+    },
+  };
+
+  const storage = new InMemoryStorage();
+  const afterRace = Temporal.Instant.from("2026-12-12T15:00:00Z");
+
+  // 1. First import: creates race, syncs flags, polls Emit, matches start gate, computes finisher
+  const r1 = await runImportEqCli(parseImportEqArgs(["85443", "--flags"]), {
+    storage,
+    eqClient,
+    transport,
+    now: afterRace,
+    log: () => {},
+  });
+  assertEquals(r1.exitCode, 0);
+  assertExists(r1.summary);
+  assertEquals(r1.summary.reusedExistingRace, false);
+  assertEquals(r1.summary.starters, 2);
+  assertEquals(r1.summary.flagsApplied, 1);
+  assertEquals(r1.summary.emitPolled, true);
+  assertEquals(r1.summary.tagSignalsInserted, 1);
+  assertEquals(r1.summary.gateSignalsInserted, 1);
+  assertEquals(r1.summary.gatesMatched, 1);
+  assertEquals(r1.summary.finishers, 1);
+
+  const raceId = r1.summary.raceId;
+  const ath2 = (await storage.listRaceAthletes(raceId)).find((a) => a.id === "102");
+  assertEquals(ath2?.status, "DNS");
+
+  // 2. Second import with --env=production reuses same raceId idempotently & syncs R2 + D1
+  const r2Keys: string[] = [];
+  let d1Sql = "";
+  const r2 = await runImportEqCli(
+    parseImportEqArgs(["85443", "--env=production", "--json"]),
+    {
+      storage,
+      eqClient,
+      transport,
+      now: afterRace,
+      log: () => {},
+      remoteR2Bucket: {
+        async put(k) {
+          r2Keys.push(k);
+        },
+        async get() {
+          return null;
+        },
+      },
+      execRemoteD1: (_d1, sql) => {
+        d1Sql = sql;
+      },
+    },
+  );
+  assertEquals(r2.exitCode, 0);
+  assertExists(r2.summary);
+  assertEquals(r2.summary.raceId, raceId);
+  assertEquals(r2.summary.reusedExistingRace, true);
+  assertEquals(r2.summary.syncedToD1, true);
+  assert.ok(r2Keys.some((k) => k.endsWith("/meta.json")));
+  assert.ok(r2Keys.some((k) => k.includes("/signal/")));
+  assert.ok(d1Sql.includes("INSERT INTO races"));
+  assert.ok(d1Sql.includes("INSERT INTO race_signal_chunks"));
+
+  // 3. Upcoming race automatically skips Emit polling
+  const beforeRace = Temporal.Instant.from("2026-12-12T08:00:00Z");
+  const r3 = await runImportEqCli(parseImportEqArgs(["85443"]), {
+    storage,
+    eqClient,
+    transport,
+    now: beforeRace,
+    log: () => {},
+  });
+  assertEquals(r3.summary?.emitPolled, false);
 });

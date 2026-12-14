@@ -22,6 +22,7 @@ Commands (all default to --env=local; pass --env=production for Cloudflare D1/R2
   nt prune [--delete --env=production]  Preview & delete out-of-range signals/raw incidents
   nt r2 seed [--env=production]         Seed per-race snapshots to local dir/R2, or EU R2 in prod
   nt d1 export [opts]                   Export local SQLite to D1 SQL dump
+  nt eq import <id> [--env=production]  Import race (metadata, startlist, Emit) from EQ Timing
   nt eq verify [opts]                   Compare Nanotime results against EQ Timing
   nt elitetiming import <id>            Import a race (startlist + splits) from EliteTiming/NSF
   nt elitetiming verify [opts]          Compare Nanotime results against EliteTiming/NSF
@@ -31,6 +32,7 @@ Examples:
   nt race config --schema
   nt race config 01m9kc47jfktztms0x6rgpv8h7 --set timing.resolution=1 --env=production
   nt race delete 01m9ntfpvqad5n15c4fk35ezmk --env=production
+  nt eq import 85443 --env=production
   nt emit poll --eq-event 85443 --match-start-gate
   nt emit poll --env=production --once
   nt flag --race 01m9kc47jfktztms0x6rgpv8h7 --bib 25 --set DNS --env=production
@@ -105,6 +107,13 @@ const resolveRoute = (argv: string[]): Route | null => {
         `Unknown ${cmd} subcommand: ${sub ?? "(none)"}. Try: nt elitetiming import <id> | nt elitetiming verify --help`,
       );
     case "eq":
+      if (sub === "import") {
+        return {
+          script: resolve(cliDir, "import_eq.ts"),
+          cwd: repoRoot,
+          rest: tail,
+        };
+      }
       if (sub === "verify") {
         return {
           script: resolve(cliDir, "verify_eq.ts"),
@@ -112,7 +121,9 @@ const resolveRoute = (argv: string[]): Route | null => {
           rest: tail,
         };
       }
-      throw new Error(`Unknown eq subcommand: ${sub ?? "(none)"}. Try: nt eq verify --help`);
+      throw new Error(
+        `Unknown eq subcommand: ${sub ?? "(none)"}. Try: nt eq import <id> | nt eq verify --help`,
+      );
     case "verify":
       return {
         script: resolve(cliDir, "verify_eq.ts"),
