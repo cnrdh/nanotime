@@ -945,8 +945,6 @@ const resultRow = (
   const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
     ? formatFlagLabel(resultStatus, lang)
     : null;
-  const clockTip = formatClockTooltip(clockTime);
-  const timeTip = [speedPace, clockTip].filter(Boolean).join(" · ");
   return html`
     <div
       class="t0-athlete-card"
@@ -971,12 +969,12 @@ const resultRow = (
       </div>
       <div
         class="mono ${!used ? "text-muted-foreground" : ""}"
-        title="${timeTip}"
+        title="${speedPace}"
         style="display: grid; justify-items: end; gap: 0.08rem; font-variant-numeric: tabular-nums;"
       >
-        <span class="text-sm sm:text-base ${behind ? "t0-result-time-sub" : ""}">${used ? formatDurationAtResolution(used, resolution) : flagLabel ?? ""}</span>
+        <span class="text-sm sm:text-base font-normal ${behind ? "t0-result-time-sub" : ""}">${used ? formatDurationAtResolution(used, resolution) : flagLabel ?? ""}</span>
         ${behind
-          ? html`<span class="text-sm sm:text-base t0-result-behind">${behind}</span>`
+          ? html`<span class="text-sm sm:text-base font-normal t0-result-behind">${behind}</span>`
           : null}
         ${gapInfographic(pctInfo, speedPace)}
       </div>
@@ -1011,8 +1009,6 @@ const resultCompactRow = (
   const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
     ? formatFlagLabel(resultStatus, lang)
     : null;
-  const clockTip = formatClockTooltip(clockTime);
-  const timeTip = [speedPace, clockTip].filter(Boolean).join(" · ");
   const behindTip = pctInfo && !pctInfo.isLeader
     ? [pctInfo.label, speedPace].filter(Boolean).join(" · ")
     : "";
@@ -1037,15 +1033,15 @@ const resultCompactRow = (
         ${country ? flagIcon(country) : null} ${clubText || (country ? countryName(country, lang) : "")}
       </td>
       <td
-        class="mono t0-col-num t0-col-nowrap t0-result-behind"
+        class="mono t0-col-num t0-col-nowrap font-normal t0-result-behind"
         title="${behindTip}"
         style="font-variant-numeric: tabular-nums;"
       >
         ${behind ?? ""}
       </td>
       <td
-        class="mono t0-col-num t0-col-nowrap ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : ""}"
-        title="${timeTip}"
+        class="mono t0-col-num t0-col-nowrap font-normal ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : ""}"
+        title="${speedPace}"
         style="font-variant-numeric: tabular-nums;"
       >
         ${used ? formatDurationAtResolution(used, resolution) : flagLabel ?? ""}
@@ -1277,11 +1273,12 @@ const renderAllStationsTable = ({
                   const st = standingsByCol[colIdx]?.get(row.id) ?? null;
                   const isFinishCol = col.role === "finish";
                   if (isFinishCol) {
-                    const clockTip = formatClockTooltip(st?.clockTime ?? row.clockTime);
+                    const km = resolveResultKm(race, row.group, "");
+                    const speedPace = formatSpeedPace(used, km, lang);
                     return html`
                       <td
-                        class="mono t0-col-num t0-col-nowrap ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : "font-medium"}"
-                        title="${clockTip}"
+                        class="mono t0-col-num t0-col-nowrap font-normal ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : ""}"
+                        title="${speedPace}"
                         style="font-variant-numeric: tabular-nums;"
                       >
                         ${used ? formatDurationAtResolution(used, resolution) : flagLabel ?? ""}
@@ -1291,10 +1288,8 @@ const renderAllStationsTable = ({
                   if (!st) {
                     return html`<td class="mono t0-col-num t0-col-nowrap"></td>`;
                   }
-                  const tip = [
-                    formatClockTooltip(st.clockTime),
-                    st.behind ?? "",
-                  ].filter(Boolean).join(" · ");
+                  const splitSpeed = formatSpeedPace(st.elapsed, col.km ?? null, lang);
+                  const tip = [splitSpeed, st.behind ?? ""].filter(Boolean).join(" · ");
                   return html`
                     <td
                       class="mono t0-col-num t0-col-nowrap"
@@ -1317,7 +1312,7 @@ const renderAllStationsTable = ({
                   `;
                 })}
                 <td
-                  class="mono t0-col-num t0-col-nowrap t0-result-behind"
+                  class="mono t0-col-num t0-col-nowrap font-normal t0-result-behind"
                   style="font-variant-numeric: tabular-nums;"
                 >
                   ${behind ?? ""}
