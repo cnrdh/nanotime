@@ -99,7 +99,7 @@ Options:
   --race, --race-id <id>          Existing race ID to update/re-import (auto-reuses matching eqEventId if omitted)
   --new                           Force creating a new race ID even if eqEventId already exists in storage
   --only-with-bib                 Skip contestants without a bib number
-  --flags                         Also import DNS/DNF/DSQ/LPD flags from EQ Contestants metadata (never copies EQ times)
+  --no-flags                      Skip importing DNS/DNF/DSQ/LPD flags from EQ Contestants metadata
   --no-emit                       Import race metadata + startlist only (skip Emit API polling)
   --emit-serial <n[,n2...]>       Additional Emit station serial(s) to poll (comma-separated or repeated)
   --from <YYYY-MM-DD|ISO>         Override Emit MinDate cursor (defaults to race start date)
@@ -116,7 +116,8 @@ Options:
 Examples:
   nt eq import 85443
   nt eq import 85443 --no-emit
-  nt eq import 85443 --flags --env=production
+  nt eq import 85443 --env=production
+  nt eq import 85443 --no-flags --env=production
   nt eq import 85443 --race 01m9kc47jfktztms0x6rgpv8h7 --env=production
 `;
 
@@ -143,7 +144,7 @@ export const parseImportEqArgs = (argv: string[]): ImportEqCliConfig => {
   let from: string | undefined;
   let matchStartGate = true;
   let maxGateDeviationMs: number | undefined;
-  let importFlags = false;
+  let importFlags = true;
   let d1 = DEFAULT_D1;
   let bucket = DEFAULT_BUCKET;
   let jurisdiction = DEFAULT_JURISDICTION;
@@ -207,6 +208,10 @@ export const parseImportEqArgs = (argv: string[]): ImportEqCliConfig => {
     }
     if (a === "--flags") {
       importFlags = true;
+      continue;
+    }
+    if (a === "--no-flags") {
+      importFlags = false;
       continue;
     }
     if (a === "--no-emit") {

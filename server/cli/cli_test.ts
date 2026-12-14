@@ -1634,17 +1634,17 @@ test("nt eq import CLI parses args, imports metadata/flags/Emit, reuses race ide
   assertEquals(def.env, "local");
   assertEquals(def.pollEmit, true);
   assertEquals(def.matchStartGate, true);
-  assertEquals(def.importFlags, false);
+  assertEquals(def.importFlags, true);
 
   const prod = parseImportEqArgs([
     "85443",
     "--env=production",
-    "--flags",
+    "--no-flags",
     "--no-emit",
     "--json",
   ]);
   assertEquals(prod.env, "production");
-  assertEquals(prod.importFlags, true);
+  assertEquals(prod.importFlags, false);
   assertEquals(prod.pollEmit, false);
   assertEquals(prod.json, true);
   assertThrows(() => parseImportEqArgs(["85443", "--env=local", "--env=production"]));
@@ -1745,8 +1745,8 @@ test("nt eq import CLI parses args, imports metadata/flags/Emit, reuses race ide
   const storage = new InMemoryStorage();
   const afterRace = Temporal.Instant.from("2026-12-12T15:00:00Z");
 
-  // 1. First import: creates race, syncs flags, polls Emit, matches start gate, computes finisher
-  const r1 = await runImportEqCli(parseImportEqArgs(["85443", "--flags"]), {
+  // 1. First import: creates race, syncs flags by default, polls Emit, matches start gate, computes finisher
+  const r1 = await runImportEqCli(parseImportEqArgs(["85443"]), {
     storage,
     eqClient,
     transport,
