@@ -1898,6 +1898,7 @@ t0-debug-details {
   grid-auto-flow: column;
   align-items: center;
   gap: 0.35rem;
+  margin-block: 0.12rem;
   font-variant-numeric: tabular-nums;
 }
 

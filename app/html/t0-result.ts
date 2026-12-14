@@ -900,7 +900,16 @@ const gapInfographic = (
   const pctText = pctInfo.isLeader ? "+0%" : pctInfo.label;
   const title = speedPace ? `${pctText} · ${speedPace}` : pctText;
   return html`
-    <span class="t0-gap-meter" title="${title}" aria-label="${title}">
+    <span
+      class="t0-gap-meter"
+      role="meter"
+      aria-valuemin="0"
+      aria-valuemax="100"
+      aria-valuenow="${Math.round(fillPct)}"
+      aria-valuetext="${title}"
+      aria-label="${title}"
+      title="${title}"
+    >
       <span class="t0-gap-track" aria-hidden="true">
         <span class="t0-gap-fill" style="width: ${fillPct.toFixed(1)}%;"></span>
       </span>
@@ -973,10 +982,10 @@ const resultRow = (
         style="display: grid; justify-items: end; gap: 0.08rem; font-variant-numeric: tabular-nums;"
       >
         <span class="text-sm sm:text-base font-normal ${behind ? "t0-result-time-sub" : ""}">${used ? formatDurationAtResolution(used, resolution) : flagLabel ?? ""}</span>
+        ${gapInfographic(pctInfo, speedPace)}
         ${behind
           ? html`<span class="text-sm sm:text-base font-normal t0-result-behind">${behind}</span>`
           : null}
-        ${gapInfographic(pctInfo, speedPace)}
       </div>
     </div>
   `;
