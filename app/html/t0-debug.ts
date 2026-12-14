@@ -13,7 +13,14 @@ import { formatDurationHhMmSs } from "../helpers/duration.ts";
 import { t } from "../helpers/language.ts";
 import { chipCheck, raceSearchBox } from "./filter_bar.ts";
 import type { Race, Starter } from "t0/server/types.ts";
-import type { RaceSignalEvent } from "t0/server/timing/signal_event.ts";
+import {
+  type GateKind,
+  type GateState,
+  isLegacyRawChunkRef,
+  type RaceSignalEvent,
+  resolveGateChannel,
+  signalDevice,
+} from "t0/server/timing/signal_event.ts";
 import {
   clockFromNs,
   resolveStationInfo,
@@ -45,7 +52,7 @@ interface DebugRowItem {
   athlete: Starter | null;
   used: string | null;
   deltaMs: number | null;
-  gatePort?: [number, number];
+  gateChannel?: { gate: GateKind; state: GateState };
   rawRef?: string;
   event: RaceSignalEvent;
 }
@@ -58,11 +65,41 @@ const shortEventId = (ev: RaceSignalEvent): string => {
   return ev.id.length > 10 ? ev.id.slice(-8) : ev.id;
 };
 
-const describeGatePort = (port: [number, number]): string => {
-  const [g, s] = port;
-  const gateKind = g === 0 ? "Start gate" : g === 1 ? "Finish gate" : `Port ${g}`;
-  const stateText = s === 1 ? "closed" : "open";
-  return `${gateKind} ${stateText} (${g}-${s})`;
+const describeGateChannel = (
+  ch: { gate: GateKind; state: GateState },
+): string => {
+  const gateKind = ch.gate === "start"
+    ? "Start gate"
+    : ch.gate === "finish"
+    ? "Finish gate"
+    : "Aux gate";
+  return `${gateKind} ${ch.state}`;
+};
+
+const extractEmitColumns = (
+  ev: RaceSignalEvent,
+): { code: string; seq: string } => {
+  let code = "code" in ev && ev.code !== undefined ? String(ev.code) : "";
+  let seq = "seq" in ev && ev.seq !== undefined ? String(ev.seq) : "";
+  if (
+    (!code || !seq) &&
+    ev.src === "emit" &&
+    ev.raw &&
+    !isLegacyRawChunkRef(ev.raw)
+  ) {
+    try {
+      const parsed = parseEmitText(ev.raw) as unknown as Record<string, unknown>;
+      if (!code && typeof parsed.C === "number" && Number.isSafeInteger(parsed.C)) {
+        code = String(parsed.C);
+      }
+      if (!seq && typeof parsed.M === "number" && Number.isSafeInteger(parsed.M)) {
+        seq = String(parsed.M);
+      }
+    } catch {
+      // Ignore parse errors on malformed raw lines
+    }
+  }
+  return { code, seq };
 };
 
 const shouldExpandByDefault = (row: DebugRowItem): boolean =>
@@ -217,7 +254,9 @@ const buildDebugRows = (
     const clock = clockFromNs(nsBig, tz);
 
     if (ev.op === "gate") {
-      const st = resolveStationInfo(race, ev.timer);
+      const dev = signalDevice(ev) ?? "";
+      const st = resolveStationInfo(race, dev);
+      const { code, seq } = extractEmitColumns(ev);
       const matchedAth = byStartNs.get(nsBig) ?? null;
       let deltaMs: number | null = null;
       if (matchedAth) {
@@ -231,16 +270,16 @@ const buildDebugRows = (
         isNew,
         phase: "gate",
         timeText: clock,
-        serial: ev.timer ?? "",
-        code: ev.code !== undefined ? String(ev.code) : "",
+        serial: dev,
+        code,
         stationName: st.name,
-        seq: ev.seq ?? "",
+        seq,
         eventIdLabel: shortEventId(ev),
         chip: "",
         athlete: matchedAth,
         used: null,
         deltaMs,
-        gatePort: ev.port,
+        gateChannel: resolveGateChannel(ev),
         rawRef: ev.raw,
         event: ev,
       });
@@ -252,7 +291,9 @@ const buildDebugRows = (
         (ev.bib !== undefined ? byBib.get(ev.bib) : undefined) ??
         (ev.tag ? byTag.get(ev.tag) : undefined) ??
         null;
-      const st = resolveStationInfo(race, ev.timer, ev.station);
+      const dev = signalDevice(ev);
+      const st = resolveStationInfo(race, dev, ev.station);
+      const { code, seq } = extractEmitColumns(ev);
 
       let phase: DebugPhase = "pass";
       let used: string | null = null;
@@ -287,10 +328,10 @@ const buildDebugRows = (
         isNew,
         phase,
         timeText: clock,
-        serial: ev.timer ?? ev.station ?? ev.src,
-        code: ev.code !== undefined ? String(ev.code) : "",
+        serial: dev ?? ev.station ?? ev.src,
+        code,
         stationName: st.name,
-        seq: ev.seq ?? "",
+        seq,
         eventIdLabel: shortEventId(ev),
         chip: ev.tag ?? "",
         athlete: ath,
@@ -303,17 +344,19 @@ const buildDebugRows = (
     }
 
     if (ev.op === "raw") {
-      const st = ev.timer ? resolveStationInfo(race, ev.timer) : null;
+      const dev = signalDevice(ev);
+      const st = dev ? resolveStationInfo(race, dev) : null;
       const ath = ev.tag ? byTag.get(ev.tag) ?? null : null;
+      const { code, seq } = extractEmitColumns(ev);
       rows.push({
         id: ev.id,
         isNew,
         phase: "invalid",
         timeText: clock,
-        serial: ev.timer ?? "",
-        code: ev.code !== undefined ? String(ev.code) : "",
+        serial: dev ?? "",
+        code,
         stationName: st?.name ?? "",
-        seq: ev.seq ?? "",
+        seq,
         eventIdLabel: shortEventId(ev),
         chip: ev.tag ?? "",
         athlete: ath,
@@ -377,7 +420,9 @@ class T0DebugDetails extends LitElement {
     const row = this.row;
     if (!row) return null;
     const ath = row.athlete;
-    const gateSummary = row.gatePort ? describeGatePort(row.gatePort) : "";
+    const gateSummary = row.gateChannel
+      ? describeGateChannel(row.gateChannel)
+      : "";
     const rawInfo = this.open || (!ath && !gateSummary)
       ? this.resolveRaw(row)
       : { line: null, loading: false };
@@ -572,6 +617,9 @@ export class T0Debug extends LitElement {
 
   #resolveRawLine(row: DebugRowItem): { line: string | null; loading: boolean } {
     if (row.rawRef) {
+      if (!isLegacyRawChunkRef(row.rawRef)) {
+        return { line: row.rawRef, loading: false };
+      }
       const match = row.rawRef.match(/^raw\/emit\/([\w.-]+)#L(\d+)$/);
       if (match) {
         const [, chunkName, lineStr] = match;
@@ -616,7 +664,7 @@ export class T0Debug extends LitElement {
         row.athlete?.gn,
         row.athlete?.fn,
         row.athlete?.cat,
-        row.gatePort ? describeGatePort(row.gatePort) : "",
+        row.gateChannel ? describeGateChannel(row.gateChannel) : "",
         row.event.by,
         row.event.note,
         row.rawRef,

@@ -11,9 +11,10 @@ import {
   getRaceLifecycleStatus,
 } from "../storage/signal_chunks.ts";
 import type { StorageBackend } from "../storage/types.ts";
-import type {
-  RaceSignalEvent,
-  SignalSource,
+import {
+  type RaceSignalEvent,
+  SIGNAL_EVENT_VERSION,
+  type SignalSource,
 } from "../timing/signal_event.ts";
 import type { StarterStatusFlag } from "../types.ts";
 import {
@@ -167,6 +168,7 @@ const VALID_SOURCES = new Set<SignalSource>([
   "camera",
   "manual",
   "photocell",
+  "ble",
   "rfid",
   "system",
 ]);
@@ -236,7 +238,7 @@ export const createAppendSignalEventHandler = (
       : genId();
 
     const base = {
-      v: 1 as const,
+      v: SIGNAL_EVENT_VERSION,
       id,
       ns: nsRaw,
       at,
@@ -256,13 +258,18 @@ export const createAppendSignalEventHandler = (
           message: "pass event requires athleteId or tag",
         });
       }
+      const device = typeof body.device === "string" && body.device.trim()
+        ? body.device.trim()
+        : typeof body.timer === "string" && body.timer.trim()
+        ? body.timer.trim()
+        : undefined;
       event = {
         ...base,
         op: "pass",
         ...(athleteId ? { athleteId } : {}),
         ...(tag ? { tag } : {}),
         ...(typeof body.bib === "number" ? { bib: body.bib } : {}),
-        ...(typeof body.timer === "string" ? { timer: body.timer.trim() } : {}),
+        ...(device ? { device } : {}),
         ...(typeof body.station === "string"
           ? { station: body.station.trim() }
           : {}),

@@ -229,7 +229,7 @@ export const buildRaceDualChunks = async (
 
   const size = Math.max(1, maxLinesPerChunk);
 
-  // 1. Build byte-identical raw/emit chunks & link each interpreted Emit event to `raw/emit/<name>#L<n>`
+  // 1. Build byte-identical cold raw/emit archive chunks & interpret each line as a self-contained v0 signal event
   const rawChunks: { seq: number; name: string; body: string }[] = [];
   const allEvents: RaceSignalEvent[] = [];
 
@@ -240,10 +240,8 @@ export const buildRaceDualChunks = async (
     const rawName = await formatChunkName(seq, body, "txt");
     rawChunks.push({ seq, name: rawName, body });
 
-    for (let lineIdx = 0; lineIdx < slice.length; lineIdx++) {
-      const entry = slice[lineIdx];
+    for (const entry of slice) {
       const ev = emitLineToSignalEvent(entry.rawLine, timeZone, {
-        rawRef: `raw/emit/${rawName}#L${lineIdx + 1}`,
         recordedAt: entry.recordedAt,
         serverTimeStamp: entry.serverTimeStamp,
         fallbackNs: entry.ns,
@@ -371,9 +369,8 @@ export const appendLiveSignalChunk = async (
     rawName = await formatChunkName(nextSeq, rawBody, "txt");
     const recordedAt = new Date().toISOString();
     const fallbackNowNs = Temporal.Now.instant().epochNanoseconds;
-    for (let i = 0; i < cleanedRaw.length; i++) {
-      const ev = emitLineToSignalEvent(cleanedRaw[i], timeZone, {
-        rawRef: `raw/emit/${rawName}#L${i + 1}`,
+    for (const rawLine of cleanedRaw) {
+      const ev = emitLineToSignalEvent(rawLine, timeZone, {
         recordedAt,
         fallbackNs: fallbackNowNs,
         includeRawFallback: true,

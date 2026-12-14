@@ -432,8 +432,11 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
     );
     const ev0 = emitLineToSignalEvent(synth0, tz);
     assert.ok(ev0 && ev0.op === "pass");
+    assert.equal(ev0.v, 0);
     assert.equal(ev0.id, "emit:876200564:4242");
-    assert.equal(ev0.seq, "0");
+    assert.equal(ev0.device, "876200564");
+    assert.equal(ev0.raw, synth0);
+    assert.equal(parseEmitText(ev0.raw!).M, 0);
 
     // seq === 0n without numeric id must not emit !0
     const synthNoId = synthesizeEmitTagLine(

@@ -1,7 +1,11 @@
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
-import { compareSignalEvents, type RaceSignalEvent } from "../timing/signal_event.ts";
+import {
+  compareSignalEvents,
+  type RaceSignalEvent,
+  signalActor,
+} from "../timing/signal_event.ts";
 import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
   EmitIncidentRecord,
@@ -919,7 +923,7 @@ export class D1Storage implements StorageBackend {
         event.ns,
         event.at,
         event.op,
-        event.by,
+        signalActor(event),
         event.src,
         JSON.stringify(event),
       )

@@ -3,28 +3,36 @@ import { timeSignalFromEmit } from "../ingest/emit/to_time_signal.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
 import type { StarterStatusFlag } from "../types.ts";
 
+export const SIGNAL_EVENT_VERSION = 0 as const;
+
 export type SignalSource =
   | "emit"
   | "camera"
   | "manual"
   | "photocell"
+  | "ble"
   | "rfid"
   | "system";
 
+export type GateKind = "start" | "finish" | "aux";
+export type GateState = "open" | "closed";
+
 export interface SignalEventBase {
-  /** Schema version. */
-  v: 1;
+  /** Schema version (`0` = pre-1.0 generic time signal; `1` = legacy Emit-shaped v1). */
+  v: 0 | 1;
   /** Unique immutable event identifier (hardware ID or ULID). */
   id: string;
   /** Event effective timestamp in Unix epoch nanoseconds (decimal string for BigInt safety). */
   ns: string;
   /** ISO-8601 UTC timestamp when this event was recorded/entered. */
   at: string;
-  /** Attribution / blame: e.g. `"emit:876200564"` or operator email `"operator@example.com"`. */
-  by: string;
   /** Signal source category. */
   src: SignalSource;
-  /** Optional reference to byte-identical raw source line, e.g. `"raw/emit/000001-a1b2c3d4e5f6.txt#L12"`. */
+  /** Hardware device / timer serial (e.g. `"876200564"`, `"camera-1"`). */
+  device?: string;
+  /** Operator / actor attribution (omitted when redundant with `src` + `device`). */
+  by?: string;
+  /** Verbatim inline raw source message (or legacy `"raw/emit/<chunk>#L<n>"` ref on v1 chunks). */
   raw?: string;
   /** Optional operator/audit note explaining manual edit or correction. */
   note?: string;
@@ -32,28 +40,36 @@ export interface SignalEventBase {
 
 export interface PassSignalEvent extends SignalEventBase {
   op: "pass";
-  /** Hardware timer/station serial or logical station ID (`"finish"`, `"876200564"`, etc.). */
-  timer?: string;
   /** Logical station role or name when entered directly (`"finish"`, `"pass"`, etc.). */
   station?: string;
-  /** Transponder/chip ID (when from chip reader). */
+  /** Transponder/chip/BLE tag ID (when from a tag reader). */
   tag?: string;
   /** Athlete ID (when entered directly from camera/manual without a chip). */
   athleteId?: string;
   /** Athlete bib (informational / fallback when entered manually). */
   bib?: number;
-  /** Emit post code (e.g. 248 for finish). */
+  /** @deprecated Legacy v1 alias for `device`. */
+  timer?: string;
+  /** @deprecated Legacy v1 Emit post code (lives inside `raw` in v0). */
   code?: number;
-  /** Hardware message sequence number. */
+  /** @deprecated Legacy v1 hardware sequence number (lives inside `raw` in v0). */
   seq?: string;
 }
 
 export interface GateSignalEvent extends SignalEventBase {
   op: "gate";
-  timer: string;
-  port: [number, number];
-  code: number;
-  seq: string;
+  /** Logical gate channel (`"start"`, `"finish"`, or `"aux"`). */
+  gate?: GateKind;
+  /** Gate contact/beam state (`"open"` or `"closed"`). */
+  state?: GateState;
+  /** @deprecated Legacy v1 alias for `device`. */
+  timer?: string;
+  /** @deprecated Legacy v1 Emit `[gate, status]` tuple (replaced by `gate` + `state` in v0). */
+  port?: [number, number];
+  /** @deprecated Legacy v1 Emit post code (lives inside `raw` in v0). */
+  code?: number;
+  /** @deprecated Legacy v1 hardware sequence number (lives inside `raw` in v0). */
+  seq?: string;
 }
 
 export interface StartOverrideEvent extends SignalEventBase {
@@ -84,16 +100,16 @@ export interface VoidSignalEvent extends SignalEventBase {
 
 export interface RawSignalEvent extends SignalEventBase {
   op: "raw";
-  /** Hardware timer/station serial if extractable from the raw line. */
-  timer?: string;
   /** Transponder/chip ID if extractable. */
   tag?: string;
-  /** Emit post code if extractable. */
-  code?: number;
-  /** Hardware message sequence number if extractable. */
-  seq?: string;
   /** Diagnostic reason why this line was archived raw instead of parsed as pass/gate. */
   reason?: string;
+  /** @deprecated Legacy v1 alias for `device`. */
+  timer?: string;
+  /** @deprecated Legacy v1 Emit post code. */
+  code?: number;
+  /** @deprecated Legacy v1 hardware sequence number. */
+  seq?: string;
 }
 
 export type RaceSignalEvent =
@@ -104,6 +120,37 @@ export type RaceSignalEvent =
   | FlagChangeEvent
   | VoidSignalEvent
   | RawSignalEvent;
+
+export const emitPortToGate = (
+  port: readonly [number, number],
+): { gate: GateKind; state: GateState } => ({
+  gate: port[0] === 0 ? "start" : port[0] === 1 ? "finish" : "aux",
+  state: port[1] === 1 ? "closed" : "open",
+});
+
+export const resolveGateChannel = (
+  ev: Pick<GateSignalEvent, "gate" | "state" | "port">,
+): { gate: GateKind; state: GateState } => {
+  if (ev.gate && ev.state) {
+    return { gate: ev.gate, state: ev.state };
+  }
+  if (ev.port) {
+    return emitPortToGate(ev.port);
+  }
+  return { gate: ev.gate ?? "aux", state: ev.state ?? "open" };
+};
+
+export const signalDevice = (ev: RaceSignalEvent): string | undefined =>
+  ev.device ?? ("timer" in ev ? ev.timer : undefined);
+
+export const signalActor = (ev: RaceSignalEvent): string => {
+  if (ev.by) return ev.by;
+  const dev = signalDevice(ev);
+  return dev ? `${ev.src}:${dev}` : ev.src;
+};
+
+export const isLegacyRawChunkRef = (raw: string | undefined): boolean =>
+  Boolean(raw && /^raw\/emit\/[\w.-]+#L\d+$/.test(raw));
 
 export const compareSignalEvents = (
   a: Pick<RaceSignalEvent, "ns" | "id" | "at">,
@@ -213,7 +260,8 @@ export const emitLineToSignalEvent = (
   rawLine: string,
   timeZone: string,
   opts: {
-    rawRef?: string;
+    /** Inline verbatim raw string override; defaults to `rawLine.trim()`. Pass `false` to omit. */
+    raw?: string | false;
     recordedAt?: string;
     serverTimeStamp?: string;
     fallbackNs?: bigint;
@@ -222,6 +270,7 @@ export const emitLineToSignalEvent = (
 ): PassSignalEvent | GateSignalEvent | RawSignalEvent | null => {
   const trimmed = rawLine.trim();
   if (!trimmed) return null;
+  const rawField = opts.raw === false ? undefined : (opts.raw ?? trimmed);
   let parsedObj: Record<string, unknown> | null = null;
   let sig: TimeSignal | GateSignal | null = null;
   try {
@@ -247,7 +296,6 @@ export const emitLineToSignalEvent = (
     const unitId = numField("Y");
     const seqNum = numField("M");
     const tagNum = numField("N");
-    const codeNum = numField("C");
     const msgType = typeof parsedObj?.B === "string" ? parsedObj.B.trim() : "";
 
     let reason = "unparsed-emit";
@@ -259,49 +307,43 @@ export const emitLineToSignalEvent = (
       reason = `unknown-type:${msgType}`;
     }
 
-    const timer = unitId !== undefined && unitId > 0 ? String(unitId) : undefined;
-    const by = timer ? `emit:${timer}` : "emit:raw";
+    const device = unitId !== undefined && unitId > 0
+      ? String(unitId)
+      : undefined;
     const id = emitId !== undefined && emitId > 0
-      ? `emit:${timer ?? "raw"}:${emitId}`
-      : `emit:${timer ?? "raw"}:raw:${seqNum ?? 0}:${ns}`;
+      ? `emit:${device ?? "raw"}:${emitId}`
+      : `emit:${device ?? "raw"}:raw:${seqNum ?? 0}:${ns}`;
 
     return {
-      v: 1,
+      v: SIGNAL_EVENT_VERSION,
       op: "raw",
       id,
       ns: ns.toString(),
       at,
-      by,
       src: "emit",
-      ...(timer ? { timer } : {}),
+      ...(device ? { device } : {}),
       ...(tagNum !== undefined && tagNum > 0 ? { tag: String(tagNum) } : {}),
-      ...(codeNum !== undefined && codeNum >= 0 ? { code: codeNum } : {}),
-      ...(seqNum !== undefined && seqNum >= 0 ? { seq: String(seqNum) } : {}),
       reason,
-      ...(opts.rawRef ? { raw: opts.rawRef } : {}),
+      ...(rawField ? { raw: rawField } : {}),
     };
   }
 
   const at = opts.recordedAt ?? isoUtcFromNs(sig.ns);
-  const by = `emit:${sig.timer}`;
   const cleanId = canonicalEmitId(sig.id);
   if ("tag" in sig) {
     const id = cleanId
       ? `emit:${sig.timer}:${cleanId}`
       : `emit:${sig.timer}:${sig.tag}:${sig.seq}`;
     return {
-      v: 1,
+      v: SIGNAL_EVENT_VERSION,
       op: "pass",
       id,
       ns: sig.ns.toString(),
       at,
-      by,
       src: "emit",
-      timer: sig.timer,
+      device: sig.timer,
       tag: String(sig.tag),
-      ...(sig.code !== undefined ? { code: sig.code } : {}),
-      seq: sig.seq.toString(),
-      ...(opts.rawRef ? { raw: opts.rawRef } : {}),
+      ...(rawField ? { raw: rawField } : {}),
     };
   }
 
@@ -309,17 +351,14 @@ export const emitLineToSignalEvent = (
     ? `emit:${sig.timer}:${cleanId}`
     : `emit:${sig.timer}:gate:${sig.seq}`;
   return {
-    v: 1,
+    v: SIGNAL_EVENT_VERSION,
     op: "gate",
     id,
     ns: sig.ns.toString(),
     at,
-    by,
     src: "emit",
-    timer: sig.timer,
-    port: [sig.prefix[0], sig.prefix[1]],
-    code: sig.code,
-    seq: sig.seq.toString(),
-    ...(opts.rawRef ? { raw: opts.rawRef } : {}),
+    device: sig.timer,
+    ...emitPortToGate([sig.prefix[0], sig.prefix[1]]),
+    ...(rawField ? { raw: rawField } : {}),
   };
 };
