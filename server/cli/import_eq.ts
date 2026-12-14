@@ -622,7 +622,7 @@ export const runImportEqCli = async (
         ),
       );
       await signalChain;
-      incidentsSeen = pollStats.reduce((s, st) => s + st.incidentsProcessed, 0);
+      incidentsSeen = pollStats.reduce((s, st) => s + st.incidentsSeen, 0);
 
       if (config.matchStartGate) {
         const batch = await matchStartGateSignalsBatch({
