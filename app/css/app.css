@@ -159,13 +159,18 @@
     letter-spacing: -0.03em;
     line-height: 1;
     text-decoration: none !important;
-    background-image: linear-gradient(90deg, #0369a1 0%, #047857 100%) !important;
-    -webkit-background-clip: text !important;
-    background-clip: text !important;
-    -webkit-text-fill-color: transparent !important;
+    background: transparent !important;
     color: #0369a1 !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+
+  .t0-print-wordmark-nano {
+    color: #0369a1 !important;
+  }
+
+  .t0-print-wordmark-time {
+    color: #047857 !important;
   }
 
   .t0-print-url {

@@ -761,7 +761,7 @@ const racePrintHeader = ({
   return html`
     <header class="t0-print-only t0-print-header">
       <div class="t0-print-brand-row">
-        <a class="t0-print-wordmark" href="${publicOrigin()}/">nanotime</a>
+        <a class="t0-print-wordmark" href="${publicOrigin()}/"><span class="t0-print-wordmark-nano">nano</span><span class="t0-print-wordmark-time">time</span></a>
         <a class="t0-print-url mono" href="${racePublicHref(race.id ?? "")}">nanotime.app/race/${race.id}</a>
       </div>
 
