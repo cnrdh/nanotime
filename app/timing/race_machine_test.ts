@@ -156,8 +156,61 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
       }
     }
 
-    // All 3 raw signals (including pre-start warmup) are visible in ath-1's audit list
-    assert.equal(machine.getAthleteResult("ath-1")?.allSignals.length, 3);
+    // All 3 raw signals (including pre-start warmup) are visible in ath-1's audit list with inline raw text
+    const ath1Signals = machine.getAthleteResult("ath-1")?.allSignals ?? [];
+    assert.equal(ath1Signals.length, 3);
+    assert.match(ath1Signals[0].raw ?? "", /Y876300011\tBM\tE11:02:00\.000\tN4383071/);
+    assert.match(ath1Signals[2].raw ?? "", /Y876200564\tBM\tE11:25:42\.049\tN4383071/);
+  });
+
+  it("replays both v:0 generic signals and legacy v:1 Emit-shaped signals seamlessly", () => {
+    const race = makeRace();
+    // Allow 876300011 as start gate for this test
+    race.timers = [
+      ...race.timers,
+      { id: "876300011", serial: 876300011, name: "Start", role: "start" } as never,
+    ];
+    const starters = makeStarters();
+    const machine = new RaceStateMachine(race, starters);
+
+    const gateV0Ns = zdtNs("2026-12-12T11:08:00.250+01:00[Europe/Oslo]").toString();
+    const passV1Ns = zdtNs("2026-12-12T11:23:00.250+01:00[Europe/Oslo]").toString();
+
+    const ndjson = [
+      // v:0 generic start gate (device + gate + state + inline raw)
+      JSON.stringify({
+        v: 0,
+        op: "gate",
+        id: "emit:876300011:10",
+        ns: gateV0Ns,
+        at: "2026-12-12T10:08:00.250Z",
+        src: "emit",
+        device: "876300011",
+        gate: "start",
+        state: "closed",
+        raw: "!10\tY876300011\tBP\tF0-1 11:08:00.250\tC248\tM10\tz2026-12-12 11:08:00",
+      }),
+      // Legacy v:1 finish pass (timer + by + code + seq + #L raw ref)
+      JSON.stringify({
+        v: 1,
+        op: "pass",
+        id: "emit:876200564:20",
+        ns: passV1Ns,
+        at: "2026-12-12T10:23:00.250Z",
+        by: "emit:876200564",
+        src: "emit",
+        timer: "876200564",
+        tag: "4000002",
+        code: 248,
+        seq: "20",
+        raw: "raw/emit/000001-legacyabcdef.txt#L20",
+      }),
+    ].join("\n") + "\n";
+
+    assert.equal(machine.applySignalNdjson(ndjson), 2);
+    const ath2 = machine.getAthleteResult("ath-2");
+    assert.equal(ath2?.used, "PT15M");
+    assert.equal(ath2?.allSignals[0].raw, "raw/emit/000001-legacyabcdef.txt#L20");
   });
 
   it("handles camera pass, retroactive chip link, start override, flag, and void events live", () => {

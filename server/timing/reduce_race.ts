@@ -9,9 +9,14 @@ import {
 import {
   canonicalEmitId,
   compareSignalEvents,
+  emitPortToGate,
   type GateSignalEvent,
   type PassSignalEvent,
   type RaceSignalEvent,
+  resolveGateChannel,
+  SIGNAL_EVENT_VERSION,
+  signalActor,
+  signalDevice,
 } from "./signal_event.ts";
 
 export interface ReducedStationInfo {
@@ -194,7 +199,8 @@ export const resolveTimerIdForPass = (
   athlete: Starter,
   ev: PassSignalEvent,
 ): string => {
-  if (ev.timer) return String(ev.timer);
+  const dev = signalDevice(ev);
+  if (dev) return String(dev);
   const group = (race.groups ?? []).find((g) => g.name === athlete.group);
   const hint = ev.station ?? "finish";
   const matchedSpec = (group?.timers ?? []).find(
@@ -356,9 +362,13 @@ export const reduceRaceState = ({
     }
 
     for (const ev of activeGateEvents) {
-      if (ev.port[0] !== 0 || ev.port[1] !== portStatus) continue;
-      const normTimer = normalizeTimerId(ev.timer);
-      if (!allowedStations.has(ev.timer) && !allowedStations.has(normTimer)) {
+      const { gate, state } = resolveGateChannel(ev);
+      const expectedState = portStatus === 1 ? "closed" : "open";
+      if (gate !== "start" || state !== expectedState) continue;
+      const dev = signalDevice(ev);
+      if (!dev) continue;
+      const normTimer = normalizeTimerId(dev);
+      if (!allowedStations.has(dev) && !allowedStations.has(normTimer)) {
         continue;
       }
 
@@ -421,7 +431,8 @@ export const reduceRaceState = ({
 
   const liveEvents: ReducedLiveEvent[] = [];
 
-  for (const ev of signalLog) {
+  for (let idx = 0; idx < signalLog.length; idx++) {
+    const ev = signalLog[idx];
     if (ev.op !== "pass") continue;
     const isVoided = voidedTargets.has(ev.id);
     const bearers = resolvePassBearers(ev);
@@ -429,9 +440,11 @@ export const reduceRaceState = ({
 
     const nsBig = BigInt(ev.ns);
     const z = zdtIsoFromNs(nsBig, timeZone);
-    const seqBig = BigInt(ev.seq ?? 0);
+    const dev = signalDevice(ev);
+    const actor = signalActor(ev);
+    const seqBig = BigInt(ev.seq ?? idx);
     const station = includeLiveEvents && !isVoided
-      ? resolveStationInfo(race, ev.timer, ev.station)
+      ? resolveStationInfo(race, dev, ev.station)
       : null;
 
     for (const athlete of bearers) {
@@ -445,7 +458,7 @@ export const reduceRaceState = ({
         z,
         ...(ev.seq !== undefined ? { seq: ev.seq } : {}),
         src: ev.src,
-        by: ev.by,
+        by: actor,
         at: ev.at,
         ...(ev.note ? { note: ev.note } : {}),
         ...(ev.raw ? { raw: ev.raw } : {}),
@@ -479,12 +492,12 @@ export const reduceRaceState = ({
           liveEvents.push({
             eventId: bearers.length === 1 ? ev.id : `${ev.id}:${athlete.id}`,
             ns: ev.ns,
-            UnitId: Number(ev.timer ?? 0) || 0,
+            UnitId: Number(dev ?? 0) || 0,
             IncidentNumber: Number(ev.seq ?? 0) || 0,
             IncidentTimeStamp: clockFromNs(nsBig, timeZone),
             used,
             src: ev.src,
-            by: ev.by,
+            by: actor,
             at: ev.at,
             ...(ev.note ? { note: ev.note } : {}),
             ...(ev.raw ? { raw: ev.raw } : {}),
@@ -542,17 +555,14 @@ export const timeSignalToPassEvent = (sig: TimeSignal): PassSignalEvent => {
     ? `emit:${sig.timer}:${cleanId}`
     : `emit:${sig.timer}:${sig.tag}:${sig.seq}`;
   return {
-    v: 1,
+    v: SIGNAL_EVENT_VERSION,
     op: "pass",
     id,
     ns: sig.ns.toString(),
     at: isoUtcFromNs(sig.ns),
-    by: `emit:${sig.timer}`,
     src: "emit",
-    timer: sig.timer,
+    device: sig.timer,
     tag: String(sig.tag),
-    ...(sig.code !== undefined ? { code: sig.code } : {}),
-    seq: sig.seq.toString(),
   };
 };
 
@@ -562,17 +572,14 @@ export const gateSignalToGateEvent = (sig: GateSignal): GateSignalEvent => {
     ? `emit:${sig.timer}:${cleanId}`
     : `emit:${sig.timer}:gate:${sig.seq}`;
   return {
-    v: 1,
+    v: SIGNAL_EVENT_VERSION,
     op: "gate",
     id,
     ns: sig.ns.toString(),
     at: isoUtcFromNs(sig.ns),
-    by: `emit:${sig.timer}`,
     src: "emit",
-    timer: sig.timer,
-    port: [sig.prefix[0], sig.prefix[1]],
-    code: sig.code,
-    seq: sig.seq.toString(),
+    device: sig.timer,
+    ...emitPortToGate([sig.prefix[0], sig.prefix[1]]),
   };
 };
 

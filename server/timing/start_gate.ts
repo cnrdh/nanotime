@@ -334,13 +334,13 @@ export const matchStartGateSignal = async ({
 
   const cleanGateId = canonicalEmitId(signal.id) || signal.seq.toString();
   const startEvent: StartOverrideEvent = {
-    v: 1,
+    v: 0,
     op: "start",
     id: `gate-match:${signal.timer}:${cleanGateId}`,
     ns: signal.ns.toString(),
     at: Temporal.Now.instant().toString(),
-    by: `emit:${signal.timer}`,
     src: "photocell",
+    device: signal.timer,
     athleteId: updatedStarter.id,
     ...(updatedStarter.bib !== undefined ? { bib: updatedStarter.bib } : {}),
   };

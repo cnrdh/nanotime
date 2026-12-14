@@ -142,7 +142,7 @@ describe("R2 per-race snapshots", () => {
     const rawBody = await rawRes!.text();
     assert.match(rawBody, /Y1001\tBM\tE10:15:00\.000\tN555111/);
 
-    // Interpreted signal chunk references raw line & carries blame
+    // Interpreted signal chunk is generic v:0 with inline verbatim raw (no #L pointer, no Emit-only top-level fields)
     const sigRes = await serveR2SignalChunk(
       bucket,
       sampleRace.id,
@@ -151,11 +151,16 @@ describe("R2 per-race snapshots", () => {
     assert.equal(sigRes?.status, 200);
     assert.match(sigRes?.headers.get("cache-control") ?? "", /immutable/);
     const sigEvent = JSON.parse((await sigRes!.text()).trim());
+    assert.equal(sigEvent.v, 0);
     assert.equal(sigEvent.op, "pass");
     assert.equal(sigEvent.src, "emit");
-    assert.equal(sigEvent.by, "emit:1001");
+    assert.equal(sigEvent.device, "1001");
+    assert.equal(sigEvent.by, undefined);
+    assert.equal(sigEvent.timer, undefined);
+    assert.equal(sigEvent.code, undefined);
+    assert.equal(sigEvent.seq, undefined);
     assert.equal(sigEvent.tag, "555111");
-    assert.equal(sigEvent.raw, `raw/emit/${sigChunk.raw}#L1`);
+    assert.equal(sigEvent.raw, rawBody.trim());
 
     const app = new Hono();
     app.get("/times/:id", async (c) => {
@@ -467,14 +472,18 @@ describe("R2 per-race snapshots", () => {
       .split("\n")
       .map((l) => JSON.parse(l));
     assert.equal(signalEvents.length, 3);
+    assert.equal(signalEvents[0].v, 0);
     assert.equal(signalEvents[0].op, "pass");
+    assert.equal(signalEvents[0].raw, validLine);
+    assert.equal(signalEvents[1].v, 0);
     assert.equal(signalEvents[1].op, "raw");
     assert.equal(signalEvents[1].reason, "missing-timestamp");
     assert.equal(signalEvents[1].tag, "61");
-    assert.equal(signalEvents[1].raw, `raw/emit/${built[0].rawName}#L2`);
+    assert.equal(signalEvents[1].raw, missingELine);
+    assert.equal(signalEvents[2].v, 0);
     assert.equal(signalEvents[2].op, "raw");
     assert.equal(signalEvents[2].reason, "unknown-type:X");
-    assert.equal(signalEvents[2].raw, `raw/emit/${built[0].rawName}#L3`);
+    assert.equal(signalEvents[2].raw, futureTypeLine);
 
     // reduceRaceState preserves op:raw in signalLog without affecting timing results
     const reduced = reduceRaceState({
@@ -502,5 +511,66 @@ describe("R2 per-race snapshots", () => {
       rawEmitChunkKey(sampleRace.id, liveChunk.raw!),
     );
     assert.equal(storedRaw?.body.trim(), futureTypeLine);
+    const storedSig = bucket.store.get(
+      signalChunkKey(sampleRace.id, liveChunk.name),
+    );
+    const liveEvent = JSON.parse(storedSig!.body.trim());
+    assert.equal(liveEvent.v, 0);
+    assert.equal(liveEvent.raw, futureTypeLine);
+  });
+
+  it("emits generic v:0 gate signals (gate + state + device + inline raw) without Emit-only keys", async () => {
+    const storage = new InMemoryStorage();
+    const bucket = new MockR2Bucket();
+    await storage.saveRace(sampleRace);
+    await storage.saveRaceAthlete(sampleRace.id, sampleStarter);
+
+    const gateOpenLine =
+      "!6933476\tY1001\tBP\tF0-0 10:00:00.250\tC248\tM64\tW10:00:00.260\tz2026-12-12 10:00:00";
+    const gateClosedLine =
+      "!6933477\tY1001\tBP\tF0-1 10:00:00.500\tC248\tM65\tW10:00:00.510\tz2026-12-12 10:00:00";
+
+    const liveChunk = await appendLiveSignalChunk(
+      sampleRace,
+      { rawEmitLines: [gateOpenLine, gateClosedLine] },
+      storage,
+      bucket,
+    );
+    assert.ok(liveChunk);
+
+    const storedSig = bucket.store.get(
+      signalChunkKey(sampleRace.id, liveChunk.name),
+    );
+    const events = storedSig!.body
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(events.length, 2);
+
+    assert.deepEqual(events[0], {
+      v: 0,
+      op: "gate",
+      id: "emit:1001:6933476",
+      ns: Temporal.ZonedDateTime.from(
+        "2026-12-12T10:00:00.250+01:00[Europe/Oslo]",
+      ).epochNanoseconds.toString(),
+      at: events[0].at,
+      src: "emit",
+      device: "1001",
+      gate: "start",
+      state: "open",
+      raw: gateOpenLine,
+    });
+    assert.equal(events[1].v, 0);
+    assert.equal(events[1].op, "gate");
+    assert.equal(events[1].device, "1001");
+    assert.equal(events[1].gate, "start");
+    assert.equal(events[1].state, "closed");
+    assert.equal(events[1].raw, gateClosedLine);
+    assert.equal(events[1].port, undefined);
+    assert.equal(events[1].timer, undefined);
+    assert.equal(events[1].code, undefined);
+    assert.equal(events[1].seq, undefined);
+    assert.equal(events[1].by, undefined);
   });
 });
