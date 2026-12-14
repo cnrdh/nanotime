@@ -1048,18 +1048,18 @@ const liveEmitRow = (
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
-          ${bib !== undefined
-            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
-            : null}
           <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, athlete, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
         </span>
         <span
           class="text-xs sm:text-sm text-muted-foreground"
-          style="display: inline-grid; grid-auto-flow: column; justify-content: start; gap: 0.5rem;"
+          style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: center; gap: 0.45rem;"
         >
-          ${showCat && cat ? html`<span>${cat}</span>` : null}
+          ${bib !== undefined
+            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+            : null}
           <span>${country ? iocFlag(country) : null} ${club ||
             (country ? countryName(country, lang) : "")}</span>
+          ${showCat && cat ? html`<span>${cat}</span>` : null}
         </span>
       </div>
       <div class="text-xs sm:text-sm text-muted-foreground">${station.name}</div>

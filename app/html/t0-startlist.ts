@@ -557,12 +557,17 @@ const startlistRow = (
   const hh_mm_ss = formatStartClock(startplanned, start, timeZone);
   const gate = formatGateDiff(startplanned, start, timeZone);
 
+  const bibBadge = bib !== undefined
+    ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+    : null;
+
   const subtitle = groupBy === "club"
     ? html`
       <span
         class="text-xs sm:text-sm text-muted-foreground"
-        style="display: inline-grid; grid-auto-flow: column; justify-content: start; gap: 0.65rem;"
+        style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: center; gap: 0.5rem;"
       >
+        ${bibBadge}
         ${cat ? html`<span>${cat}</span>` : null}
         ${group ? html`<span>${group}</span>` : null}
       </span>
@@ -570,14 +575,16 @@ const startlistRow = (
     : html`
       <span
         class="text-xs sm:text-sm text-muted-foreground"
-        style="display: inline-block; max-width: 100%; overflow: hidden;
-          white-space: nowrap; text-overflow: ellipsis;"
+        style="display: grid; grid-template-columns: ${bib !== undefined ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)"}; align-items: center; gap: 0.4rem; min-width: 0;"
       >
-        ${country ? iocFlag(country) : null} ${[club, team].filter((s) =>
-          s?.length
-        ).join(" / ")} ${(!club && !team && country)
-          ? countryName(country, lang)
-          : null}
+        ${bibBadge}
+        <span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis;">
+          ${country ? iocFlag(country) : null} ${[club, team].filter((s) =>
+            s?.length
+          ).join(" / ")} ${(!club && !team && country)
+            ? countryName(country, lang)
+            : null}
+        </span>
       </span>
     `;
 
@@ -594,9 +601,6 @@ const startlistRow = (
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
-          ${bib !== undefined
-            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
-            : null}
           <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, starter); }}">${gn ?? ""} ${fn ?? ""}</a>
         </span>
         ${subtitle}
