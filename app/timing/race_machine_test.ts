@@ -658,4 +658,77 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
     assert.equal(meetsLogLevel("warn", "warn"), true);
     assert.equal(meetsLogLevel("debug", "debug"), true);
   });
+
+  it("derives live stream events from authoritative course passes (no duplicate Mål or post-finish walkovers)", () => {
+    const race = makeRace();
+    // Multi-lap 5 km course where Lap 1 (3 km) and Finish (Mål) share the same loop timer 876200564
+    race.groups = [
+      {
+        name: "5 km",
+        timers: [
+          { id: "lap-1", name: "3 km", role: "pass", ids: ["876200564"], km: 3 },
+          { id: "finish", name: "Mål", role: "finish", ids: ["876200564"], km: 5 },
+        ],
+      },
+    ] as Race["groups"];
+    const starters = makeStarters();
+    const machine = new RaceStateMachine(race, starters);
+
+    // Pre-start warm-up, Lap 1 (3 km), Finish (Mål), and a post-finish walkover 3.5 min later
+    machine.applySignalEvents([
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:1",
+        ns: zdtNs("2026-12-12T11:05:00.000+01:00[Europe/Oslo]").toString(),
+        at: "2026-12-12T10:05:00Z",
+        src: "emit",
+        device: "876200564",
+        tag: "4383071",
+      },
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:2",
+        ns: zdtNs("2026-12-12T11:16:00.000+01:00[Europe/Oslo]").toString(),
+        at: "2026-12-12T10:16:00Z",
+        src: "emit",
+        device: "876200564",
+        tag: "4383071",
+      },
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:3",
+        ns: zdtNs("2026-12-12T11:25:00.000+01:00[Europe/Oslo]").toString(),
+        at: "2026-12-12T10:25:00Z",
+        src: "emit",
+        device: "876200564",
+        tag: "4383071",
+      },
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:4",
+        ns: zdtNs("2026-12-12T11:28:30.000+01:00[Europe/Oslo]").toString(),
+        at: "2026-12-12T10:28:30Z",
+        src: "emit",
+        device: "876200564",
+        tag: "4383071",
+      },
+    ]);
+
+    // Live stream must contain ONLY the 2 authoritative course passes: 3 km then Mål (no pre-start, no post-finish walkover)
+    assert.equal(machine.events.length, 2);
+    assert.equal(machine.events[0].station.name, "3 km");
+    assert.equal(machine.events[0].station.role, "pass");
+    assert.equal(machine.events[1].station.name, "Mål");
+    assert.equal(machine.events[1].station.role, "finish");
+    assert.equal(
+      machine.events.filter((e) => e.station.name === "Mål").length,
+      1,
+    );
+    // Audit log still preserves all 4 raw signals for Debug inspection
+    assert.equal(machine.getAthleteResult("ath-1")?.allSignals.length, 4);
+  });
 });

@@ -68,18 +68,29 @@ const computeSectionStationRanks = (
   rows: LiveMessage[],
   resolution: number,
 ): Map<string, StationStanding> => {
-  const byStation = new Map<string, { id: string; ms: number }[]>();
+  // Keep at most 1 (fastest/earliest) entry per (station, athlete) so an athlete
+  // can never occupy two ranks at the same station even on legacy live snapshots.
+  const bestByStationAthlete = new Map<
+    string,
+    Map<string, { id: string; ms: number }>
+  >();
   for (const m of rows) {
     const ms = m.usedMs;
     if (ms === null) continue;
     const key = m.station.name || m.station.id || "";
-    const list = byStation.get(key) ?? [];
-    list.push({ id: m.id, ms });
-    byStation.set(key, list);
+    let perAth = bestByStationAthlete.get(key);
+    if (!perAth) {
+      perAth = new Map();
+      bestByStationAthlete.set(key, perAth);
+    }
+    const prev = perAth.get(m.athlete.id);
+    if (!prev || ms < prev.ms) {
+      perAth.set(m.athlete.id, { id: m.id, ms });
+    }
   }
   const standings = new Map<string, StationStanding>();
-  for (const list of byStation.values()) {
-    list.sort((a, b) => a.ms - b.ms);
+  for (const perAth of bestByStationAthlete.values()) {
+    const list = [...perAth.values()].sort((a, b) => a.ms - b.ms);
     const leaderTrunc = list.length > 0
       ? truncateMsToResolution(list[0].ms, resolution)
       : 0;
@@ -491,20 +502,35 @@ export class T0Live extends LitElement {
     const { race } = this;
     const lang = this.context?.lang ?? "nb";
 
-    const stationMap = new Map<string, string>();
-    for (const timer of race.timers ?? []) {
-      const id = String(timer.id);
-      stationMap.set(id, timer.name || id);
-    }
-    for (const list of this.#messages.values()) {
-      for (const m of list) {
-        const key = m.station.id || m.station.name;
-        if (key && !stationMap.has(key)) {
-          stationMap.set(key, m.station.name || key);
+    // Deduplicate station options by display name (preferring logical split names
+    // from group.timers / live messages so "Mål" never appears twice in the select).
+    const stationByName = new Map<string, string>();
+    for (const g of race.groups ?? []) {
+      if (this.#groupFilter && g.name !== this.#groupFilter) continue;
+      for (const gt of g.timers ?? []) {
+        const name = (gt.name || gt.id || "").trim();
+        if (name && !stationByName.has(name)) {
+          stationByName.set(name, name);
         }
       }
     }
-    const stations = [...stationMap.entries()];
+    for (const list of this.#messages.values()) {
+      for (const m of list) {
+        const name = (m.station.name || m.station.id || "").trim();
+        if (name && !stationByName.has(name)) {
+          stationByName.set(name, name);
+        }
+      }
+    }
+    if (stationByName.size === 0) {
+      for (const timer of race.timers ?? []) {
+        const name = (timer.name || String(timer.id)).trim();
+        if (name && !stationByName.has(name)) {
+          stationByName.set(name, name);
+        }
+      }
+    }
+    const stations = [...stationByName.entries()];
 
     const athletes = race.athletes ?? [];
     const genderAthletes = this.#genderFilter

@@ -462,14 +462,28 @@ export const reduceRaceState = ({
     return [];
   };
 
+  interface LivePassCandidate {
+    ev: TimeSignalPass;
+    nsBig: bigint;
+    timerId: string;
+    dev: string | undefined;
+    actor: string;
+    bearersCount: number;
+    station: ReducedStationInfo;
+  }
+
   const signalsByAthlete = new Map<
     string,
-    { active: TimeSignal[]; audit: ReducedAthleteSignal[] }
+    {
+      active: TimeSignal[];
+      audit: ReducedAthleteSignal[];
+      liveCandidates: LivePassCandidate[];
+    }
   >();
   const bucketFor = (athleteId: string) => {
     let b = signalsByAthlete.get(athleteId);
     if (!b) {
-      b = { active: [], audit: [] };
+      b = { active: [], audit: [], liveCandidates: [] };
       signalsByAthlete.set(athleteId, b);
     }
     return b;
@@ -523,39 +537,21 @@ export const reduceRaceState = ({
         });
 
         if (includeLiveEvents && station) {
-          const { startNs } = resolveStartNs(race, athlete);
-          // Skip pre-start warm-up Emit chip reads (manual/camera passes are explicit)
-          if (ev.src === "emit" && startNs !== null && nsBig <= startNs) {
-            continue;
-          }
-          const used = startNs !== null && nsBig >= startNs
-            ? Temporal.Instant.fromEpochNanoseconds(startNs)
-              .until(Temporal.Instant.fromEpochNanoseconds(nsBig), {
-                largestUnit: "hours",
-              })
-              .toString()
-            : null;
-          liveEvents.push({
-            eventId: bearers.length === 1 ? ev.id : `${ev.id}:${athlete.id}`,
-            ns: ev.ns,
-            UnitId: Number(dev ?? 0) || 0,
-            IncidentNumber: Number(ev.seq ?? 0) || 0,
-            IncidentTimeStamp: clockFromNs(nsBig, timeZone),
-            used,
-            src: ev.src,
-            by: actor,
-            at: ev.at,
-            ...(ev.note ? { note: ev.note } : {}),
-            ...(ev.raw ? { raw: ev.raw } : {}),
+          b.liveCandidates.push({
+            ev,
+            nsBig,
+            timerId,
+            dev,
+            actor,
+            bearersCount: bearers.length,
             station,
-            athlete,
           });
         }
       }
     }
   }
 
-  // 7. Compute per-athlete RaceResultRecords
+  // 7. Compute per-athlete RaceResultRecords & derive clean, deduplicated liveEvents
   const resultsByAthleteId = new Map<string, RaceResultRecord>();
   const auditSignalsByAthleteId = new Map<string, ReducedAthleteSignal[]>();
   const activeSignalCountByAthleteId = new Map<string, number>();
@@ -565,14 +561,105 @@ export const reduceRaceState = ({
     const active = bucket?.active ?? [];
     auditSignalsByAthleteId.set(athlete.id, bucket?.audit ?? []);
     activeSignalCountByAthleteId.set(athlete.id, active.length);
-    resultsByAthleteId.set(
-      athlete.id,
-      computeAthleteResult({
-        race,
-        athlete,
-        signals: active,
-      }),
-    );
+    const result = computeAthleteResult({
+      race,
+      athlete,
+      signals: active,
+    });
+    resultsByAthleteId.set(athlete.id, result);
+
+    if (!includeLiveEvents || !bucket || bucket.liveCandidates.length === 0) {
+      continue;
+    }
+
+    const byTimerNs = new Map<string, LivePassCandidate>();
+    const byNs = new Map<bigint, LivePassCandidate>();
+    for (const cand of bucket.liveCandidates) {
+      const k = `${cand.timerId}\0${cand.nsBig}`;
+      if (!byTimerNs.has(k)) byTimerNs.set(k, cand);
+      if (!byNs.has(cand.nsBig)) byNs.set(cand.nsBig, cand);
+    }
+
+    if (result.passes.length > 0) {
+      // Authoritative course splits from computeAthleteResult: excludes post-finish
+      // walkovers, debounces parallel loops, and labels multi-lap splits accurately.
+      for (const passRec of result.passes) {
+        if (passRec.ns === undefined) continue;
+        const cand = byTimerNs.get(`${passRec.timer ?? ""}\0${passRec.ns}`) ??
+          byNs.get(passRec.ns);
+        if (!cand) continue;
+        const { ev, nsBig, dev, actor, bearersCount } = cand;
+        liveEvents.push({
+          eventId: bearersCount === 1 ? ev.id : `${ev.id}:${athlete.id}`,
+          ns: ev.ns,
+          UnitId: Number(dev ?? 0) || 0,
+          IncidentNumber: Number(ev.seq ?? 0) || 0,
+          IncidentTimeStamp: clockFromNs(nsBig, timeZone),
+          used: passRec.elapsedIso ?? null,
+          src: ev.src,
+          by: actor,
+          at: ev.at,
+          ...(ev.note ? { note: ev.note } : {}),
+          ...(ev.raw ? { raw: ev.raw } : {}),
+          station: {
+            id: passRec.id ?? passRec.timer ?? passRec.name,
+            name: passRec.name,
+            role: passRec.role ?? "pass",
+            ...(passRec.km !== undefined ? { km: passRec.km } : {}),
+          },
+          athlete,
+        });
+      }
+    } else {
+      // Fallback when group has no explicit timer specs: emit at most 1 pass per
+      // station up to and including finishNs (skipping pre-start & post-finish noise).
+      const startNs = result.startNs;
+      const seenStations = new Set<string>();
+      for (const cand of bucket.liveCandidates) {
+        const { ev, nsBig, dev, actor, bearersCount, station } = cand;
+        if (ev.src === "emit" && startNs !== null && nsBig <= startNs) {
+          continue;
+        }
+        if (result.finishNs !== null && nsBig > result.finishNs) {
+          continue;
+        }
+        const stKey = station.name || station.id;
+        if (seenStations.has(stKey)) continue;
+        seenStations.add(stKey);
+        const used = startNs !== null && nsBig >= startNs
+          ? Temporal.Instant.fromEpochNanoseconds(startNs)
+            .until(Temporal.Instant.fromEpochNanoseconds(nsBig), {
+              largestUnit: "hours",
+            })
+            .toString()
+          : null;
+        liveEvents.push({
+          eventId: bearersCount === 1 ? ev.id : `${ev.id}:${athlete.id}`,
+          ns: ev.ns,
+          UnitId: Number(dev ?? 0) || 0,
+          IncidentNumber: Number(ev.seq ?? 0) || 0,
+          IncidentTimeStamp: clockFromNs(nsBig, timeZone),
+          used,
+          src: ev.src,
+          by: actor,
+          at: ev.at,
+          ...(ev.note ? { note: ev.note } : {}),
+          ...(ev.raw ? { raw: ev.raw } : {}),
+          station,
+          athlete,
+        });
+      }
+    }
+  }
+
+  if (includeLiveEvents && liveEvents.length > 1) {
+    liveEvents.sort((a, b) => {
+      const ans = BigInt(a.ns);
+      const bns = BigInt(b.ns);
+      if (ans < bns) return -1;
+      if (ans > bns) return 1;
+      return a.eventId.localeCompare(b.eventId);
+    });
   }
 
   const athletes = [...athletesById.values()].sort(
