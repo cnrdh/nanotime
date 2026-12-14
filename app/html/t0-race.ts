@@ -640,7 +640,13 @@ const printDocTitle = (activeTab: PrintTab, lang: string): string =>
     : t("nav.results", lang);
 
 const sanitizeFilenamePart = (s: string): string =>
-  s.toLowerCase().replace(/\s+/g, "").replace(/[\\/:*?"<>|]+/g, "");
+  s
+    .trim()
+    .toLowerCase()
+    .replace(/[\\/:*?"<>|]+/g, "")
+    .replace(/\s+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
 
 const formatPrintFilename = (
   race: T0RaceContext,

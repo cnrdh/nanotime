@@ -10,15 +10,41 @@
 @page {
   size: A4 portrait;
   margin: 18mm 18mm 20mm 18mm;
+  background: #ffffff;
 }
 
 @media print {
+  :root,
+  html,
+  html.dark {
+    color-scheme: light !important;
+    --background: #ffffff !important;
+    --foreground: #000000 !important;
+    --card: #ffffff !important;
+    --card-foreground: #000000 !important;
+    --popover: #ffffff !important;
+    --popover-foreground: #000000 !important;
+    --secondary: #ffffff !important;
+    --muted: #ffffff !important;
+    --muted-foreground: #333333 !important;
+    --accent: #ffffff !important;
+    --border: #d4d4d8 !important;
+  }
+
   * {
     color: #000 !important;
     background: transparent !important;
     box-shadow: none !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  html,
+  html.dark,
+  body {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    color: #000000 !important;
   }
 
   body {
