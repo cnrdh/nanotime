@@ -950,14 +950,14 @@ const resultRow = (
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
+          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, row, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
+        </span>
+        <span class="text-xs sm:text-sm text-muted-foreground" style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: center; gap: 0.45rem;">
           ${bib !== undefined
             ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
             : null}
-          <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, row, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
-        </span>
-        <span class="text-xs sm:text-sm text-muted-foreground" style="display: inline-grid; grid-auto-flow: column; justify-content: start; gap: 0.5rem;">
-          ${showCat && cat ? html`<span>${cat}</span>` : null}
           <span>${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}</span>
+          ${showCat && cat ? html`<span>${cat}</span>` : null}
         </span>
       </div>
       <div
@@ -1255,7 +1255,7 @@ const renderAllStationsTable = ({
                 <td>
                   <div class="t0-splits-athlete">
                     <span class="t0-compact-name font-medium">
-                      ${bib !== undefined
+                      ${compact && bib !== undefined
                         ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
                         : null}
                       <a href="#" style="text-decoration: none; color: inherit;" @click="${(e: Event) => { e.stopPropagation(); openAthlete(e, row, rank); }}">${gn ?? ""} ${fn ?? ""}</a>
@@ -1263,8 +1263,11 @@ const renderAllStationsTable = ({
                         ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
                         : null}
                     </span>
-                    <span class="t0-splits-athlete-sub text-xs text-muted-foreground">
-                      ${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}
+                    <span class="t0-splits-athlete-sub text-xs text-muted-foreground" style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: center; gap: 0.4rem;">
+                      ${!compact && bib !== undefined
+                        ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+                        : null}
+                      <span>${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}</span>
                     </span>
                   </div>
                 </td>
