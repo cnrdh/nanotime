@@ -1,11 +1,29 @@
 import "../helpers/temporal_polyfill.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
+import { stringify } from "../helpers/json.ts";
 import { createStorage, type StorageKind } from "../storage/factory.ts";
-import type { StorageBackend } from "../storage/types.ts";
-import type { Starter, StarterStatusFlag } from "../types.ts";
+import { InMemoryStorage } from "../storage/memory.ts";
+import {
+  publishRaceSnapshots,
+  type R2BucketLike,
+} from "../storage/r2_snapshots.ts";
+import type { RaceResultRecord, StorageBackend } from "../storage/types.ts";
+import type { Race, Starter, StarterStatusFlag } from "../types.ts";
 import { computeAthleteResult } from "../timing/engine.ts";
 import { findTodaysActiveRaces } from "./poll_race.ts";
+import {
+  createWranglerR2Bucket,
+  DEFAULT_BUCKET,
+  DEFAULT_D1,
+  DEFAULT_JURISDICTION,
+  execRemoteD1,
+  queryRemoteD1,
+  sqlString,
+} from "./remote_cf.ts";
 
 export interface FlagCliConfig {
   raceId?: string;
@@ -20,6 +38,10 @@ export interface FlagCliConfig {
   yes: boolean;
   fromEq: boolean;
   list: boolean;
+  remote: boolean;
+  d1: string;
+  bucket: string;
+  jurisdiction: string;
   storage: StorageKind;
   kvPath?: string;
   sqlitePath?: string;
@@ -45,14 +67,14 @@ export const formatFlagCliHelp = (): string =>
   `T0 Racer Status Flag CLI
 
 Usage:
-  npm run flag -- [--race-id <id>] --bib <n[,n2]> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>]
-  npm run flag -- [--race-id <id>] --name <text> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>]
-  npm run flag -- [--race-id <id>] --chip <tag[,tag2]> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>]
-  npm run flag -- [--race-id <id>] --from-eq [--eq-event <id>]
-  npm run flag -- [--race-id <id>] --list
+  nt flag [--race <id>] --bib <n[,n2]> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>] [--remote]
+  nt flag [--race <id>] --name <text> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>] [--remote]
+  nt flag [--race <id>] --chip <tag[,tag2]> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>] [--remote]
+  nt flag [--race <id>] --from-eq [--eq-event <id>] [--remote]
+  nt flag [--race <id>] --list [--remote]
 
 Options:
-  --race-id <id>          Race ID in storage (auto-selects today's active race if omitted)
+  --race, --race-id <id>  Race ID in storage (auto-selects today's active race if omitted)
   --bib <n[,n2...]>       Bib number(s) to inspect or flag (comma-separated or repeated)
   --name <query>          Case-insensitive name substring to inspect or flag (repeatable)
   --chip, --tag <id[,..]> Emit chip/tag number(s) to inspect or flag (comma-separated or repeated)
@@ -64,9 +86,13 @@ Options:
   --from-eq               Ingest DNS/DNF/DSQ/LPD flags from EQ Contestants API (metadata only, no timings)
   --eq-event <id>         EQ Timing event ID (defaults to race.eqEventId)
   --list                  List currently flagged athletes in the race
+  --remote                Read/write production Cloudflare D1 + R2 snapshots (default: local SQLite only)
+  --d1 <name>             Cloudflare D1 database name for --remote (default: nanotime)
+  --bucket <name>         Cloudflare R2 bucket name for --remote (default: nanotime)
+  --jurisdiction <j>      Cloudflare R2 jurisdiction for --remote (default: eu)
   --storage <kind>        Storage backend: sqlite | memory | deno-kv | both (default: sqlite)
   --kv-path <path>        Deno KV database path
-  --sqlite-path <path>    SQLite database path
+  --sqlite, --sqlite-path SQLite database path
   -h, --help              Show this help text
 `;
 
@@ -126,6 +152,10 @@ export const parseFlagCliArgs = (
     yes: false,
     fromEq: false,
     list: false,
+    remote: false,
+    d1: DEFAULT_D1,
+    bucket: DEFAULT_BUCKET,
+    jurisdiction: DEFAULT_JURISDICTION,
     storage: storageRaw,
     kvPath: env.T0_KV_PATH?.trim() || undefined,
     sqlitePath: env.T0_SQLITE_PATH?.trim() || undefined,
@@ -150,6 +180,7 @@ export const parseFlagCliArgs = (
     const inlineVal = eqIdx >= 0 ? token.slice(eqIdx + 1) : undefined;
 
     switch (flag) {
+      case "--race":
       case "--race-id": {
         const { val, nextIdx } = takeValue(i, inlineVal, flag);
         config.raceId = val.trim();
@@ -220,6 +251,28 @@ export const parseFlagCliArgs = (
         config.list = true;
         break;
       }
+      case "--remote": {
+        config.remote = true;
+        break;
+      }
+      case "--d1": {
+        const { val, nextIdx } = takeValue(i, inlineVal, flag);
+        config.d1 = val.trim();
+        i = nextIdx;
+        break;
+      }
+      case "--bucket": {
+        const { val, nextIdx } = takeValue(i, inlineVal, flag);
+        config.bucket = val.trim();
+        i = nextIdx;
+        break;
+      }
+      case "--jurisdiction": {
+        const { val, nextIdx } = takeValue(i, inlineVal, flag);
+        config.jurisdiction = val.trim();
+        i = nextIdx;
+        break;
+      }
       case "--storage": {
         const { val, nextIdx } = takeValue(i, inlineVal, flag);
         const s = val.trim() as StorageKind;
@@ -236,6 +289,7 @@ export const parseFlagCliArgs = (
         i = nextIdx;
         break;
       }
+      case "--sqlite":
       case "--sqlite-path": {
         const { val, nextIdx } = takeValue(i, inlineVal, flag);
         config.sqlitePath = val.trim();
@@ -313,13 +367,95 @@ const recomputeAndSave = async (
   storage: StorageBackend,
   race: NonNullable<Awaited<ReturnType<StorageBackend["getRace"]>>>,
   athlete: Starter,
-) => {
+): Promise<RaceResultRecord> => {
   const signals = [];
   for (const tag of new Set(athlete.tags ?? [])) {
     signals.push(...(await storage.listRaceTagSignals(race.id, String(tag))));
   }
   const result = computeAthleteResult({ race, athlete, signals });
   await storage.saveRaceResult(result);
+  return result;
+};
+
+const readRemoteRaceAndAthletes = (
+  d1Name: string,
+  raceId: string,
+): { race: Race | null; athletes: Starter[] } => {
+  const raceRows = queryRemoteD1<{ data: string }>(
+    d1Name,
+    `SELECT data FROM races WHERE id = ${sqlString(raceId)};`,
+  );
+  if (raceRows.length === 0) return { race: null, athletes: [] };
+  const race = JSON.parse(raceRows[0].data) as Race;
+  const athRows = queryRemoteD1<{ data: string }>(
+    d1Name,
+    `SELECT data FROM race_athletes WHERE race_id = ${sqlString(raceId)};`,
+  );
+  const athletes = athRows.map((r) => JSON.parse(r.data) as Starter);
+  return { race, athletes };
+};
+
+const syncRemoteFlagUpdates = async (
+  config: FlagCliConfig,
+  race: Race,
+  allAthletes: Starter[],
+  updatedAthletes: Starter[],
+  updatedResults: RaceResultRecord[],
+  localStorage: StorageBackend | null,
+  localHasRace: boolean,
+  log: (s: string) => void,
+  deps?: {
+    execRemoteD1?: (d1Name: string, sql: string) => void;
+    remoteR2Bucket?: R2BucketLike;
+  },
+) => {
+  const stmts: string[] = [];
+  for (const ath of updatedAthletes) {
+    stmts.push(
+      `INSERT INTO race_athletes (race_id, athlete_id, data) VALUES (${sqlString(race.id)}, ${sqlString(ath.id)}, ${sqlString(stringify(ath))}) ON CONFLICT(race_id, athlete_id) DO UPDATE SET data = excluded.data;`,
+    );
+  }
+  for (const res of updatedResults) {
+    stmts.push(
+      `INSERT INTO race_results (race_id, athlete_id, data) VALUES (${sqlString(race.id)}, ${sqlString(res.athleteId)}, ${sqlString(stringify(res))}) ON CONFLICT(race_id, athlete_id) DO UPDATE SET data = excluded.data;`,
+    );
+  }
+  if (stmts.length > 0) {
+    const runD1 = deps?.execRemoteD1 ?? execRemoteD1;
+    runD1(config.d1, stmts.join("\n"));
+    log(`[d1:rem] Updated ${updatedAthletes.length} athlete flag(s) in ${config.d1}`);
+  }
+
+  const tmpDir = mkdtempSync(join(tmpdir(), "nanotime-flag-r2-"));
+  try {
+    const bucket = deps?.remoteR2Bucket ??
+      createWranglerR2Bucket({
+        bucket: config.bucket,
+        jurisdiction: config.jurisdiction,
+        remote: true,
+        tmpDir,
+        log,
+      });
+
+    if (localStorage && localHasRace) {
+      await publishRaceSnapshots(race, localStorage, bucket, {
+        only: ["startlist", "times", "live"],
+        persistManifest: false,
+      });
+    } else {
+      const mem = new InMemoryStorage();
+      await mem.saveRace(race);
+      for (const a of allAthletes) {
+        await mem.saveRaceAthlete(race.id, a);
+      }
+      await publishRaceSnapshots(race, mem, bucket, {
+        only: ["startlist"],
+        persistManifest: false,
+      });
+    }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 };
 
 const confirmAction = async (
@@ -350,6 +486,12 @@ export const runFlagCli = async (
     fetchFn?: typeof fetch;
     log?: (s: string) => void;
     confirm?: (prompt: string) => Promise<boolean>;
+    readRemote?: (
+      d1Name: string,
+      raceId: string,
+    ) => { race: Race | null; athletes: Starter[] };
+    execRemoteD1?: (d1Name: string, sql: string) => void;
+    remoteR2Bucket?: R2BucketLike;
   },
 ): Promise<number> => {
   const log = deps?.log ?? ((s: string) => console.log(s));
@@ -367,21 +509,54 @@ export const runFlagCli = async (
     }));
 
   try {
-    let race = config.raceId ? await storage.getRace(config.raceId) : null;
-    if (!config.raceId) {
-      const todays = await findTodaysActiveRaces(storage);
-      if (todays.length === 0) {
+    const isReadOnly = config.list || (!config.fromEq && (!config.setFlag || config.get));
+    let race: Race | null = null;
+    let athletes: Starter[] = [];
+    let localHasRace = false;
+
+    if (config.remote && isReadOnly) {
+      if (!config.raceId) {
+        throw new Error("Provide --race <id> when using --remote");
+      }
+      const rem = (deps?.readRemote ?? readRemoteRaceAndAthletes)(
+        config.d1,
+        config.raceId,
+      );
+      race = rem.race;
+      athletes = rem.athletes;
+      if (!race) {
+        throw new Error(`Race "${config.raceId}" not found in remote D1 (${config.d1})`);
+      }
+    } else {
+      race = config.raceId ? await storage.getRace(config.raceId) : null;
+      if (!config.raceId) {
+        const todays = await findTodaysActiveRaces(storage);
+        if (todays.length === 0) {
+          throw new Error(
+            "No active races found for today in storage. Provide --race <id>.",
+          );
+        }
+        race = todays[0];
+      }
+      if (race) {
+        localHasRace = true;
+        athletes = await storage.listRaceAthletes(race.id);
+      } else if (config.remote && config.raceId) {
+        const rem = (deps?.readRemote ?? readRemoteRaceAndAthletes)(
+          config.d1,
+          config.raceId,
+        );
+        race = rem.race;
+        athletes = rem.athletes;
+      }
+      if (!race) {
         throw new Error(
-          "No active races found for today in storage. Provide --race-id <id>.",
+          config.remote
+            ? `Race "${config.raceId}" not found in local SQLite or remote D1 (${config.d1})`
+            : `Race "${config.raceId}" not found in storage`,
         );
       }
-      race = todays[0];
     }
-    if (!race) {
-      throw new Error(`Race "${config.raceId}" not found in storage`);
-    }
-
-    const athletes = await storage.listRaceAthletes(race.id);
 
     if (config.list) {
       const flagged = athletes
@@ -440,6 +615,9 @@ export const runFlagCli = async (
         return 0;
       }
 
+      const updatedAthletes: Starter[] = [];
+      const updatedResults: RaceResultRecord[] = [];
+      const athById = new Map(athletes.map((a) => [a.id, a]));
       for (const { athlete, nextFlag } of pendingChanges) {
         const next: Starter = { ...athlete };
         if (nextFlag) {
@@ -447,8 +625,26 @@ export const runFlagCli = async (
         } else {
           delete next.status;
         }
-        await storage.saveRaceAthlete(race.id, next);
-        await recomputeAndSave(storage, race, next);
+        athById.set(next.id, next);
+        updatedAthletes.push(next);
+        if (localHasRace) {
+          await storage.saveRaceAthlete(race.id, next);
+          updatedResults.push(await recomputeAndSave(storage, race, next));
+        }
+      }
+
+      if (config.remote) {
+        await syncRemoteFlagUpdates(
+          config,
+          race,
+          [...athById.values()],
+          updatedAthletes,
+          updatedResults,
+          storage,
+          localHasRace,
+          log,
+          deps,
+        );
       }
 
       log(
@@ -555,6 +751,9 @@ export const runFlagCli = async (
       return 0;
     }
 
+    const updatedAthletes: Starter[] = [];
+    const updatedResults: RaceResultRecord[] = [];
+    const athById = new Map(athletes.map((a) => [a.id, a]));
     for (const athlete of matched) {
       const next: Starter = { ...athlete };
       if (config.setFlag === "CLEAR") {
@@ -562,12 +761,34 @@ export const runFlagCli = async (
       } else {
         next.status = config.setFlag;
       }
-      await storage.saveRaceAthlete(race.id, next);
-      await recomputeAndSave(storage, race, next);
+      athById.set(next.id, next);
+      updatedAthletes.push(next);
+      if (localHasRace) {
+        await storage.saveRaceAthlete(race.id, next);
+        updatedResults.push(await recomputeAndSave(storage, race, next));
+      }
       log(
         `bib=${next.bib ?? "-"} id=${next.id} ${next.gn} ${next.fn} -> ${
           next.status ?? "CLEARED"
         }`,
+      );
+    }
+
+    if (config.remote) {
+      await syncRemoteFlagUpdates(
+        config,
+        race,
+        [...athById.values()],
+        updatedAthletes,
+        updatedResults,
+        storage,
+        localHasRace,
+        log,
+        deps,
+      );
+    } else {
+      log(
+        `Note: updated local SQLite only. Pass --remote to publish to production D1 + R2.`,
       );
     }
 

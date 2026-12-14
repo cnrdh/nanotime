@@ -1,11 +1,30 @@
 import "../helpers/temporal_polyfill.ts";
 import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { DEFAULT_REMOTE_ORIGIN, REPO_ROOT } from "./remote_cf.ts";
+
+export const HELP = `Usage: nt emit poll --remote [options]
+       nt emit poll remote [options]
+
+Trigger the Worker /api/admin/poll endpoint to pull new Emit incidents into D1 + R2.
+Defaults to production (${DEFAULT_REMOTE_ORIGIN}/api/admin/poll).
+
+Options:
+  --url <url>          Override poll endpoint URL (env: POLL_URL)
+  --local              Target local wrangler dev (http://localhost:8787/api/admin/poll)
+  --race <id>          Only poll a specific race ID (alias: --race-id, env: POLL_RACE_ID)
+  --secret <token>     Bearer secret (env: NANOTIME_POLL_SECRET or .env)
+  --interval-ms <ms>   Poll interval in ms (default: 3000, env: POLL_INTERVAL_MS)
+  --once               Run a single poll cycle and exit
+  -h, --help           Show this help
+`;
 
 const readRawEnvSecret = (): string => {
   try {
-    if (!existsSync(".env")) return "";
-    const line = readFileSync(".env", "utf8")
+    const envPath = existsSync(".env") ? ".env" : resolve(REPO_ROOT, ".env");
+    if (!existsSync(envPath)) return "";
+    const line = readFileSync(envPath, "utf8")
       .split(/\r?\n/)
       .find((l) => l.startsWith("NANOTIME_POLL_SECRET="));
     if (!line) return "";
@@ -22,23 +41,50 @@ const readRawEnvSecret = (): string => {
   }
 };
 
-const parseArgs = (argv: string[]) => {
-  const out = {
-    url: process.env.POLL_URL?.trim() || "http://localhost:8787/api/admin/poll",
-    secret: readRawEnvSecret() || process.env.NANOTIME_POLL_SECRET?.trim() || "",
-    raceId: process.env.POLL_RACE_ID?.trim() || "",
-    intervalMs: Number(process.env.POLL_INTERVAL_MS || "3000"),
+export interface RemotePollOpts {
+  url: string;
+  secret: string;
+  raceId: string;
+  intervalMs: number;
+  once: boolean;
+  help: boolean;
+}
+
+export const parseRemotePollArgs = (
+  argv: string[],
+  env: Record<string, string | undefined> = process.env,
+): RemotePollOpts => {
+  const out: RemotePollOpts = {
+    url: env.POLL_URL?.trim() || `${DEFAULT_REMOTE_ORIGIN}/api/admin/poll`,
+    secret: readRawEnvSecret() || env.NANOTIME_POLL_SECRET?.trim() || "",
+    raceId: env.POLL_RACE_ID?.trim() || "",
+    intervalMs: Number(env.POLL_INTERVAL_MS || "3000"),
     once: false,
+    help: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--url" && argv[i + 1]) out.url = argv[++i];
-    else if (arg === "--secret" && argv[i + 1]) out.secret = argv[++i];
-    else if (arg === "--race-id" && argv[i + 1]) out.raceId = argv[++i];
-    else if (arg === "--interval-ms" && argv[i + 1]) {
+    if (arg === "-h" || arg === "--help") {
+      out.help = true;
+      return out;
+    } else if (arg === "--remote") {
+      // already remote mode
+    } else if (arg === "--local") {
+      out.url = "http://localhost:8787/api/admin/poll";
+    } else if (arg === "--url" && argv[i + 1]) {
+      out.url = argv[++i];
+    } else if (arg === "--secret" && argv[i + 1]) {
+      out.secret = argv[++i];
+    } else if ((arg === "--race" || arg === "--race-id") && argv[i + 1]) {
+      out.raceId = argv[++i];
+    } else if (arg === "--interval-ms" && argv[i + 1]) {
       out.intervalMs = Math.max(500, Number(argv[++i]) || 3000);
-    } else if (arg === "--once") out.once = true;
+    } else if (arg === "--once") {
+      out.once = true;
+    } else {
+      throw new Error(`Unknown option: ${arg}`);
+    }
   }
 
   return out;
@@ -55,7 +101,11 @@ const sleep = (ms: number, signal: AbortSignal) =>
   });
 
 const main = async () => {
-  const cfg = parseArgs(process.argv.slice(2));
+  const cfg = parseRemotePollArgs(process.argv.slice(2));
+  if (cfg.help) {
+    console.log(HELP);
+    process.exit(0);
+  }
   const target = new URL(cfg.url);
   if (cfg.raceId) target.searchParams.set("raceId", cfg.raceId);
 
@@ -117,6 +167,6 @@ const main = async () => {
   }
 };
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   await main();
 }

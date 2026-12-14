@@ -636,7 +636,10 @@ export const compareNanotimeVsEq = ({
   if (!Number.isFinite(toleranceMs) || toleranceMs < 0) {
     throw new RangeError("toleranceMs must be a non-negative finite number");
   }
-  const effectiveResolutionMs = resolutionMs ?? race.timing?.resolutionMs ?? 1;
+  const raceDerivedMs = race.timing?.resolution
+    ? Math.max(1, Math.round(1000 / race.timing.resolution))
+    : race.timing?.resolutionMs;
+  const effectiveResolutionMs = resolutionMs ?? raceDerivedMs ?? 1;
   if (!Number.isFinite(effectiveResolutionMs) || effectiveResolutionMs <= 0) {
     throw new RangeError("resolutionMs must be a positive finite number");
   }

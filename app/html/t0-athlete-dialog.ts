@@ -10,7 +10,7 @@ import { athleteProfileHref } from "../helpers/links.ts";
 import {
   formatDurationAtResolution,
   formatMsAtResolution,
-  raceResolutionMs,
+  raceResolution,
   truncateMsToResolution,
 } from "../helpers/duration.ts";
 import { t } from "../helpers/language.ts";
@@ -200,18 +200,18 @@ const fmtRankSummary = (s: RankStanding): string => {
 const computeStanding = (
   entries: { id: string; ms: number }[],
   targetId: string,
-  resolutionMs: number,
+  resolution: number,
 ): RankStanding | null => {
   if (entries.length === 0) return null;
   const sorted = [...entries].sort((a, b) => a.ms - b.ms);
   const idx = sorted.findIndex((e) => e.id === targetId);
   if (idx < 0) return null;
-  const targetTrunc = truncateMsToResolution(sorted[idx].ms, resolutionMs);
+  const targetTrunc = truncateMsToResolution(sorted[idx].ms, resolution);
   // Competition ranking (1, 1, 3) for ties at the race's public resolution
   let rank = idx + 1;
   while (
     rank > 1 &&
-    truncateMsToResolution(sorted[rank - 2].ms, resolutionMs) === targetTrunc
+    truncateMsToResolution(sorted[rank - 2].ms, resolution) === targetTrunc
   ) {
     rank--;
   }
@@ -288,19 +288,19 @@ export class T0AthleteDialog extends LitElement {
         .map((r) => ({ id: r.id, ms: toMs(r.used) }))
         .filter((r): r is { id: string; ms: number } => r.ms !== null);
 
-    const resolutionMs = raceResolutionMs(race);
+    const resolution = raceResolution(race);
     const totalFin = computeStanding(
       toFinishList(groupRows),
       athlete.id,
-      resolutionMs,
+      resolution,
     );
     const genderFin = sameGenderIds.size > 0
-      ? computeStanding(toFinishList(genderRows), athlete.id, resolutionMs)
+      ? computeStanding(toFinishList(genderRows), athlete.id, resolution)
       : null;
     const classFin = computeStanding(
       toFinishList(classRows),
       athlete.id,
-      resolutionMs,
+      resolution,
     );
 
     this.#rankTotal = totalFin
@@ -376,20 +376,20 @@ export class T0AthleteDialog extends LitElement {
         rankTotal: computeStanding(
           collectCum(groupRows),
           athlete.id,
-          resolutionMs,
+          resolution,
         ),
         rankGender: sameGenderIds.size > 0
-          ? computeStanding(collectCum(genderRows), athlete.id, resolutionMs)
+          ? computeStanding(collectCum(genderRows), athlete.id, resolution)
           : null,
         rankClass: computeStanding(
           collectCum(classRows),
           athlete.id,
-          resolutionMs,
+          resolution,
         ),
         legRankClass: computeStanding(
           collectLeg(classRows),
           athlete.id,
-          resolutionMs,
+          resolution,
         ),
       });
     }
@@ -482,9 +482,9 @@ export class T0AthleteDialog extends LitElement {
     const allSignals = td?.allSignals ?? [];
     const status = ath?.status ?? td?.status ?? "";
     const explicitFlags = new Set(["DNS", "DNF", "DSQ", "LPD", "COM"]);
-    const resolutionMs = raceResolutionMs(this.#race);
+    const resolution = raceResolution(this.#race);
     const displayResult = td?.used
-      ? formatDurationAtResolution(td.used, resolutionMs)
+      ? formatDurationAtResolution(td.used, resolution)
       : explicitFlags.has(status)
       ? (status === "COM" ? t("common.completed", lang) : status)
       : "";
@@ -755,7 +755,7 @@ export class T0AthleteDialog extends LitElement {
 
                             <div style="display: grid; justify-items: end; gap: 0.1rem;">
                               <span class="mono text-sm sm:text-base font-medium" style="font-variant-numeric: tabular-nums;">
-                                ${row.cumIso ? formatDurationAtResolution(row.cumIso, resolutionMs) : "—"}
+                                ${row.cumIso ? formatDurationAtResolution(row.cumIso, resolution) : "—"}
                               </span>
                               ${cumPace
                                 ? html`
@@ -775,7 +775,7 @@ export class T0AthleteDialog extends LitElement {
                                 style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.35rem;"
                               >
                                 <span class="mono text-sm sm:text-base" style="font-variant-numeric: tabular-nums;">
-                                  ${formatMsAtResolution(row.legMs, resolutionMs)}
+                                  ${formatMsAtResolution(row.legMs, resolution)}
                                 </span>
                                 ${row.legRankClass
                                   ? html`

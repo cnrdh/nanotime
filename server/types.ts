@@ -14,7 +14,12 @@ export interface Athlete {
 }
 
 export interface RaceTimingConfig {
-  /** Output/comparison time resolution in milliseconds (e.g. 1000 for 1s, 100 for 0.1s, 1 for 1ms). */
+  /**
+   * Public display & tie-ranking time resolution as subsecond integer fraction (ticks/sec):
+   * 1 (1s), 10 (0.1s, default), 100 (0.01s), 1000 (1ms), 1e6 (1µs), 1e9 (1ns).
+   */
+  resolution?: number;
+  /** @deprecated Legacy millisecond resolution; converted automatically if `resolution` is unset. */
   resolutionMs?: number;
 }
 

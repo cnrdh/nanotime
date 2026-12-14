@@ -11,30 +11,30 @@ const HELP = `nt — Nanotime CLI
 Usage:
   nt <command> [subcommand] [options]
 
-Commands:
-  nt dev [opts]             Start local dev servers (Node API + Vite app, or --cf)
-  nt race list [opts]       List races in storage (ID, date, EQ ID, starters, dbUrl)
-  nt race config <id>       Inspect or update per-race timing config (e.g. --resolution 1s)
-  nt race delete <id>       Permanently delete a race (D1 + EU R2 + local SQLite; or --local)
-  nt emit poll [opts]       Poll Emit API & match start gate into SQLite
-  nt emit poll remote       Trigger remote Worker poll/sync
+Commands (all default to local SQLite; pass --remote for production D1/R2/Worker):
+  nt dev [opts]                   Start local dev servers (Node API + Vite app, or --cf)
+  nt race list [--remote]         List races (local SQLite, or remote D1 with --remote)
+  nt race config <id> [--remote]  Get/set race config via JSON (--json, --get, --set, --schema)
+  nt race delete <id> [--remote]  Permanently delete a race (local SQLite, + D1/R2 with --remote)
+  nt emit poll [--remote]         Poll Emit API into local SQLite, or trigger Worker with --remote
+  nt flag [--remote] [opts]       Get or set athlete flags (DNS/DNF/DSQ/LPD/COM)
+  nt prune [--delete --remote]    Preview & delete out-of-range signals/raw incidents
+  nt r2 seed [--remote]           Seed per-race snapshots to local dir/R2, or EU R2 with --remote
+  nt d1 export [opts]             Export local SQLite to D1 SQL dump
   nt eq verify [opts]             Compare Nanotime results against EQ Timing
   nt elitetiming import <id>      Import a race (startlist + splits) from EliteTiming/NSF
   nt elitetiming verify [opts]    Compare Nanotime results against EliteTiming/NSF
-  nt flag [opts]                  Get or set athlete flags (DNS/DNF/DSQ/LPD/COM)
-  nt prune [opts]                 Preview & delete signals/raw incidents outside race date range
-  nt r2 seed [opts]         Seed per-race JSON/NDJSON snapshots to R2 or local dir
-  nt d1 export [opts]       Export local SQLite to D1 SQL dump
 
 Examples:
-  nt race list
-  nt race config 01m9kc47jfktztms0x6rgpv8h7 --resolution 1s --remote
+  nt race list --remote
+  nt race config --schema
+  nt race config 01m9kc47jfktztms0x6rgpv8h7 --set timing.resolution=1 --remote
+  nt race delete 01m9ntfpvqad5n15c4fk35ezmk --remote
   nt emit poll --eq-event 85443 --match-start-gate
-  nt emit poll remote
-  nt eq verify --resolution-ms 1000
-  nt flag --bib 25 --set DNS
-  nt r2 seed --dry-run
-  nt r2 seed --bucket nanotime --remote
+  nt emit poll --remote --once
+  nt flag --race 01m9kc47jfktztms0x6rgpv8h7 --bib 25 --set DNS --remote
+  nt prune --delete --remote
+  nt r2 seed --remote
 `;
 
 interface Route {
@@ -132,12 +132,15 @@ const resolveRoute = (argv: string[]): Route | null => {
       };
     case "emit":
       if (sub === "poll") {
-        if (tail[0] === "remote") {
+        if (tail[0] === "remote" || tail.includes("--remote")) {
+          const rest = tail[0] === "remote"
+            ? tail.slice(1)
+            : tail.filter((a) => a !== "--remote");
           return {
             script: resolve(cliDir, "trigger_remote_poll.ts"),
             cwd: repoRoot,
             envFile: true,
-            rest: tail.slice(1),
+            rest,
           };
         }
         return {
@@ -148,12 +151,15 @@ const resolveRoute = (argv: string[]): Route | null => {
       }
       throw new Error(`Unknown emit subcommand: ${sub ?? "(none)"}. Try: nt emit poll --help`);
     case "poll":
-      if (sub === "remote") {
+      if (sub === "remote" || [sub, ...tail].includes("--remote")) {
+        const rest = sub === "remote"
+          ? tail
+          : [sub, ...tail].filter((x): x is string => x !== undefined && x !== "--remote");
         return {
           script: resolve(cliDir, "trigger_remote_poll.ts"),
           cwd: repoRoot,
           envFile: true,
-          rest: tail,
+          rest,
         };
       }
       return {
