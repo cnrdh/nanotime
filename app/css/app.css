@@ -9,7 +9,7 @@
 
 @page {
   size: A4 portrait;
-  margin: 18mm 18mm 20mm 18mm;
+  margin: 14mm 6mm 16mm 6mm;
   background: #ffffff;
 }
 
@@ -170,11 +170,40 @@
     border-top: 0.5pt solid #d4d4d8 !important;
   }
 
-  .t0-race-shell,
+  n0-app,
+  t0-race,
+  t0-result,
+  t0-startlist,
+  t0-live {
+    display: block !important;
+  }
+
+  .t0-race-shell {
+    display: block !important;
+    max-width: none !important;
+    width: 100% !important;
+    min-height: 0 !important;
+    padding: 4mm 12mm !important;
+    box-sizing: border-box !important;
+  }
+
   .t0-race-shell > main {
+    display: block !important;
     max-width: none !important;
     padding: 0 !important;
-    gap: 0.35rem !important;
+  }
+
+  .t0-table-wrap {
+    overflow: visible !important;
+  }
+
+  .t0-section-group {
+    margin-bottom: 0.75rem !important;
+  }
+
+  .t0-section-group ~ .t0-section-group {
+    break-before: page;
+    page-break-before: always;
   }
 
   .t0-section-header {

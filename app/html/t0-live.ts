@@ -1013,7 +1013,7 @@ export class T0Live extends LitElement {
           ).length;
           const isActive = activeByCat.get(heading) ?? false;
           return html`
-            <div class="relative" style="margin-bottom: 1rem;">
+            <div class="relative t0-section-group" style="margin-bottom: 1rem;">
               <div
                 class="sticky top-0 t0-section-header"
                 style="display: grid; grid-template-columns: ${isActive

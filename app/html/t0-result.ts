@@ -644,7 +644,7 @@ export class T0Result extends LitElement {
           const isActive = isSectionActiveNow(athletes, this.race);
           const filteredCount = Boolean(q || this.#topN > 0);
           return html`
-            <div class="relative" style="margin-bottom: 1rem;">
+            <div class="relative t0-section-group" style="margin-bottom: 1rem;">
               <div
                 class="sticky top-0 t0-section-header"
                 style="display: grid; grid-template-columns: ${isActive ? "auto minmax(0, 1fr) auto" : "minmax(0, 1fr) auto"}; align-items: center; gap: 0.5rem;"
