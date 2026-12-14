@@ -1,7 +1,10 @@
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { genId } from "../helpers/id.ts";
-import type { R2BucketLike } from "../storage/r2_snapshots.ts";
+import {
+  publishRaceSnapshots,
+  type R2BucketLike,
+} from "../storage/r2_snapshots.ts";
 import {
   appendLiveSignalChunk,
   buildRaceDualChunks,
@@ -13,8 +16,15 @@ import type {
   SignalSource,
 } from "../timing/signal_event.ts";
 import type { StarterStatusFlag } from "../types.ts";
-import type { AuthConfig } from "./auth.ts";
-import { readSessionUser } from "./auth.ts";
+import {
+  assertSameOriginMutation,
+  type AuthConfig,
+  isValidRaceId,
+  isValidRawEmitChunkName,
+  isValidSignalChunkName,
+  readJsonBodyBounded,
+  readSessionUser,
+} from "./auth.ts";
 
 /**
  * GET /api/race/:id/chunks?after=<seq>
@@ -24,6 +34,9 @@ import { readSessionUser } from "./auth.ts";
 export const createSignalChunksHandler = (storage: StorageBackend) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
+    if (!isValidRaceId(raceId)) {
+      throw new HTTPException(400, { message: "Invalid race ID" });
+    }
     const race = await storage.getRace(raceId);
     if (!race) {
       throw new HTTPException(404, { message: "Race not found" });
@@ -76,7 +89,7 @@ export const createSignalChunkNdjsonHandler = (storage: StorageBackend) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
     const name = c.req.param("name");
-    if (!/^\d{6}-[0-9a-f]{12}\.ndjson$/.test(name)) {
+    if (!isValidRaceId(raceId) || !isValidSignalChunkName(name)) {
       throw new HTTPException(404, { message: "Signal chunk not found" });
     }
     const race = await storage.getRace(raceId);
@@ -117,7 +130,7 @@ export const createRawEmitChunkTextHandler = (storage: StorageBackend) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
     const name = c.req.param("name");
-    if (!/^\d{6}-[0-9a-f]{12}\.txt$/.test(name)) {
+    if (!isValidRaceId(raceId) || !isValidRawEmitChunkName(name)) {
       throw new HTTPException(404, { message: "Raw Emit chunk not found" });
     }
     const race = await storage.getRace(raceId);
@@ -176,6 +189,8 @@ export const createAppendSignalEventHandler = (
   r2?: R2BucketLike,
 ) => {
   return async (c: Context) => {
+    assertSameOriginMutation(c, { requireJson: true });
+
     const user = await readSessionUser(c, authConfig);
     if (!user || !user.canPoll) {
       throw new HTTPException(user ? 403 : 401, {
@@ -184,15 +199,16 @@ export const createAppendSignalEventHandler = (
     }
 
     const raceId = c.req.param("id");
+    if (!isValidRaceId(raceId)) {
+      throw new HTTPException(400, { message: "Invalid race ID" });
+    }
     const race = await storage.getRace(raceId);
     if (!race) {
       throw new HTTPException(404, { message: "Race not found" });
     }
 
-    const body = (await c.req.json().catch(() => null)) as
-      | Record<string, unknown>
-      | null;
-    if (!body || typeof body !== "object") {
+    const body = await readJsonBodyBounded<Record<string, unknown>>(c, 16_384);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
       throw new HTTPException(400, { message: "Invalid JSON body" });
     }
 
@@ -314,11 +330,22 @@ export const createAppendSignalEventHandler = (
       });
     }
 
-    await storage.saveRaceEvent(raceId, event);
-    const chunk = r2
-      ? await appendLiveSignalChunk(race, { events: [event] }, storage, r2)
-      : null;
+    const { inserted } = await storage.saveRaceEvent(raceId, event);
+    let chunk = null;
+    if (inserted && r2) {
+      chunk = await appendLiveSignalChunk(
+        race,
+        { events: [event] },
+        storage,
+        r2,
+      );
+      // Keep R2 meta.json chunk manifest in sync so completed/cached races see operator edits
+      await publishRaceSnapshots(race, storage, r2, {
+        only: ["meta"],
+        persistManifest: false,
+      });
+    }
 
-    return c.json({ ok: true, event, chunk }, 201);
+    return c.json({ ok: true, inserted, event, chunk }, inserted ? 201 : 200);
   };
 };

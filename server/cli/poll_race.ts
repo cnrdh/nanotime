@@ -385,7 +385,7 @@ export const findTodaysActiveRaces = async (
   storage: StorageBackend,
   nowInstant: Temporal.Instant = Temporal.Now.instant(),
 ): Promise<Race[]> => {
-  const races = await storage.listRaces({ limit: 100 });
+  const races = await storage.listRaces({ limit: 200, reverse: true });
   const active: Race[] = [];
   for (const race of races) {
     const tz = race.active?.timeZone || "Europe/Oslo";

@@ -111,12 +111,26 @@ const main = async () => {
       : null;
 
     const counts: Record<string, number> = {};
+    const chunkFiles = new Set<string>();
     if (db && raceRow) {
       for (const table of RACE_TABLES) {
         const r = db
           .prepare(`SELECT count(*) AS n FROM ${table} WHERE race_id = ?`)
           .get(opts.raceId) as { n: number };
         counts[table] = Number(r?.n ?? 0);
+      }
+      try {
+        const localChunks = db
+          .prepare(
+            "SELECT name, raw_name FROM race_signal_chunks WHERE race_id = ?",
+          )
+          .all(opts.raceId) as { name: string; raw_name: string | null }[];
+        for (const ch of localChunks) {
+          if (ch.name) chunkFiles.add(`signal/${ch.name}`);
+          if (ch.raw_name) chunkFiles.add(`raw/emit/${ch.raw_name}`);
+        }
+      } catch {
+        // table may not exist in very old DBs
       }
     }
 
@@ -166,6 +180,35 @@ const main = async () => {
     }
 
     if (!opts.localOnly) {
+      // Collect remote D1 chunk filenames BEFORE deleting rows so we also clean up R2 signal/raw objects
+      try {
+        const rawOut = execFileSync(
+          "npx",
+          [
+            "wrangler",
+            "d1",
+            "execute",
+            "nanotime",
+            "--remote",
+            "--json",
+            "--command",
+            `SELECT name, raw_name FROM race_signal_chunks WHERE race_id = '${opts.raceId}';`,
+          ],
+          { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
+        );
+        const parsed = JSON.parse(rawOut) as Array<{
+          results?: Array<{ name?: string; raw_name?: string | null }>;
+        }>;
+        for (const block of parsed) {
+          for (const row of block.results ?? []) {
+            if (row.name) chunkFiles.add(`signal/${row.name}`);
+            if (row.raw_name) chunkFiles.add(`raw/emit/${row.raw_name}`);
+          }
+        }
+      } catch {
+        // Proceed with local chunk list + standard snapshot files
+      }
+
       const sql = [
         ...RACE_TABLES.map((t) => `DELETE FROM ${t} WHERE race_id = '${opts.raceId}';`),
         `DELETE FROM races WHERE id = '${opts.raceId}';`,
@@ -177,7 +220,8 @@ const main = async () => {
       );
       console.log(`[d1]     Deleted race ${opts.raceId} from remote D1.`);
 
-      for (const file of R2_FILES) {
+      const r2Targets = [...R2_FILES, ...chunkFiles];
+      for (const file of r2Targets) {
         const key = `v0/race/${opts.raceId}/${file}`;
         const args = [
           "wrangler",

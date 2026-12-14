@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { HTTPException } from "hono/http-exception";
 
 export type AuthRole = "admin" | "operator" | "viewer";
 
@@ -58,6 +59,30 @@ const sha256Base64Url = async (input: string): Promise<string> => {
   const digest = await crypto.subtle.digest("SHA-256", encoder.encode(input));
   return toBase64Url(new Uint8Array(digest));
 };
+
+export const timingSafeEqualStr = (a: string, b: string): boolean => {
+  const ab = encoder.encode(a);
+  const bb = encoder.encode(b);
+  const maxLen = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  }
+  return diff === 0;
+};
+
+export const isValidRaceId = (id: string | undefined): id is string =>
+  typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id);
+
+export const isValidSignalChunkName = (
+  name: string | undefined,
+): name is string =>
+  typeof name === "string" && /^\d{6}-[0-9a-f]{12}\.ndjson$/.test(name);
+
+export const isValidRawEmitChunkName = (
+  name: string | undefined,
+): name is string =>
+  typeof name === "string" && /^\d{6}-[0-9a-f]{12}\.txt$/.test(name);
 
 const importHmacKey = (secret: string) =>
   crypto.subtle.importKey(
@@ -131,25 +156,101 @@ const ROLE_RANK: Record<AuthRole, number> = {
 };
 
 let fallbackDevSecret: string | null = null;
-const getSigningSecret = (config: AuthConfig): string => {
-  if (config.authSecret?.trim()) return config.authSecret.trim();
-  if (!fallbackDevSecret) {
-    fallbackDevSecret = randomToken(32);
-  }
-  return fallbackDevSecret;
-};
 
-const getRequestOrigin = (c: Context): string => {
-  const fwdHost = c.req.header("x-forwarded-host");
-  const fwdProto = c.req.header("x-forwarded-proto");
-  if (fwdHost) {
-    return `${fwdProto || "https"}://${fwdHost}`;
-  }
-  return new URL(c.req.url).origin;
+const getRequestOrigin = (c: Context): string => new URL(c.req.url).origin;
+
+const isLocalHost = (c: Context): boolean => {
+  const host = new URL(c.req.url).hostname;
+  return host === "localhost" || host === "127.0.0.1" || host === "::1";
 };
 
 const isSecureRequest = (c: Context): boolean =>
-  getRequestOrigin(c).startsWith("https://");
+  new URL(c.req.url).protocol === "https:";
+
+const resolveSigningSecret = (c: Context, config: AuthConfig): string | null => {
+  if (config.authSecret?.trim()) return config.authSecret.trim();
+  if (isLocalHost(c)) {
+    if (!fallbackDevSecret) {
+      fallbackDevSecret = randomToken(32);
+    }
+    return fallbackDevSecret;
+  }
+  return null;
+};
+
+/**
+ * Enforces same-origin CSRF protection and optional JSON content-type
+ * on cookie-authenticated mutation routes.
+ */
+export const assertSameOriginMutation = (
+  c: Context,
+  opts: { requireJson?: boolean } = {},
+): void => {
+  const expectedOrigin = getRequestOrigin(c);
+  const fetchSite = c.req.header("sec-fetch-site")?.trim().toLowerCase();
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+    throw new HTTPException(403, { message: "Cross-site request blocked" });
+  }
+
+  const origin = c.req.header("origin")?.trim();
+  if (origin) {
+    if (origin !== expectedOrigin) {
+      throw new HTTPException(403, { message: "Invalid Origin" });
+    }
+  } else {
+    const referer = c.req.header("referer")?.trim();
+    if (referer) {
+      let refOrigin = "";
+      try {
+        refOrigin = new URL(referer).origin;
+      } catch {
+        throw new HTTPException(403, { message: "Invalid Referer" });
+      }
+      if (refOrigin !== expectedOrigin) {
+        throw new HTTPException(403, { message: "Invalid Referer" });
+      }
+    } else if (!isLocalHost(c) && fetchSite !== "same-origin") {
+      throw new HTTPException(403, {
+        message: "Missing Origin header on state-changing request",
+      });
+    }
+  }
+
+  if (opts.requireJson) {
+    const ct = c.req.header("content-type")?.toLowerCase() ?? "";
+    if (!ct.includes("application/json")) {
+      throw new HTTPException(415, {
+        message: "Content-Type must be application/json",
+      });
+    }
+  }
+};
+
+export const readJsonBodyBounded = async <T = Record<string, unknown>>(
+  c: Context,
+  maxBytes = 16_384,
+): Promise<T> => {
+  const lenHeader = c.req.header("content-length");
+  if (lenHeader !== undefined) {
+    const declared = Number(lenHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new HTTPException(413, {
+        message: `Request body exceeds ${maxBytes} bytes`,
+      });
+    }
+  }
+  const raw = await c.req.text();
+  if (encoder.encode(raw).byteLength > maxBytes) {
+    throw new HTTPException(413, {
+      message: `Request body exceeds ${maxBytes} bytes`,
+    });
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new HTTPException(400, { message: "Invalid JSON body" });
+  }
+};
 
 export const safeReturnTo = (raw: string | undefined): string => {
   if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return "/";
@@ -165,6 +266,7 @@ export const safeReturnTo = (raw: string | undefined): string => {
 };
 
 interface SessionTokenPayload {
+  typ: "session";
   sub: string;
   email: string;
   name: string;
@@ -173,6 +275,7 @@ interface SessionTokenPayload {
 }
 
 interface OAuthStatePayload {
+  typ: "oauth";
   state: string;
   codeVerifier: string;
   returnTo: string;
@@ -217,12 +320,11 @@ export const readSessionUser = async (
   c: Context,
   config: AuthConfig,
 ): Promise<AuthUser | null> => {
+  const secret = resolveSigningSecret(c, config);
+  if (!secret) return null;
   const raw = getCookie(c, SESSION_COOKIE);
-  const payload = await verifyPayload<SessionTokenPayload>(
-    raw,
-    getSigningSecret(config),
-  );
-  if (!payload?.email) return null;
+  const payload = await verifyPayload<SessionTokenPayload>(raw, secret);
+  if (!payload?.email || payload.typ !== "session") return null;
   const role = resolveRole(payload.email, config);
   return {
     sub: payload.sub,
@@ -276,6 +378,14 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
       );
     }
 
+    const secret = resolveSigningSecret(c, config);
+    if (!secret) {
+      return c.json(
+        { error: "NANOTIME_AUTH_SECRET is not configured" },
+        503,
+      );
+    }
+
     const state = randomToken(24);
     const codeVerifier = randomToken(48);
     const codeChallenge = await sha256Base64Url(codeVerifier);
@@ -286,13 +396,14 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
 
     const oauthToken = await signPayload(
       {
+        typ: "oauth",
         state,
         codeVerifier,
         returnTo,
         ...(popup ? { popup: true } : {}),
         exp: Date.now() + OAUTH_TTL_SEC * 1000,
       } satisfies OAuthStatePayload,
-      getSigningSecret(config),
+      secret,
     );
 
     setCookie(c, OAUTH_COOKIE, oauthToken, {
@@ -324,16 +435,19 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
       return c.json({ error: "Google OAuth is not configured" }, 503);
     }
 
+    const secret = resolveSigningSecret(c, config);
+    if (!secret) {
+      return c.json({ error: "NANOTIME_AUTH_SECRET is not configured" }, 503);
+    }
+
     const oauthCookie = getCookie(c, OAUTH_COOKIE);
     deleteCookie(c, OAUTH_COOKIE, { path: "/" });
 
-    const saved = await verifyPayload<OAuthStatePayload>(
-      oauthCookie,
-      getSigningSecret(config),
-    );
+    const saved = await verifyPayload<OAuthStatePayload>(oauthCookie, secret);
+    const validSaved = saved?.typ === "oauth" ? saved : null;
     const respondError = (errCode: string) => {
-      if (saved?.popup) {
-        return new Response(popupCloseHtml(saved.returnTo, errCode), {
+      if (validSaved?.popup) {
+        return new Response(popupCloseHtml(validSaved.returnTo, errCode), {
           status: 200,
           headers: POPUP_HEADERS,
         });
@@ -348,7 +462,7 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
 
     const code = c.req.query("code");
     const state = c.req.query("state");
-    if (!code || !state || !saved || saved.state !== state) {
+    if (!code || !state || !validSaved || validSaved.state !== state) {
       return respondError("invalid_state");
     }
 
@@ -364,7 +478,7 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
         client_secret: config.googleClientSecret!.trim(),
         redirect_uri: redirectUri,
         grant_type: "authorization_code",
-        code_verifier: saved.codeVerifier,
+        code_verifier: validSaved.codeVerifier,
       }),
     });
 
@@ -401,13 +515,14 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
 
     const sessionToken = await signPayload(
       {
+        typ: "session",
         sub: profile.sub,
         email: profile.email,
         name: profile.name || profile.email,
         picture: profile.picture,
         exp: Date.now() + SESSION_TTL_SEC * 1000,
       } satisfies SessionTokenPayload,
-      getSigningSecret(config),
+      secret,
     );
 
     setCookie(c, SESSION_COOKIE, sessionToken, {
@@ -418,16 +533,17 @@ export const createAuthRoutes = (config: AuthConfig = {}) => {
       maxAge: SESSION_TTL_SEC,
     });
 
-    if (saved.popup) {
-      return new Response(popupCloseHtml(saved.returnTo), {
+    if (validSaved.popup) {
+      return new Response(popupCloseHtml(validSaved.returnTo), {
         status: 200,
         headers: POPUP_HEADERS,
       });
     }
-    return c.redirect(safeReturnTo(saved.returnTo));
+    return c.redirect(safeReturnTo(validSaved.returnTo));
   });
 
   app.post("/logout", (c) => {
+    assertSameOriginMutation(c, { requireJson: false });
     deleteCookie(c, SESSION_COOKIE, { path: "/" });
     return c.json({ ok: true });
   });

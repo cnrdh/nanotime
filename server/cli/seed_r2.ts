@@ -142,6 +142,11 @@ const createAdapterBucket = (opts: CliOpts, tmpDir: string): R2BucketLike => ({
   },
 });
 
+const sqlStr = (val: string | undefined | null): string =>
+  val === undefined || val === null
+    ? "NULL"
+    : `'${String(val).replace(/'/g, "''")}'`;
+
 const main = async () => {
   const opts = parseArgs(process.argv.slice(2));
   const storage = new SqliteStorage(resolve(opts.sqlite));
@@ -150,7 +155,7 @@ const main = async () => {
   try {
     const races = opts.raceId
       ? [await storage.getRace(opts.raceId)].filter((r): r is NonNullable<typeof r> => Boolean(r))
-      : await storage.listRaces({ limit: 500 });
+      : await storage.listRaces({ limit: 500, reverse: true });
 
     if (races.length === 0) {
       console.error("No matching races found in", opts.sqlite);
@@ -158,14 +163,46 @@ const main = async () => {
     }
 
     const bucket = createAdapterBucket(opts, tmpDir);
+    const shouldPersistManifest = !opts.dryRun && Boolean(opts.bucket);
+    const d1ChunkStmts: string[] = [];
     let totalObjects = 0;
 
     for (const race of races) {
       const res = await publishRaceSnapshots(race, storage, bucket, {
         only: opts.only,
-        persistManifest: !opts.dryRun,
+        persistManifest: shouldPersistManifest,
       });
       totalObjects += res.written.length;
+
+      if (opts.remote && opts.bucket && !opts.dryRun && res.signalChunks) {
+        d1ChunkStmts.push(
+          `DELETE FROM race_signal_chunks WHERE race_id = ${sqlStr(race.id)};`,
+        );
+        for (const c of res.signalChunks) {
+          d1ChunkStmts.push(
+            `INSERT INTO race_signal_chunks (race_id, seq, name, line_count, from_ns, until_ns, raw_name, created_at) VALUES (${
+              sqlStr(race.id)
+            }, ${c.seq}, ${sqlStr(c.name)}, ${c.lines}, ${sqlStr(c.fromNs)}, ${
+              sqlStr(c.untilNs)
+            }, ${sqlStr(c.raw)}, ${
+              sqlStr(c.createdAt ?? new Date().toISOString())
+            });`,
+          );
+        }
+      }
+    }
+
+    if (d1ChunkStmts.length > 0) {
+      const sqlFile = join(tmpDir, "sync_signal_chunks.sql");
+      writeFileSync(sqlFile, d1ChunkStmts.join("\n") + "\n", "utf8");
+      execFileSync(
+        "npx",
+        ["wrangler", "d1", "execute", "nanotime", "--remote", "--file", sqlFile],
+        { stdio: "pipe" },
+      );
+      console.log(
+        `[d1:rem] Synced race_signal_chunks manifest for ${races.length} race(s).`,
+      );
     }
 
     console.log(

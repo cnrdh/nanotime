@@ -37,7 +37,7 @@ for (let i = 0; i < argv.length; i++) {
 
 const storage = new SqliteStorage(resolve(sqlitePath));
 try {
-  const races = await storage.listRaces({ limit: 500 });
+  const races = await storage.listRaces({ limit: 500, reverse: true });
   const rows = await Promise.all(
     races.map(async (r) => {
       const athletes = await storage.listRaceAthletes(r.id);

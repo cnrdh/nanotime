@@ -1,8 +1,18 @@
 import "./helpers/temporal_polyfill.ts";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
+import { cors } from "hono/cors";
 import { createNanotimeApi } from "./api/api.ts";
-import { type AuthConfig, readSessionUser } from "./api/auth.ts";
-import { pollEmitIncidents } from "./ingest/emit/poller.ts";
+import {
+  assertSameOriginMutation,
+  type AuthConfig,
+  isValidRaceId,
+  isValidRawEmitChunkName,
+  isValidSignalChunkName,
+  readJsonBodyBounded,
+  readSessionUser,
+  timingSafeEqualStr,
+} from "./api/auth.ts";
+import { FetchEmitTransport, pollEmitIncidents } from "./ingest/emit/poller.ts";
 import { type D1DatabaseLike, D1Storage } from "./storage/d1.ts";
 import {
   publishRaceSnapshots,
@@ -51,7 +61,7 @@ const findTodaysActiveRaces = async (
   storage: D1Storage,
   nowInstant: Temporal.Instant = Temporal.Now.instant(),
 ): Promise<Race[]> => {
-  const races = await storage.listRaces({ limit: 100 });
+  const races = await storage.listRaces({ limit: 200, reverse: true });
   const active: Race[] = [];
   for (const race of races) {
     const tz = race.active?.timeZone || "Europe/Oslo";
@@ -133,11 +143,20 @@ const pollRacesOnce = async (
       // ignore unparseable race.active.from
     }
 
+    const emitTransport = new FetchEmitTransport((input, init) => {
+      const timeoutSignal = AbortSignal.timeout(5000);
+      const signal = init?.signal
+        ? AbortSignal.any([init.signal, timeoutSignal])
+        : timeoutSignal;
+      return fetch(input, { ...init, signal });
+    });
+
     const settled = await Promise.allSettled(
       serials.map((serial) =>
         pollEmitIncidents({
           serial,
           storage,
+          transport: emitTransport,
           from: raceMinDate,
           once: true,
           maxPages: 10,
@@ -218,16 +237,22 @@ const pollRacesOnce = async (
         inserted > 0
       ) {
         if (newRawLines.length > 0 || newSignalEvents.length > 0) {
-          await appendLiveSignalChunk(
+          const appended = await appendLiveSignalChunk(
             race,
             { rawEmitLines: newRawLines, events: newSignalEvents },
             storage,
             r2,
           );
+          await publishRaceSnapshots(race, storage, r2, {
+            only: appended ? ["meta", "times"] : ["times"],
+            persistManifest: false,
+          });
+        } else {
+          await publishRaceSnapshots(race, storage, r2, {
+            only: ["times"],
+            persistManifest: false,
+          });
         }
-        await publishRaceSnapshots(race, storage, r2, {
-          only: ["times"],
-        });
       }
     }
 
@@ -269,7 +294,7 @@ const isAuthorizedPollRequest = (
   const headerSecret = request.headers.get("x-poll-secret")?.trim() ?? "";
   const provided = bearer || headerSecret;
 
-  if (!provided || provided !== configuredSecret) {
+  if (!provided || !timingSafeEqualStr(provided, configuredSecret)) {
     return { ok: false, status: 401, message: "Unauthorized" };
   }
   return { ok: true };
@@ -295,67 +320,65 @@ export default {
       };
       const api = createNanotimeApi(storage, bus, authConfig, env.R2);
       const root = new Hono();
+      root.use("/api/*", cors());
 
       // Serve per-race snapshots directly from R2 when available (0 D1 reads)
       if (env.R2) {
-        root.get("/api/race/:id/signal/:name", async (c, next) => {
-          const hit = await serveR2SignalChunk(
-            env.R2,
-            c.req.param("id"),
-            c.req.param("name"),
-          );
-          return hit ?? await next();
+        root.get("/api/race/:id/signal/:name", async (c) => {
+          const id = c.req.param("id");
+          const name = c.req.param("name");
+          if (!isValidRaceId(id) || !isValidSignalChunkName(name)) {
+            return c.json({ error: "Signal chunk not found" }, 404);
+          }
+          const hit = await serveR2SignalChunk(env.R2, id, name);
+          // Do not fall through to full D1 rebuild on R2 miss (prevents unauthenticated DoS)
+          return hit ?? c.json({ error: "Signal chunk not found" }, 404);
         });
-        root.get("/api/race/:id/raw/emit/:name", async (c, next) => {
-          const hit = await serveR2RawEmitChunk(
-            env.R2,
-            c.req.param("id"),
-            c.req.param("name"),
-          );
-          return hit ?? await next();
+        root.get("/api/race/:id/raw/emit/:name", async (c) => {
+          const id = c.req.param("id");
+          const name = c.req.param("name");
+          if (!isValidRaceId(id) || !isValidRawEmitChunkName(name)) {
+            return c.json({ error: "Raw Emit chunk not found" }, 404);
+          }
+          const hit = await serveR2RawEmitChunk(env.R2, id, name);
+          return hit ?? c.json({ error: "Raw Emit chunk not found" }, 404);
         });
         root.get("/api/race/:id", async (c, next) => {
           const id = c.req.param("id");
           if (id === "list") return await next();
+          if (!isValidRaceId(id)) return c.json({ error: "Invalid race ID" }, 400);
           const hit = await serveR2Snapshot(c, env.R2, id, "meta");
           return hit ?? await next();
         });
         root.get("/api/athletes/:raceid", async (c, next) => {
-          const hit = await serveR2Snapshot(
-            c,
-            env.R2,
-            c.req.param("raceid"),
-            "startlist",
-          );
+          const id = c.req.param("raceid");
+          if (!isValidRaceId(id)) return c.json({ error: "Invalid race ID" }, 400);
+          const hit = await serveR2Snapshot(c, env.R2, id, "startlist");
           return hit ?? await next();
         });
         root.get("/api/times/:raceid", async (c, next) => {
+          const id = c.req.param("raceid");
+          if (!isValidRaceId(id)) return c.json({ error: "Invalid race ID" }, 400);
           if (c.req.query("athlete")) return await next();
-          const hit = await serveR2Snapshot(
-            c,
-            env.R2,
-            c.req.param("raceid"),
-            "times",
-          );
+          const hit = await serveR2Snapshot(c, env.R2, id, "times");
           return hit ?? await next();
         });
         root.get("/api/live/:id/snapshot", async (c, next) => {
-          const hit = await serveR2Snapshot(
-            c,
-            env.R2,
-            c.req.param("id"),
-            "live",
-          );
+          const id = c.req.param("id");
+          if (!isValidRaceId(id)) return c.json({ error: "Invalid race ID" }, 400);
+          const hit = await serveR2Snapshot(c, env.R2, id, "live");
           return hit ?? await next();
         });
       }
 
       const handleSync = async (
-        c: Parameters<Parameters<Hono["post"]>[1]>[0],
+        c: Context,
         explicitRaceId?: string,
       ) => {
         const sessionUser = await readSessionUser(c, authConfig);
-        if (!sessionUser?.canPoll) {
+        if (sessionUser?.canPoll) {
+          assertSameOriginMutation(c, { requireJson: false });
+        } else {
           const auth = isAuthorizedPollRequest(c.req.raw, env);
           if (!auth.ok) {
             return c.json({ ok: false, error: auth.message }, auth.status as 401 | 503);
@@ -366,15 +389,14 @@ export default {
           c.req.query("raceId")?.trim() ||
           c.req.query("race_id")?.trim() ||
           undefined;
-        if (!raceId) {
-          try {
-            const body = await c.req.json<{ raceId?: string }>();
-            if (typeof body?.raceId === "string" && body.raceId.trim()) {
-              raceId = body.raceId.trim();
-            }
-          } catch {
-            // Empty or non-JSON body is fine
+        if (!raceId && (c.req.header("content-type") ?? "").toLowerCase().includes("application/json")) {
+          const body = await readJsonBodyBounded<{ raceId?: string }>(c, 4096);
+          if (typeof body?.raceId === "string" && body.raceId.trim()) {
+            raceId = body.raceId.trim();
           }
+        }
+        if (raceId && !isValidRaceId(raceId)) {
+          return c.json({ ok: false, error: "Invalid race ID" }, 400);
         }
 
         const forcePublishAll = c.req.query("full") === "1" ||

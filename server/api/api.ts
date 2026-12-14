@@ -50,5 +50,5 @@ export const createNanotimeApi = (
     .get("/times/:raceid/:athleteid?", createTimesHandler(storage))
     .get("/live/:id/sim", createLiveSimHandler(storage))
     .get("/live/:id/snapshot", createLiveSnapshotHandler(storage))
-    .get("/live/:id", createLiveWatchHandler(storage, bus));
+    .get("/live/:id", createLiveWatchHandler(storage, bus, authConfig));
 };

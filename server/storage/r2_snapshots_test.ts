@@ -244,6 +244,7 @@ describe("R2 per-race snapshots", () => {
     // Authenticated operator appends an immutable camera finish with blame
     const cookieVal = await signPayload(
       {
+        typ: "session",
         sub: "u1",
         email: "op@nanotime.app",
         name: "Operator",
@@ -258,6 +259,7 @@ describe("R2 per-race snapshots", () => {
         cookie: `nanotime_session=${cookieVal}`,
       },
       body: JSON.stringify({
+        id: "cam-ev-1",
         op: "pass",
         src: "camera",
         athleteId: "ath-1",
@@ -268,13 +270,66 @@ describe("R2 per-race snapshots", () => {
     });
     assert.equal(created.status, 201);
     const createdJson = (await created.json()) as {
+      inserted: boolean;
       event: { by: string; src: string; op: string; note: string };
       chunk: { seq: number; name: string };
     };
+    assert.equal(createdJson.inserted, true);
     assert.equal(createdJson.event.by, "op@nanotime.app");
     assert.equal(createdJson.event.src, "camera");
     assert.equal(createdJson.event.note, "Photo finish (dead chip)");
     assert.equal(createdJson.chunk.seq, 2);
+
+    // meta.json in R2 was refreshed to include the new operator chunk #2
+    const refreshedMetaRaw = bucket.store.get(`v0/race/${sampleRace.id}/meta.json`)?.body;
+    assert.ok(refreshedMetaRaw);
+    const refreshedMeta = JSON.parse(refreshedMetaRaw) as {
+      race: { signalChunks?: { seq: number; name: string }[] };
+    };
+    assert.equal(refreshedMeta.race.signalChunks?.length, 2);
+    assert.equal(refreshedMeta.race.signalChunks?.[1]?.name, createdJson.chunk.name);
+
+    // Retrying the exact same event id is idempotent (no duplicate chunk #3!)
+    const dupRetry = await api.request(`/race/${sampleRace.id}/signal`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: `nanotime_session=${cookieVal}`,
+      },
+      body: JSON.stringify({
+        id: "cam-ev-1",
+        op: "pass",
+        src: "camera",
+        athleteId: "ath-1",
+        station: "finish",
+        ns: "1797067200000000000",
+        note: "Photo finish (dead chip)",
+      }),
+    });
+    assert.equal(dupRetry.status, 200);
+    const dupJson = (await dupRetry.json()) as { inserted: boolean; chunk: unknown };
+    assert.equal(dupJson.inserted, false);
+    assert.equal(dupJson.chunk, null);
+
+    // Cross-origin POST is blocked by CSRF guard even with valid operator cookie
+    const csrfBlocked = await api.request(`/race/${sampleRace.id}/signal`, {
+      method: "POST",
+      headers: {
+        origin: "https://evil.example",
+        "content-type": "application/json",
+        cookie: `nanotime_session=${cookieVal}`,
+      },
+      body: JSON.stringify({
+        op: "flag",
+        athleteId: "ath-1",
+        status: "DNS",
+      }),
+    });
+    assert.equal(csrfBlocked.status, 403);
+
+    // Unauthenticated ?debug=1 live watch stream is rejected
+    const debugUnauth = await api.request(`/live/${sampleRace.id}?debug=1`);
+    assert.equal(debugUnauth.status, 401);
 
     // Delta manifest ?after=1 returns ONLY the operator chunk #2
     const rDelta = await api.request(`/race/${sampleRace.id}/chunks?after=1`);

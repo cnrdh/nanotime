@@ -363,17 +363,12 @@ export const appendLiveSignalChunk = async (
     : 1;
 
   let rawName: string | undefined;
+  let rawBody: string | undefined;
   const interpreted: RaceSignalEvent[] = [...extraEvents];
 
   if (cleanedRaw.length > 0) {
-    const rawBody = cleanedRaw.join("\n") + "\n";
+    rawBody = cleanedRaw.join("\n") + "\n";
     rawName = await formatChunkName(nextSeq, rawBody, "txt");
-    await bucket.put(rawEmitChunkKey(race.id, rawName), rawBody, {
-      httpMetadata: {
-        contentType: "text/plain; charset=utf-8",
-        cacheControl: "public, max-age=31536000, immutable",
-      },
-    });
     const recordedAt = new Date().toISOString();
     const fallbackNowNs = Temporal.Now.instant().epochNanoseconds;
     for (let i = 0; i < cleanedRaw.length; i++) {
@@ -387,8 +382,18 @@ export const appendLiveSignalChunk = async (
     }
   }
 
+  // Interpret before uploading raw/emit/*.txt so empty/heartbeat-only batches never orphan R2 objects
   if (interpreted.length === 0) return null;
   interpreted.sort(compareSignalEvents);
+
+  if (rawName && rawBody) {
+    await bucket.put(rawEmitChunkKey(race.id, rawName), rawBody, {
+      httpMetadata: {
+        contentType: "text/plain; charset=utf-8",
+        cacheControl: "public, max-age=31536000, immutable",
+      },
+    });
+  }
 
   const signalBody = interpreted.map((e) => JSON.stringify(e)).join("\n") + "\n";
   const signalName = await formatChunkName(nextSeq, signalBody, "ndjson");

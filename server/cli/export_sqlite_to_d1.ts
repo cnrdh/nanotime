@@ -85,6 +85,25 @@ const TABLES: TableExportSpec[] = [
     name: "race_signal_cursors",
     columns: ["race_id", "cursor"],
   },
+  {
+    name: "race_signal_chunks",
+    columns: [
+      "race_id",
+      "seq",
+      "name",
+      "line_count",
+      "from_ns",
+      "until_ns",
+      "raw_name",
+      "created_at",
+    ],
+    textCastColumns: new Set(["from_ns", "until_ns"]),
+  },
+  {
+    name: "race_events",
+    columns: ["race_id", "id", "ns", "at", "op", "by", "src", "data"],
+    textCastColumns: new Set(["ns"]),
+  },
 ];
 
 const formatSqlString = (raw: string): string => {
@@ -139,7 +158,8 @@ Usage:
   node cli/export_sqlite_to_d1.ts [--sqlite-path <path>] [--out <path>]
 
 Options:
-  --sqlite-path <path>  Source SQLite database (default: ./t0.db, env: T0_SQLITE_PATH)
+  --sqlite <path>       Source SQLite database (default: server/t0.db, env: T0_SQLITE_PATH)
+  --sqlite-path <path>  Alias for --sqlite
   --out <path>          Output SQL file (default: ./d1_seed.sql)
   -h, --help            Show this help text
 `;
@@ -150,7 +170,7 @@ export const parseExportArgs = (
     typeof process !== "undefined" && process.env ? process.env : {},
 ): ExportD1Config => {
   const config: ExportD1Config = {
-    sqlitePath: env.T0_SQLITE_PATH?.trim() || "./t0.db",
+    sqlitePath: env.T0_SQLITE_PATH?.trim() || "server/t0.db",
     outPath: "./d1_seed.sql",
     help: false,
   };
@@ -173,6 +193,7 @@ export const parseExportArgs = (
     };
 
     switch (flag) {
+      case "--sqlite":
       case "--sqlite-path":
         config.sqlitePath = takeValue().trim();
         break;

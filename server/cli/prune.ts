@@ -433,109 +433,116 @@ const main = async () => {
     let remoteR2Uploaded = 0;
 
     if (opts.remote) {
-      // 2. Delete from remote D1
-      const stmts = buildPruneSqlStatements(report);
-      if (stmts.length > 0) {
-        execFileSync(
-          "npx",
-          [
-            "wrangler",
-            "d1",
-            "execute",
-            "nanotime",
-            "--remote",
-            "--command",
-            stmts.join(" "),
-          ],
-          { stdio: opts.asJson ? "pipe" : "inherit" },
-        );
-        remoteD1Executed = true;
-        log(`[d1]     Executed ${stmts.length} DELETE statement(s) on remote D1.`);
-      }
-
-      // 3. Delete stale R2 chunk objects for affected races
-      for (const r of report.raceReports) {
-        for (const c of r.staleChunks) {
-          deleteR2Object(
-            opts.bucket,
-            opts.jurisdiction,
-            signalChunkKey(r.raceId, c.name),
-            log,
+      const remoteTmpDir = mkdtempSync(join(tmpdir(), "nanotime-prune-d1-"));
+      try {
+        // 2. Delete from remote D1 via --file (avoids OS command-line length limits)
+        const stmts = buildPruneSqlStatements(report);
+        if (stmts.length > 0) {
+          const deleteSqlFile = join(remoteTmpDir, "prune_delete.sql");
+          writeFileSync(deleteSqlFile, stmts.join("\n") + "\n", "utf8");
+          execFileSync(
+            "npx",
+            [
+              "wrangler",
+              "d1",
+              "execute",
+              "nanotime",
+              "--remote",
+              "--file",
+              deleteSqlFile,
+            ],
+            { stdio: opts.asJson ? "pipe" : "inherit" },
           );
-          remoteR2Deleted++;
-          if (c.raw) {
+          remoteD1Executed = true;
+          log(`[d1]     Executed ${stmts.length} DELETE statement(s) on remote D1.`);
+        }
+
+        // 3. Delete stale R2 chunk objects for affected races
+        for (const r of report.raceReports) {
+          for (const c of r.staleChunks) {
             deleteR2Object(
               opts.bucket,
               opts.jurisdiction,
-              rawEmitChunkKey(r.raceId, c.raw),
+              signalChunkKey(r.raceId, c.name),
               log,
             );
             remoteR2Deleted++;
-          }
-        }
-      }
-
-      // 4. Re-seed clean signal + meta snapshots for affected races & sync D1 manifest
-      if (localRes.affectedRaceIds.length > 0) {
-        const tmpDir = mkdtempSync(join(tmpdir(), "nanotime-prune-r2-"));
-        const storage = new SqliteStorage(dbPath);
-        try {
-          const r2 = createRemoteR2Bucket(
-            opts.bucket,
-            opts.jurisdiction,
-            tmpDir,
-            log,
-          );
-          const d1ChunkInserts: string[] = [];
-
-          for (const raceId of localRes.affectedRaceIds) {
-            const race = await storage.getRace(raceId);
-            if (!race) continue;
-            const res = await publishRaceSnapshots(race, storage, r2, {
-              only: ["signal", "meta"],
-              persistManifest: true,
-            });
-            remoteR2Uploaded += res.written.length;
-
-            const newChunks = await storage.listRaceSignalChunks(raceId);
-            d1ChunkInserts.push(
-              `DELETE FROM race_signal_chunks WHERE race_id = ${sqlStr(raceId)};`,
-            );
-            for (const c of newChunks) {
-              d1ChunkInserts.push(
-                `INSERT INTO race_signal_chunks (race_id, seq, name, line_count, from_ns, until_ns, raw_name, created_at) VALUES (${
-                  sqlStr(raceId)
-                }, ${c.seq}, ${sqlStr(c.name)}, ${c.lines}, ${
-                  c.fromNs ? sqlStr(c.fromNs) : "NULL"
-                }, ${c.untilNs ? sqlStr(c.untilNs) : "NULL"}, ${
-                  c.raw ? sqlStr(c.raw) : "NULL"
-                }, ${sqlStr(c.createdAt)});`,
+            if (c.raw) {
+              deleteR2Object(
+                opts.bucket,
+                opts.jurisdiction,
+                rawEmitChunkKey(r.raceId, c.raw),
+                log,
               );
+              remoteR2Deleted++;
             }
           }
-
-          if (d1ChunkInserts.length > 0) {
-            execFileSync(
-              "npx",
-              [
-                "wrangler",
-                "d1",
-                "execute",
-                "nanotime",
-                "--remote",
-                "--command",
-                d1ChunkInserts.join(" "),
-              ],
-              { stdio: opts.asJson ? "pipe" : "inherit" },
-            );
-            log(
-              `[d1]     Synced updated race_signal_chunks manifest for ${localRes.affectedRaceIds.length} race(s).`,
-            );
-          }
-        } finally {
-          rmSync(tmpDir, { recursive: true, force: true });
-          await storage.close();
         }
+
+        // 4. Re-seed clean signal + meta snapshots for affected races & sync D1 manifest
+        if (localRes.affectedRaceIds.length > 0) {
+          const storage = new SqliteStorage(dbPath);
+          try {
+            const r2 = createRemoteR2Bucket(
+              opts.bucket,
+              opts.jurisdiction,
+              remoteTmpDir,
+              log,
+            );
+            const d1ChunkInserts: string[] = [];
+
+            for (const raceId of localRes.affectedRaceIds) {
+              const race = await storage.getRace(raceId);
+              if (!race) continue;
+              const res = await publishRaceSnapshots(race, storage, r2, {
+                only: ["signal", "meta"],
+                persistManifest: true,
+              });
+              remoteR2Uploaded += res.written.length;
+
+              const newChunks = await storage.listRaceSignalChunks(raceId);
+              d1ChunkInserts.push(
+                `DELETE FROM race_signal_chunks WHERE race_id = ${sqlStr(raceId)};`,
+              );
+              for (const c of newChunks) {
+                d1ChunkInserts.push(
+                  `INSERT INTO race_signal_chunks (race_id, seq, name, line_count, from_ns, until_ns, raw_name, created_at) VALUES (${
+                    sqlStr(raceId)
+                  }, ${c.seq}, ${sqlStr(c.name)}, ${c.lines}, ${
+                    c.fromNs ? sqlStr(c.fromNs) : "NULL"
+                  }, ${c.untilNs ? sqlStr(c.untilNs) : "NULL"}, ${
+                    c.raw ? sqlStr(c.raw) : "NULL"
+                  }, ${sqlStr(c.createdAt)});`,
+                );
+              }
+            }
+
+            if (d1ChunkInserts.length > 0) {
+              const syncSqlFile = join(remoteTmpDir, "prune_sync_chunks.sql");
+              writeFileSync(syncSqlFile, d1ChunkInserts.join("\n") + "\n", "utf8");
+              execFileSync(
+                "npx",
+                [
+                  "wrangler",
+                  "d1",
+                  "execute",
+                  "nanotime",
+                  "--remote",
+                  "--file",
+                  syncSqlFile,
+                ],
+                { stdio: opts.asJson ? "pipe" : "inherit" },
+              );
+              log(
+                `[d1]     Synced updated race_signal_chunks manifest for ${localRes.affectedRaceIds.length} race(s).`,
+              );
+            }
+          } finally {
+            await storage.close();
+          }
+        }
+      } finally {
+        rmSync(remoteTmpDir, { recursive: true, force: true });
       }
     } else if (localRes.affectedRaceIds.length > 0) {
       log(

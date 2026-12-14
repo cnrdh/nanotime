@@ -8,10 +8,16 @@ import {
   listLivePassEventsFromStorage,
 } from "../timing/engine.ts";
 import type { LiveEventBus, LivePassEvent } from "../timing/live_bus.ts";
+import { type AuthConfig, isValidRaceId, readSessionUser } from "./auth.ts";
+
+const MAX_WATCH_DURATION_MS = 55_000;
 
 export const createLiveSnapshotHandler = (storage: StorageBackend) => {
   return async (c: Context) => {
     const id = c.req.param("id");
+    if (!isValidRaceId(id)) {
+      throw new HTTPException(400, { message: "Invalid race ID" });
+    }
     const race = await storage.getRace(id);
     if (!race) {
       throw new HTTPException(404, { message: "Race not found" });
@@ -46,12 +52,25 @@ export const createLiveSnapshotHandler = (storage: StorageBackend) => {
 export const createLiveWatchHandler = (
   storage: StorageBackend,
   bus?: LiveEventBus,
+  authConfig: AuthConfig = {},
 ) => {
   return async (c: Context) => {
     const id = c.req.param("id");
+    if (!isValidRaceId(id)) {
+      throw new HTTPException(400, { message: "Invalid race ID" });
+    }
     const lastEventId = c.req.header("last-event-id");
     const debugParam = c.req.query("debug");
     const isDebug = debugParam === "1" || debugParam === "true";
+
+    if (isDebug) {
+      const user = await readSessionUser(c, authConfig);
+      if (!user || !user.canPoll) {
+        throw new HTTPException(user ? 403 : 401, {
+          message: user ? "Operator role required for debug stream" : "Authentication required",
+        });
+      }
+    }
 
     const race = await storage.getRace(id);
     if (!race) {
@@ -76,6 +95,7 @@ export const createLiveWatchHandler = (
       const donePromise = new Promise<void>((resolve) => {
         resolveDone = resolve;
       });
+      const maxDurationTimer = setTimeout(() => shutdown(), MAX_WATCH_DURATION_MS);
 
       const writeEventIfUnseen = async (ev: LivePassEvent) => {
         if (closed || stream.aborted || abortController.signal.aborted) return;
@@ -133,6 +153,7 @@ export const createLiveWatchHandler = (
       const shutdown = () => {
         if (closed) return;
         closed = true;
+        clearTimeout(maxDurationTimer);
         unsubscribe?.();
         abortController.abort();
         resolveDone();

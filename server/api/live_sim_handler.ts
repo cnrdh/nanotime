@@ -4,13 +4,24 @@ import { streamSSE } from "hono/streaming";
 import { stringify } from "../helpers/json.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import { listLivePassEventsFromStorage } from "../timing/engine.ts";
+import { isValidRaceId } from "./auth.ts";
+
+const MIN_SIM_SLEEP_MS = 50;
+const MAX_SIM_SLEEP_MS = 2000;
+const MAX_SIM_DURATION_MS = 60_000;
 
 export const createLiveSimHandler = (storage: StorageBackend) => {
   return async (c: Context) => {
     const lastEventId = c.req.header("last-event-id");
     const id = c.req.param("id");
-    const _sleep = c.req.query("sleep");
-    const sleepMs = _sleep !== undefined ? Math.max(0, Number(_sleep)) : 250;
+    if (!isValidRaceId(id)) {
+      throw new HTTPException(400, { message: "Invalid race ID" });
+    }
+    const rawSleep = c.req.query("sleep");
+    const parsedSleep = rawSleep !== undefined ? Number(rawSleep) : 250;
+    const sleepMs = Number.isFinite(parsedSleep)
+      ? Math.min(MAX_SIM_SLEEP_MS, Math.max(MIN_SIM_SLEEP_MS, Math.floor(parsedSleep)))
+      : 250;
 
     const race = await storage.getRace(id);
     if (!race) {
@@ -29,9 +40,12 @@ export const createLiveSimHandler = (storage: StorageBackend) => {
       if (idx >= 0) startIndex = idx + 1;
     }
 
+    const startedAt = Date.now();
     return streamSSE(c, async (stream) => {
       for (let i = startIndex; i < events.length; i++) {
-        if (stream.aborted) break;
+        if (stream.aborted || Date.now() - startedAt >= MAX_SIM_DURATION_MS) {
+          break;
+        }
         const ev = events[i];
         await stream.writeSSE({
           data: stringify(ev.payload),

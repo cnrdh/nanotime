@@ -809,27 +809,27 @@ export class D1Storage implements StorageBackend {
   ): Promise<SignalChunk> {
     const createdAt = chunk.createdAt ?? new Date().toISOString();
     const row = await this.#db
-      .prepare("SELECT MAX(seq) AS maxSeq FROM race_signal_chunks WHERE race_id = ?")
-      .bind(raceId)
-      .first<{ maxSeq: number | null }>();
-    const seq = Number(row?.maxSeq ?? 0) + 1;
-    await this.#db
       .prepare(
         `INSERT INTO race_signal_chunks (
           race_id, seq, name, line_count, from_ns, until_ns, raw_name, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?
+        FROM race_signal_chunks
+        WHERE race_id = ?
+        RETURNING seq`,
       )
       .bind(
         raceId,
-        seq,
         chunk.name,
         chunk.lines,
         chunk.fromNs ?? null,
         chunk.untilNs ?? null,
         chunk.raw ?? null,
         createdAt,
+        raceId,
       )
-      .run();
+      .first<{ seq: number }>();
+    const seq = Number(row?.seq ?? 1);
     await this.#bumpCursor(raceId);
     return {
       seq,
@@ -970,6 +970,8 @@ export class D1Storage implements StorageBackend {
       signal?.addEventListener("abort", finish, { once: true });
       this.#activeWatchClosers.add(finish);
 
+      let consecutiveErrors = 0;
+
       const tick = async () => {
         if (done || signal?.aborted || this.#closed) {
           finish();
@@ -977,6 +979,7 @@ export class D1Storage implements StorageBackend {
         }
         try {
           const nextCursor = await this.getRaceSignalCursor(raceId);
+          consecutiveErrors = 0;
           if (done || signal?.aborted || this.#closed) {
             finish();
             return;
@@ -986,7 +989,8 @@ export class D1Storage implements StorageBackend {
             onChange();
           }
         } catch {
-          if (this.#closed) {
+          consecutiveErrors++;
+          if (this.#closed || consecutiveErrors >= 3) {
             finish();
             return;
           }
