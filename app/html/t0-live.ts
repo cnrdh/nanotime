@@ -664,11 +664,8 @@ export class T0Live extends LitElement {
         ? html`
           <div class="t0-facet-bar">
             <div class="t0-facet-groups">
-              <!-- Group-by facet (grouped by class vs ungrouped live-scroll) -->
+              <!-- Group-by facet (grouped by class vs ungrouped live stream) -->
               <span class="t0-facet-group" role="group" aria-label="${t("common.groupBy", lang)}">
-                <span class="t0-facet-icon" title="${t("common.groupBy", lang)}">
-                  ${t0Icon("list")}
-                </span>
                 <button
                   type="button"
                   class="t0-chip"
@@ -677,6 +674,7 @@ export class T0Live extends LitElement {
                     this.#groupBy = "cat";
                   }}"
                 >
+                  ${t0Icon("layout-list")}
                   <span>${t("common.class", lang)}</span>
                   ${chipCheck(this.#groupBy === "cat")}
                 </button>
@@ -688,7 +686,8 @@ export class T0Live extends LitElement {
                     this.#groupBy = "flat";
                   }}"
                 >
-                  <span>${t("common.allClasses", lang)}</span>
+                  ${t0Icon("activity")}
+                  <span>${t("live.stream", lang)}</span>
                   ${chipCheck(this.#groupBy === "flat")}
                 </button>
               </span>

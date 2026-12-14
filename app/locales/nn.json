@@ -55,6 +55,7 @@
   },
   "live": {
     "streamMode": "Straummodus",
+    "stream": "Straum",
     "live": "Direkte",
     "replay": "Replay",
     "replayDone": "Replay ✓",

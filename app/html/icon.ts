@@ -1,6 +1,7 @@
 import { html } from "lit";
 
 export type IconName =
+  | "activity"
   | "arrow-left"
   | "bug"
   | "building-broadcast-tower"
@@ -10,6 +11,7 @@ export type IconName =
   | "flag"
   | "history"
   | "info-circle"
+  | "layout-list"
   | "layout-rows"
   | "list"
   | "logout"
