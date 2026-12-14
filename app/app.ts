@@ -16,6 +16,7 @@ import "./html/t0-info.ts";
 import "./html/t0-debug.ts";
 import "./html/t0-result.ts";
 import "./html/t0-athlete-dialog.ts";
+import "./html/t0-athlete-profile.ts";
 
 import "./html/t0-logo.ts";
 import "./html/t0-header.ts";

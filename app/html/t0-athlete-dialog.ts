@@ -5,6 +5,7 @@ import type { Starter } from "t0/server/types.ts";
 import type { T0RaceContext } from "./context.ts";
 import { getNdjson } from "../helpers/t0api.ts";
 import { countryName, iocFlag } from "../helpers/country.ts";
+import { athleteProfileHref } from "../helpers/links.ts";
 import {
   formatDurationAtResolution,
   formatMsAtResolution,
@@ -507,7 +508,18 @@ export class T0AthleteDialog extends LitElement {
     };
 
     return html`
-      <dialog class="t0-dialog" @click="${this.#handleBackdropClick}">
+      <dialog
+        class="t0-dialog"
+        @click="${this.#handleBackdropClick}"
+        @close="${() => {
+          this.dispatchEvent(
+            new CustomEvent("t0-close-athlete", {
+              bubbles: true,
+              composed: true,
+            }),
+          );
+        }}"
+      >
         ${ath
           ? html`
             <div class="t0-dialog-inner">
@@ -517,7 +529,11 @@ export class T0AthleteDialog extends LitElement {
               >
                 <div style="display: grid; gap: 0.35rem;">
                   <h2 class="text-xl sm:text-2xl font-bold" style="margin: 0; letter-spacing: -0.02em;">
-                    ${ath.gn} ${ath.fn}
+                    <a
+                      href="${athleteProfileHref(ath)}"
+                      style="text-decoration: none; color: inherit;"
+                      @click="${() => this.close()}"
+                    >${ath.gn} ${ath.fn}</a>
                   </h2>
                   <div
                     class="text-sm text-muted-foreground"

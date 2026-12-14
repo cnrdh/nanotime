@@ -30,9 +30,26 @@ export interface RouteSpec {
 
 export const routes: readonly RouteSpec[] = [
   { element: "t0-home", matcher: regexRoute(/^\/$/, []) },
+  // Explicit race tabs first so /race/:id/:athlete matches any other 2nd segment
   {
     element: "t0-race",
-    matcher: regexRoute(/^\/race\/([^/]+)(?:\/([^/]+))?\/?$/, ["id", "tab"]),
+    matcher: regexRoute(
+      /^\/race\/([^/]+)(?:\/(results|live|startlist|debug))?\/?$/,
+      ["id", "tab"],
+    ),
+  },
+  {
+    element: "t0-race",
+    matcher: regexRoute(/^\/race\/([^/]+)\/([^/]+)\/?$/, ["id", "athlete"]),
+  },
+  // Athlete profile routes (validated ID vs name fallback)
+  {
+    element: "t0-athlete-profile",
+    matcher: regexRoute(/^\/athlete\/name\/([^/]+)\/?$/, ["name"]),
+  },
+  {
+    element: "t0-athlete-profile",
+    matcher: regexRoute(/^\/athlete\/([^/]+)\/?$/, ["id"]),
   },
   // Legacy standalone paths route into t0-race so raceContext is always provided
   {
