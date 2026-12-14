@@ -1,3 +1,8 @@
+import {
+  formatIsoDurationNs,
+  formatZdtIsoNs,
+  localDateTimeToEpochNs,
+} from "../helpers/fast_time.ts";
 import { emitBaseV1 } from "../ingest/emit/incidents_api.ts";
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import {
@@ -81,6 +86,46 @@ export const raceCalendarDates = (race: Race): CalendarDateParts[] => {
   return dates;
 };
 
+const plainTimeRegex =
+  /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?$/;
+
+interface CachedRaceWindow {
+  key: string;
+  timeZone: string;
+  fromNs: bigint;
+  untilNs: bigint;
+  dates: CalendarDateParts[];
+}
+
+const raceWindowCache = new WeakMap<Race, CachedRaceWindow>();
+
+const getRaceWindowCached = (race: Race): CachedRaceWindow => {
+  const timeZone = race.active.timeZone || "Europe/Oslo";
+  const fromKey = String(race.active?.from ?? "");
+  const untilKey = String(race.active?.until ?? "");
+  const key = `${timeZone}\0${fromKey}\0${untilKey}`;
+  const existing = raceWindowCache.get(race);
+  if (existing && existing.key === key) {
+    return existing;
+  }
+  const fromZdt = toZonedDateTime(race.active.from, timeZone);
+  const untilZdt = race.active.until
+    ? toZonedDateTime(race.active.until, timeZone)
+    : fromZdt;
+  const dates = raceCalendarDates(race);
+  const entry: CachedRaceWindow = {
+    key,
+    timeZone,
+    fromNs: fromZdt.epochNanoseconds,
+    untilNs: untilZdt.epochNanoseconds,
+    dates: dates.length > 0
+      ? dates
+      : [{ year: fromZdt.year, month: fromZdt.month, day: fromZdt.day }],
+  };
+  raceWindowCache.set(race, entry);
+  return entry;
+};
+
 export const computePlannedStartNs = (
   race: Race,
   athlete: Starter,
@@ -111,36 +156,58 @@ export const computePlannedStartNs = (
         .epochNanoseconds;
     }
 
-    // PlainTime: resolve onto the matching race calendar date within [from, until]
-    const plainTime = Temporal.PlainTime.from(trimmed);
-    const fromZdt = toZonedDateTime(race.active.from, timeZone);
-    const untilZdt = race.active.until
-      ? toZonedDateTime(race.active.until, timeZone)
-      : fromZdt;
-    const fromNs = fromZdt.epochNanoseconds;
-    const untilNs = untilZdt.epochNanoseconds;
+    // Fast path for standard HH:MM[:SS[.frac]] PlainTime strings
+    const win = getRaceWindowCached(race);
+    const tm = plainTimeRegex.exec(trimmed);
+    let candidates: bigint[];
+    if (tm) {
+      const hour = Number(tm[1]);
+      const minute = Number(tm[2]);
+      const second = tm[3] ? Number(tm[3]) : 0;
+      const fracStr = tm[4] ? tm[4].padEnd(9, "0") : "";
+      const ms = fracStr ? Number(fracStr.slice(0, 3)) : 0;
+      const extraNs = fracStr ? BigInt(fracStr.slice(3)) : 0n;
+      candidates = [];
+      for (const { year, month, day } of win.dates) {
+        const ns = localDateTimeToEpochNs(
+          year,
+          month,
+          day,
+          hour,
+          minute,
+          second,
+          ms,
+          timeZone,
+          extraNs,
+        );
+        if (ns === null) return null;
+        candidates.push(ns);
+      }
+    } else {
+      const plainTime = Temporal.PlainTime.from(trimmed);
+      candidates = win.dates.map(({ year, month, day }) =>
+        Temporal.PlainDate.from({ year, month, day }).toZonedDateTime({
+          timeZone,
+          plainTime,
+        }).epochNanoseconds
+      );
+    }
 
-    const candidates = raceCalendarDates(race).map(({ year, month, day }) =>
-      Temporal.PlainDate.from({ year, month, day }).toZonedDateTime({
-        timeZone,
-        plainTime,
-      }).epochNanoseconds
-    );
-
-    if (untilNs > fromNs) {
-      const inWindow = candidates.find((ns) => ns >= fromNs && ns <= untilNs);
+    if (win.untilNs > win.fromNs) {
+      const inWindow = candidates.find(
+        (ns) => ns >= win.fromNs && ns <= win.untilNs,
+      );
       if (inWindow !== undefined) {
         return inWindow;
       }
     }
 
-    const atOrAfterFrom = candidates.find((ns) => ns >= fromNs);
+    const atOrAfterFrom = candidates.find((ns) => ns >= win.fromNs);
     if (atOrAfterFrom !== undefined) {
       return atOrAfterFrom;
     }
 
-    return fromZdt.toPlainDate().toZonedDateTime({ timeZone, plainTime })
-      .epochNanoseconds;
+    return candidates[0] ?? null;
   } catch {
     return null;
   }
@@ -207,10 +274,12 @@ export const computeAthleteResult = ({
   race,
   athlete,
   signals,
+  nowIso,
 }: {
   race: Race;
   athlete: Starter;
   signals: TimeSignal[];
+  nowIso?: string;
 }): RaceResultRecord => {
   const sorted = [...signals].sort((a, b) =>
     a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0
@@ -348,11 +417,7 @@ export const computeAthleteResult = ({
     }
 
     const elapsedIso = startNs !== null && passSig
-      ? Temporal.Instant.fromEpochNanoseconds(startNs)
-        .until(Temporal.Instant.fromEpochNanoseconds(passSig.ns), {
-          largestUnit: "hours",
-        })
-        .toString()
+      ? formatIsoDurationNs(passSig.ns - startNs)
       : null;
 
     const rec: RacePassRecord = {
@@ -397,11 +462,7 @@ export const computeAthleteResult = ({
     finishNs = null;
   } else if (startNs !== null && finishNs !== null && finishNs > startNs) {
     usedNs = finishNs - startNs;
-    usedDurationIso = Temporal.Instant.fromEpochNanoseconds(startNs)
-      .until(Temporal.Instant.fromEpochNanoseconds(finishNs), {
-        largestUnit: "hours",
-      })
-      .toString();
+    usedDurationIso = formatIsoDurationNs(usedNs);
     status = "FIN";
   } else if (startNs !== null) {
     status = "STARTED";
@@ -417,7 +478,7 @@ export const computeAthleteResult = ({
     usedDurationIso,
     status,
     passes,
-    updatedAt: Temporal.Now.instant().toString(),
+    updatedAt: nowIso ?? Temporal.Now.instant().toString(),
   };
 
   if (athlete.bib !== undefined) {
@@ -446,13 +507,9 @@ export const buildLivePassEvent = ({
   }
 
   const timeZone = race.active.timeZone || "Europe/Oslo";
-  const zdt = new Temporal.ZonedDateTime(signal.ns, timeZone);
+  const timeStr = formatZdtIsoNs(signal.ns, timeZone);
   const used = startNs !== null
-    ? Temporal.Instant.fromEpochNanoseconds(startNs)
-      .until(Temporal.Instant.fromEpochNanoseconds(signal.ns), {
-        largestUnit: "hours",
-      })
-      .toString()
+    ? formatIsoDurationNs(signal.ns - startNs)
     : null;
 
   const matchedTimer = timer ?? findMatchingTimer(race, signal.timer);
@@ -474,7 +531,7 @@ export const buildLivePassEvent = ({
       IncidentNumber: emit.M,
       TransponderNumber: emit.N,
       IncidentTimeStamp: emit.E ?? "",
-      time: zdt.toString(),
+      time: timeStr,
       used,
       station,
       athlete,
@@ -857,9 +914,9 @@ export const listDebugEventsFromStorage = async (
           const tagEmit = emit as EmitTagMessage;
           const sig = tagSignalFromEmit(tagEmit, timeZone);
           const ns = sig?.ns ?? BigInt(rec.id);
-          const zdt = sig
-            ? new Temporal.ZonedDateTime(sig.ns, timeZone)
-            : null;
+          const timeStr = sig
+            ? formatZdtIsoNs(sig.ns, timeZone)
+            : rec.serverTimeStamp;
           const athletes = sig ? (tagBearers.get(sig.tag) ?? []) : [];
 
           if (athletes.length === 0) {
@@ -877,7 +934,7 @@ export const listDebugEventsFromStorage = async (
                 TransponderNumber: tagEmit.N ?? rec.transponderNumber ?? null,
                 IncidentTimeStamp: tagEmit.E ?? rec.incidentTimeStamp ?? "",
                 OriginalMessage: rec.originalMessage,
-                time: zdt?.toString() ?? rec.serverTimeStamp,
+                time: timeStr,
                 used: null,
                 deltaMs: null,
                 station,
@@ -896,11 +953,7 @@ export const listDebugEventsFromStorage = async (
                   phase = "pre-start";
                 } else {
                   phase = station.role === "finish" ? "finish" : "pass";
-                  used = Temporal.Instant.fromEpochNanoseconds(startNs)
-                    .until(Temporal.Instant.fromEpochNanoseconds(sig.ns), {
-                      largestUnit: "hours",
-                    })
-                    .toString();
+                  used = formatIsoDurationNs(sig.ns - startNs);
                 }
               }
 
@@ -918,7 +971,7 @@ export const listDebugEventsFromStorage = async (
                   TransponderNumber: tagEmit.N ?? rec.transponderNumber ?? null,
                   IncidentTimeStamp: tagEmit.E ?? rec.incidentTimeStamp ?? "",
                   OriginalMessage: rec.originalMessage,
-                  time: zdt?.toString() ?? rec.serverTimeStamp,
+                  time: timeStr,
                   used,
                   deltaMs,
                   station,
@@ -931,9 +984,9 @@ export const listDebugEventsFromStorage = async (
           const portEmit = emit as EmitPortMessage;
           const gate = gateSignalFromEmit(portEmit, timeZone);
           const ns = gate?.ns ?? BigInt(rec.id);
-          const zdt = gate
-            ? new Temporal.ZonedDateTime(gate.ns, timeZone)
-            : null;
+          const gateTimeStr = gate
+            ? formatZdtIsoNs(gate.ns, timeZone)
+            : rec.serverTimeStamp;
           events.push({
             eventId: `dbg:gate:${rec.id}`,
             raceId: race.id,
@@ -948,7 +1001,7 @@ export const listDebugEventsFromStorage = async (
               TransponderNumber: null,
               IncidentTimeStamp: portEmit.F ?? rec.incidentTimeStamp ?? "",
               OriginalMessage: rec.originalMessage,
-              time: zdt?.toString() ?? rec.serverTimeStamp,
+              time: gateTimeStr,
               used: null,
               deltaMs: null,
               station,

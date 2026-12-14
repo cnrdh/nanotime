@@ -1,3 +1,4 @@
+import { localDateTimeToEpochNs } from "../../helpers/fast_time.ts";
 import type { GateSignal, TimeSignal } from "../../kv/time_signal.ts";
 import type { EmitMessage, EmitPortMessage, EmitTagMessage } from "./types.ts";
 
@@ -209,11 +210,62 @@ export const extractPlainDateTime = (
   }
 };
 
+const plainZRegex =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/;
+
 export const extractNsFromEmit = (
   _time: string | undefined | null,
   _date: string | undefined | null,
   timeZone: string,
 ): bigint | null => {
+  if (typeof _time === "string" && typeof _date === "string") {
+    const trimmedTime = _time.trim();
+    const trimmedDate = _date.trim();
+    const tm = timeRegex.exec(trimmedTime);
+    const zm = plainZRegex.exec(trimmedDate);
+    if (tm?.groups && zm) {
+      const hour = Number(tm.groups.hh);
+      const minute = Number(tm.groups.mm);
+      const second = Number(tm.groups.ss);
+      const milli = tm.groups.msec ? Number(tm.groups.msec.padEnd(3, "0")) : 0;
+      let year = Number(zm[1]);
+      let month = Number(zm[2]);
+      let day = Number(zm[3]);
+
+      // Apply exact same midnight transit rollover guard when server timestamp `z` includes time
+      if (zm[4] !== undefined && zm[5] !== undefined) {
+        const zHour = Number(zm[4]);
+        const zMinute = Number(zm[5]);
+        const zSecond = zm[6] ? Number(zm[6]) : 0;
+        const diffSeconds =
+          (hour * 3600 + minute * 60 + second) -
+          (zHour * 3600 + zMinute * 60 + zSecond);
+        if (diffSeconds > 12 * 3600) {
+          const prev = new Date(Date.UTC(year, month - 1, day - 1));
+          year = prev.getUTCFullYear();
+          month = prev.getUTCMonth() + 1;
+          day = prev.getUTCDate();
+        } else if (diffSeconds < -23 * 3600) {
+          const next = new Date(Date.UTC(year, month - 1, day + 1));
+          year = next.getUTCFullYear();
+          month = next.getUTCMonth() + 1;
+          day = next.getUTCDate();
+        }
+      }
+
+      return localDateTimeToEpochNs(
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        milli,
+        timeZone,
+      );
+    }
+  }
+
   const dt = extractPlainDateTime(_time, _date, timeZone);
   if (!dt) return null;
   try {

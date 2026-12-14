@@ -2,6 +2,12 @@ import "../helpers/temporal_polyfill.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { RaceStateMachine } from "../../app/timing/race_machine.ts";
+import {
+  formatClockMsNs,
+  formatEmitClockAndServerTs,
+  formatIsoDurationNs,
+  formatZdtIsoNs,
+} from "../helpers/fast_time.ts";
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import {
   extractPlainDateTime,
@@ -856,5 +862,60 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
     }
     const clientRow = machine.getAthleteResult("a1");
     assert.equal(clientRow?.used, "PT28M21.625S");
+  });
+
+  it("fast_time formatters match Temporal byte-for-byte including sub-ns, negative durations, and DST transitions", () => {
+    const base = zdtNs("2026-03-21T10:00:00+01:00[Europe/Oslo]");
+    const diffs = [
+      0n,
+      1n,
+      1_000_000n,
+      500_000_000n,
+      1_234_567_890n,
+      59_000_000_000n,
+      60_000_000_000n,
+      3_600_000_000_000n,
+      3_661_050_000_000n,
+      90_061_000_000_001n,
+      -1_500_000_000n,
+      -3_661_250_000_000n,
+    ];
+    for (const d of diffs) {
+      const expected = Temporal.Instant.fromEpochNanoseconds(base)
+        .until(Temporal.Instant.fromEpochNanoseconds(base + d), {
+          largestUnit: "hours",
+        })
+        .toString();
+      assert.equal(formatIsoDurationNs(d), expected, `diff=${d}`);
+    }
+
+    // Standard winter, summer, spring-forward DST boundary, fall-back DST boundary, and non-Oslo tz
+    const instants = [
+      zdtNs("2026-02-08T13:11:07.570+01:00[Europe/Oslo]"),
+      zdtNs("2026-03-21T10:00:00+01:00[Europe/Oslo]"),
+      zdtNs("2026-03-29T01:59:59.999+01:00[Europe/Oslo]"), // 1ms before Europe/Oslo spring-forward
+      zdtNs("2026-03-29T03:00:00.000+02:00[Europe/Oslo]"), // exact spring-forward
+      zdtNs("2026-03-29T03:00:00.000000001+02:00[Europe/Oslo]"), // 1ns after spring-forward
+      zdtNs("2026-10-25T02:59:59.999+02:00[Europe/Oslo]"), // 1ms before fall-back
+      zdtNs("2026-10-25T02:00:00.000+01:00[Europe/Oslo]"), // exact fall-back
+      zdtNs("2026-07-15T14:30:05.050+02:00[Europe/Oslo]"),
+    ];
+    for (const tz of ["Europe/Oslo", "UTC", "America/New_York", "Australia/Lord_Howe"]) {
+      for (const ns of instants) {
+        const z = new Temporal.ZonedDateTime(ns, tz);
+        assert.equal(formatZdtIsoNs(ns, tz), z.toString(), `${tz} @ ${ns}`);
+        const pad2 = (n: number) => String(n).padStart(2, "0");
+        const pad3 = (n: number) => String(n).padStart(3, "0");
+        const expectedClock =
+          `${pad2(z.hour)}:${pad2(z.minute)}:${pad2(z.second)}.${pad3(z.millisecond)}`;
+        assert.equal(formatClockMsNs(ns, tz), expectedClock, `clock ${tz} @ ${ns}`);
+        const emitFmt = formatEmitClockAndServerTs(ns, tz);
+        assert.equal(emitFmt.clock, expectedClock);
+        assert.equal(
+          emitFmt.serverTs,
+          `${z.year}-${pad2(z.month)}-${pad2(z.day)} ${pad2(z.hour)}:${pad2(z.minute)}:${pad2(z.second)}`,
+        );
+      }
+    }
   });
 });

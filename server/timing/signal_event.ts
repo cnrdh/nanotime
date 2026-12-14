@@ -1,3 +1,4 @@
+import { formatEmitClockAndServerTs } from "../helpers/fast_time.ts";
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import { timeSignalFromEmit } from "../ingest/emit/to_time_signal.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
@@ -219,17 +220,8 @@ export const compareSignalEvents = (
   return a.id.localeCompare(b.id);
 };
 
-const pad2 = (n: number) => String(n).padStart(2, "0");
-const pad3 = (n: number) => String(n).padStart(3, "0");
-
-const formatClockAndServerTs = (ns: bigint, timeZone: string) => {
-  const zdt = new Temporal.ZonedDateTime(ns, timeZone);
-  const clock =
-    `${pad2(zdt.hour)}:${pad2(zdt.minute)}:${pad2(zdt.second)}.${pad3(zdt.millisecond)}`;
-  const serverTs =
-    `${zdt.year}-${pad2(zdt.month)}-${pad2(zdt.day)} ${pad2(zdt.hour)}:${pad2(zdt.minute)}:${pad2(zdt.second)}`;
-  return { clock, serverTs };
-};
+const formatClockAndServerTs = (ns: bigint, timeZone: string) =>
+  formatEmitClockAndServerTs(ns, timeZone);
 
 export const canonicalEmitId = (rawId: string | undefined | null): string => {
   if (!rawId) return "";

@@ -1,3 +1,4 @@
+import { formatIsoDurationNs } from "../../server/helpers/fast_time.ts";
 import type { Race, Starter } from "../../server/types.ts";
 import {
   isOperatorSource,
@@ -273,11 +274,7 @@ export const classifyDebugEvent = ({
       ? Number(nsBig - athleteStartNs) / 1_000_000
       : null;
     const used = athleteStartNs !== null && nsBig >= athleteStartNs
-      ? Temporal.Instant.fromEpochNanoseconds(athleteStartNs)
-        .until(Temporal.Instant.fromEpochNanoseconds(nsBig), {
-          largestUnit: "hours",
-        })
-        .toString()
+      ? formatIsoDurationNs(nsBig - athleteStartNs)
       : null;
 
     return {
