@@ -194,7 +194,7 @@ const backends: BackendFactory[] = [
   {
     name: "D1Storage (in-memory D1 mock with float64 coercion)",
     create: async () => {
-      const migrationsDir = new URL("../../migrations/", import.meta.url);
+      const migrationsDir = new URL("../migrations/", import.meta.url);
       const files = (await readdir(migrationsDir))
         .filter((f) => f.endsWith(".sql"))
         .sort();

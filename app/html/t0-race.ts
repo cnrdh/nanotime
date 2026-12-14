@@ -237,8 +237,43 @@ export class T0Race extends LitElement {
     this.#selectTab(detail.tab ?? racePhaseTab(this.race));
   };
 
+  #syncPrintPageStyle() {
+    if (typeof document === "undefined" || !this.race?.name) return;
+    const lang = this.context?.lang ?? this.lang ?? "nb";
+    const isFuture = isFutureRace(this.race);
+    const activeTab: PrintTab =
+      isFuture && (this.activeTab === "results" || this.activeTab === "live")
+        ? "startlist"
+        : this.activeTab;
+    const headerRight = escapeCssString(
+      `${this.race.name} · ${printDocTitle(activeTab, lang)}`,
+    );
+    const footerLeft = escapeCssString(
+      this.race.id ? `nanotime.app/race/${this.race.id}` : "nanotime.app",
+    );
+    const css = [
+      `@page {`,
+      `  @top-right { content: "${headerRight}"; }`,
+      `  @bottom-left { content: "${footerLeft}"; }`,
+      `}`,
+      `@page :first {`,
+      `  @top-right { content: none; }`,
+      `}`,
+    ].join("\n");
+    let el = document.getElementById("t0-print-page-style") as
+      | HTMLStyleElement
+      | null;
+    if (!el) {
+      el = document.createElement("style");
+      el.id = "t0-print-page-style";
+      document.head.appendChild(el);
+    }
+    if (el.textContent !== css) el.textContent = css;
+  }
+
   #handleBeforePrint = () => {
     if (!this.race?.name || typeof document === "undefined") return;
+    this.#syncPrintPageStyle();
     if (this.#savedDocumentTitle === null) {
       this.#savedDocumentTitle = document.title;
     }
@@ -553,9 +588,16 @@ export class T0Race extends LitElement {
     `;
   }
 
+  override updated() {
+    this.#syncPrintPageStyle();
+  }
+
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.#handleAfterPrint();
+    if (typeof document !== "undefined") {
+      document.getElementById("t0-print-page-style")?.remove();
+    }
     globalThis.removeEventListener?.("beforeprint", this.#handleBeforePrint);
     globalThis.removeEventListener?.("afterprint", this.#handleAfterPrint);
     this.#printMql?.removeEventListener?.("change", this.#handlePrintMediaChange);
@@ -638,6 +680,12 @@ const printDocTitle = (activeTab: PrintTab, lang: string): string =>
     : activeTab === "debug"
     ? t("nav.debug", lang)
     : t("nav.results", lang);
+
+const escapeCssString = (s: string): string =>
+  s
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/[\r\n\f]+/g, " ");
 
 const sanitizeFilenamePart = (s: string): string =>
   s
