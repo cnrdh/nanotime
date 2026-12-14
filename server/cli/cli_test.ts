@@ -1759,6 +1759,7 @@ test("nt eq import CLI parses args, imports metadata/flags/Emit, reuses race ide
   assertEquals(r1.summary.starters, 2);
   assertEquals(r1.summary.flagsApplied, 1);
   assertEquals(r1.summary.emitPolled, true);
+  assertEquals(r1.summary.incidentsSeen, 2);
   assertEquals(r1.summary.tagSignalsInserted, 1);
   assertEquals(r1.summary.gateSignalsInserted, 1);
   assertEquals(r1.summary.gatesMatched, 1);
