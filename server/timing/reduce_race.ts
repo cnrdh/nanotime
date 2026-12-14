@@ -10,15 +10,15 @@ import {
   canonicalEmitId,
   compareSignalEvents,
   emitPortToGate,
-  type GateSignalEvent,
   isOperatorSource,
-  type PassSignalEvent,
-  type RaceSignalEvent,
   resolveGateChannel,
   SIGNAL_EVENT_VERSION,
   signalActor,
   signalDevice,
-  type StartSignalEvent,
+  type TimeSignalEvent,
+  type TimeSignalGate,
+  type TimeSignalPass,
+  type TimeSignalStart,
 } from "./signal_event.ts";
 
 export interface ReducedStationInfo {
@@ -35,7 +35,7 @@ export interface ReducedLiveEvent {
   IncidentNumber: number;
   IncidentTimeStamp: string;
   used: string | null;
-  src: RaceSignalEvent["src"];
+  src: TimeSignalEvent["src"];
   by: string;
   at: string;
   note?: string;
@@ -51,7 +51,7 @@ export interface ReducedAthleteSignal {
   ns: string;
   z: string;
   seq?: string;
-  src: RaceSignalEvent["src"];
+  src: TimeSignalEvent["src"];
   by: string;
   at: string;
   note?: string;
@@ -72,14 +72,14 @@ export interface PureGateMatchOptions {
 export interface ReduceRaceStateParams {
   race: Race;
   initialStarters: readonly Starter[];
-  events: readonly RaceSignalEvent[];
+  events: readonly TimeSignalEvent[];
   gateOptions?: PureGateMatchOptions;
   /** When false, skip building the live pass feed (useful for server results-only recompute). Default: true. */
   includeLiveEvents?: boolean;
 }
 
 export interface ReducedRaceState {
-  signalLog: RaceSignalEvent[];
+  signalLog: TimeSignalEvent[];
   voidedTargets: Set<string>;
   athletesById: Map<string, Starter>;
   athletes: Starter[];
@@ -199,7 +199,7 @@ export const resolveStationInfo = (
 export const resolveTimerIdForPass = (
   race: Race,
   athlete: Starter,
-  ev: PassSignalEvent,
+  ev: TimeSignalPass,
 ): string => {
   const dev = signalDevice(ev);
   if (dev) return String(dev);
@@ -246,7 +246,7 @@ export const reduceRaceState = ({
 
   // 1. Deduplicate by event.id and sort canonically
   const seenIds = new Set<string>();
-  const signalLog: RaceSignalEvent[] = [];
+  const signalLog: TimeSignalEvent[] = [];
   for (const ev of events) {
     if (!ev || !ev.id || seenIds.has(ev.id)) continue;
     seenIds.add(ev.id);
@@ -298,9 +298,9 @@ export const reduceRaceState = ({
   }
 
   // 4. Pass 1a: Replay non-voided tag & flag mutations first (so retroactive chip links apply to start events too)
-  const operatorStarts: StartSignalEvent[] = [];
-  const attributedHardwareStarts: StartSignalEvent[] = [];
-  const unattributedStartTriggers: (StartSignalEvent | GateSignalEvent)[] = [];
+  const operatorStarts: TimeSignalStart[] = [];
+  const attributedHardwareStarts: TimeSignalStart[] = [];
+  const unattributedStartTriggers: (TimeSignalStart | TimeSignalGate)[] = [];
 
   for (const ev of signalLog) {
     if (voidedTargets.has(ev.id)) continue;
@@ -348,7 +348,7 @@ export const reduceRaceState = ({
     }
   }
 
-  const resolveStartBearers = (ev: StartSignalEvent): Starter[] => {
+  const resolveStartBearers = (ev: TimeSignalStart): Starter[] => {
     if (ev.athleteId) {
       const a = athletesById.get(ev.athleteId);
       return a ? [a] : [];
@@ -447,7 +447,7 @@ export const reduceRaceState = ({
   }
 
   // 6. Pass 2: Resolve pass events against final tag links & build live feed + audit + results
-  const resolvePassBearers = (ev: PassSignalEvent): Starter[] => {
+  const resolvePassBearers = (ev: TimeSignalPass): Starter[] => {
     if (ev.athleteId) {
       const a = athletesById.get(ev.athleteId);
       return a ? [a] : [];
@@ -595,7 +595,7 @@ export const reduceRaceState = ({
 const isoUtcFromNs = (ns: bigint): string =>
   Temporal.Instant.fromEpochNanoseconds(ns).toString();
 
-export const timeSignalToPassEvent = (sig: TimeSignal): PassSignalEvent => {
+export const timeSignalToPassEvent = (sig: TimeSignal): TimeSignalPass => {
   const cleanId = canonicalEmitId(sig.id);
   const id = cleanId
     ? `emit:${sig.timer}:${cleanId}`
@@ -614,7 +614,7 @@ export const timeSignalToPassEvent = (sig: TimeSignal): PassSignalEvent => {
 
 export const gateSignalToGateEvent = (
   sig: GateSignal,
-): StartSignalEvent | GateSignalEvent => {
+): TimeSignalStart | TimeSignalGate => {
   const cleanId = canonicalEmitId(sig.id);
   const id = cleanId
     ? `emit:${sig.timer}:${cleanId}`
@@ -665,7 +665,7 @@ export const reduceRaceStateFromStorage = async (
     storage.listRaceEvents(race.id),
   ]);
 
-  const events: RaceSignalEvent[] = [
+  const events: TimeSignalEvent[] = [
     ...tagSignals.map(timeSignalToPassEvent),
     ...gateSignals.map(gateSignalToGateEvent),
     ...raceEvents,

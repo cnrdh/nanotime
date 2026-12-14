@@ -19,7 +19,7 @@ export type SignalSource =
 export type GateKind = "start" | "finish" | "aux";
 export type GateState = "trigger" | "release" | "open" | "closed";
 
-export interface SignalEventBase {
+export interface TimeSignalBase {
   /** Schema version (`0` = pre-1.0 generic time signal; `1` = legacy Emit-shaped v1). */
   v: 0 | 1;
   /** Unique immutable event identifier (hardware ID or ULID). */
@@ -40,7 +40,17 @@ export interface SignalEventBase {
   note?: string;
 }
 
-export interface PassSignalEvent extends SignalEventBase {
+export interface TimeSignalStart extends TimeSignalBase {
+  op: "start";
+  /** Athlete ID when explicitly attributed (e.g. `src: "operator"` or matched start). */
+  athleteId?: string;
+  /** Athlete bib (informational / fallback when entered by an operator). */
+  bib?: number;
+  /** Transponder/chip/BLE tag ID when a tag station (without a gate) is used as start. */
+  tag?: string;
+}
+
+export interface TimeSignalPass extends TimeSignalBase {
   op: "pass";
   /** Logical station role or name when entered directly (`"finish"`, `"pass"`, etc.). */
   station?: string;
@@ -58,11 +68,11 @@ export interface PassSignalEvent extends SignalEventBase {
   seq?: string;
 }
 
-export interface GateSignalEvent extends SignalEventBase {
+export interface TimeSignalGate extends TimeSignalBase {
   op: "gate";
   /** Logical gate channel (`"start"`, `"finish"`, or `"aux"`). */
   gate?: GateKind;
-  /** Gate contact/beam state (`"open"` or `"closed"`). */
+  /** Gate contact/beam state (`"trigger"` or `"release"`; legacy `"closed"` / `"open"`). */
   state?: GateState;
   /** @deprecated Legacy v1 alias for `device`. */
   timer?: string;
@@ -74,40 +84,27 @@ export interface GateSignalEvent extends SignalEventBase {
   seq?: string;
 }
 
-export interface StartSignalEvent extends SignalEventBase {
-  op: "start";
-  /** Athlete ID when explicitly attributed (e.g. `src: "operator"` or matched start). */
-  athleteId?: string;
-  /** Athlete bib (informational / fallback when entered by an operator). */
-  bib?: number;
-  /** Transponder/chip/BLE tag ID when a tag station (without a gate) is used as start. */
-  tag?: string;
-}
-
-/** @deprecated Alias for `StartSignalEvent`. */
-export type StartOverrideEvent = StartSignalEvent;
-
-export interface TagLinkEvent extends SignalEventBase {
+export interface TimeSignalTag extends TimeSignalBase {
   op: "tag";
   athleteId: string;
   add?: string[];
   remove?: string[];
 }
 
-export interface FlagChangeEvent extends SignalEventBase {
+export interface TimeSignalFlag extends TimeSignalBase {
   op: "flag";
   athleteId: string;
   /** `null` clears a previously set flag. */
   status: StarterStatusFlag | null;
 }
 
-export interface VoidSignalEvent extends SignalEventBase {
+export interface TimeSignalVoid extends TimeSignalBase {
   op: "void";
   /** Target event `id` (or canonical signal key) being retracted. */
   target: string;
 }
 
-export interface RawSignalEvent extends SignalEventBase {
+export interface TimeSignalRaw extends TimeSignalBase {
   op: "raw";
   /** Transponder/chip ID if extractable. */
   tag?: string;
@@ -121,14 +118,26 @@ export interface RawSignalEvent extends SignalEventBase {
   seq?: string;
 }
 
-export type RaceSignalEvent =
-  | PassSignalEvent
-  | GateSignalEvent
-  | StartOverrideEvent
-  | TagLinkEvent
-  | FlagChangeEvent
-  | VoidSignalEvent
-  | RawSignalEvent;
+export type TimeSignalEvent =
+  | TimeSignalStart
+  | TimeSignalPass
+  | TimeSignalGate
+  | TimeSignalTag
+  | TimeSignalFlag
+  | TimeSignalVoid
+  | TimeSignalRaw;
+
+/** Backwards-compatible aliases for `TimeSignal*` interfaces. */
+export type SignalEventBase = TimeSignalBase;
+export type StartSignalEvent = TimeSignalStart;
+export type StartOverrideEvent = TimeSignalStart;
+export type PassSignalEvent = TimeSignalPass;
+export type GateSignalEvent = TimeSignalGate;
+export type TagLinkEvent = TimeSignalTag;
+export type FlagChangeEvent = TimeSignalFlag;
+export type VoidSignalEvent = TimeSignalVoid;
+export type RawSignalEvent = TimeSignalRaw;
+export type RaceSignalEvent = TimeSignalEvent;
 
 export const emitPortToGate = (
   port: readonly [number, number],
@@ -138,7 +147,7 @@ export const emitPortToGate = (
 });
 
 export const resolveGateChannel = (
-  ev: Pick<GateSignalEvent, "gate" | "state" | "port">,
+  ev: Pick<TimeSignalGate, "gate" | "state" | "port">,
 ): { gate: GateKind; state: "trigger" | "release" } => {
   if (ev.gate && ev.state) {
     const state = ev.state === "trigger" || ev.state === "closed"
@@ -155,10 +164,10 @@ export const resolveGateChannel = (
 export const isOperatorSource = (src: SignalSource): boolean =>
   src === "operator" || src === "manual";
 
-export const signalDevice = (ev: RaceSignalEvent): string | undefined =>
+export const signalDevice = (ev: TimeSignalEvent): string | undefined =>
   ev.device ?? ("timer" in ev ? ev.timer : undefined);
 
-export const signalActor = (ev: RaceSignalEvent): string => {
+export const signalActor = (ev: TimeSignalEvent): string => {
   if (ev.by) return ev.by;
   const dev = signalDevice(ev);
   return dev ? `${ev.src}:${dev}` : ev.src;
@@ -168,8 +177,8 @@ export const isLegacyRawChunkRef = (raw: string | undefined): boolean =>
   Boolean(raw && /^raw\/emit\/[\w.-]+#L\d+$/.test(raw));
 
 export const compareSignalEvents = (
-  a: Pick<RaceSignalEvent, "ns" | "id" | "at">,
-  b: Pick<RaceSignalEvent, "ns" | "id" | "at">,
+  a: Pick<TimeSignalEvent, "ns" | "id" | "at">,
+  b: Pick<TimeSignalEvent, "ns" | "id" | "at">,
 ): number => {
   const ans = BigInt(a.ns);
   const bns = BigInt(b.ns);
@@ -284,7 +293,7 @@ export const emitLineToSignalEvent = (
     /** Dedicated start-only chip device serials (emit `op: "start"` instead of `op: "pass"`). */
     startDevices?: ReadonlySet<string>;
   } = {},
-): PassSignalEvent | StartSignalEvent | GateSignalEvent | RawSignalEvent | null => {
+): TimeSignalPass | TimeSignalStart | TimeSignalGate | TimeSignalRaw | null => {
   const trimmed = rawLine.trim();
   if (!trimmed) return null;
   const rawField = opts.raw === false ? undefined : (opts.raw ?? trimmed);

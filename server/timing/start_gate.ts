@@ -2,7 +2,7 @@ import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
 import type { RaceResultRecord, StorageBackend } from "../storage/types.ts";
 import type { EmitStation, Race, Starter } from "../types.ts";
 import { computeAthleteResult, computePlannedStartNs } from "./engine.ts";
-import { canonicalEmitId, type StartOverrideEvent } from "./signal_event.ts";
+import { canonicalEmitId, type TimeSignalStart } from "./signal_event.ts";
 
 export interface StartGateMatchOptions {
   /** Maximum allowed deviation (ms) when maxEarlyMs/maxLateMs are omitted. Default: 5000. */
@@ -34,7 +34,7 @@ export type StartGateMatchResult =
     alreadyMatched: boolean;
     starter?: Starter;
     result?: RaceResultRecord;
-    startEvent?: StartOverrideEvent;
+    startEvent?: TimeSignalStart;
   }
   | {
     status: "ignored_signal";
@@ -333,7 +333,7 @@ export const matchStartGateSignal = async ({
   });
 
   const cleanGateId = canonicalEmitId(signal.id) || signal.seq.toString();
-  const startEvent: StartOverrideEvent = {
+  const startEvent: TimeSignalStart = {
     v: 0,
     op: "start",
     id: `gate-match:${signal.timer}:${cleanGateId}`,

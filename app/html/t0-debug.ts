@@ -16,9 +16,9 @@ import type { Race, Starter } from "t0/server/types.ts";
 import {
   type GateKind,
   isLegacyRawChunkRef,
-  type RaceSignalEvent,
   resolveGateChannel,
   signalDevice,
+  type TimeSignalEvent,
 } from "t0/server/timing/signal_event.ts";
 import {
   clockFromNs,
@@ -54,7 +54,7 @@ interface DebugRowItem {
   deltaMs: number | null;
   gateChannel?: { gate: GateKind; state: "trigger" | "release" };
   rawRef?: string;
-  event: RaceSignalEvent;
+  event: TimeSignalEvent;
 }
 
 type DebugSortKey =
@@ -171,7 +171,7 @@ const compareDebugRows = (
   return na < nb ? 1 : na > nb ? -1 : 0;
 };
 
-const shortEventId = (ev: RaceSignalEvent): string => {
+const shortEventId = (ev: TimeSignalEvent): string => {
   const m = ev.id.match(/^emit:[^:]+:(\d+)$/);
   if (m) return m[1];
   const mLegacy = ev.id.match(/^emit:(\d+)$/);
@@ -191,7 +191,7 @@ const describeGateChannel = (
 };
 
 const extractEmitColumns = (
-  ev: RaceSignalEvent,
+  ev: TimeSignalEvent,
 ): { code: string; seq: string } => {
   let code = "code" in ev && ev.code !== undefined ? String(ev.code) : "";
   let seq = "seq" in ev && ev.seq !== undefined ? String(ev.seq) : "";

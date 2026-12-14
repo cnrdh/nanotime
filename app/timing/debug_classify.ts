@@ -1,8 +1,8 @@
 import type { Race, Starter } from "../../server/types.ts";
 import {
   isOperatorSource,
-  type RaceSignalEvent,
   resolveGateChannel,
+  type TimeSignalEvent,
 } from "../../server/timing/signal_event.ts";
 
 export type DebugLogLevel = "error" | "warn" | "info" | "debug";
@@ -78,7 +78,7 @@ export interface DebugClassification {
 }
 
 export interface ClassifyDebugEventParams {
-  event: RaceSignalEvent;
+  event: TimeSignalEvent;
   nsBig: bigint;
   window: RaceWindowNs;
   athlete: Starter | null;

@@ -1,4 +1,12 @@
-export interface TimeSignal {
+/**
+ * Legacy Emit-shaped hardware storage records used by `race_tag_signals` /
+ * `race_gate_signals` tables and `computeAthleteResult()`.
+ *
+ * For the generic v:0 event-log signal interfaces (`TimeSignalEvent`,
+ * `TimeSignalStart`, `TimeSignalPass`, `TimeSignalGate`, `TimeSignalTag`, etc.),
+ * see `server/timing/signal_event.ts`.
+ */
+export interface LegacyTagSignal {
   id?: string;
   raceId?: string;
   timer: string;
@@ -8,7 +16,7 @@ export interface TimeSignal {
   code?: number;
 }
 
-export interface GateSignal {
+export interface LegacyGateSignal {
   id: string;
   raceId?: string;
   timer: string;
@@ -19,3 +27,6 @@ export interface GateSignal {
   matchedAthleteId?: string;
   deviationNs?: bigint;
 }
+
+export type TimeSignal = LegacyTagSignal;
+export type GateSignal = LegacyGateSignal;
