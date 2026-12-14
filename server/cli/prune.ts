@@ -22,10 +22,13 @@ import { rawEmitChunkKey, signalChunkKey } from "../storage/signal_chunks.ts";
 import { SqliteStorage } from "../storage/sqlite.ts";
 
 import {
+  applyEnvSelection,
+  type CliEnv,
   DEFAULT_BUCKET,
   DEFAULT_D1,
   DEFAULT_JURISDICTION,
   DEFAULT_SQLITE,
+  matchEnvArg,
   REPO_ROOT,
 } from "./remote_cf.ts";
 
@@ -41,12 +44,12 @@ Options:
   --pad-days <n>      Expand each race's date range by N days on each side (default: 0)
   --sample <n>        Sample rows to show per group in preview (default: 5)
   --delete            Delete out-of-range rows (prompts for confirmation unless --yes)
-  --remote            With --delete, also prune remote D1, delete stale R2 chunks,
-                      and re-seed signal/meta snapshots for affected races
+  --env <env>         Target environment: local (default) | production
+                      (with --delete --env=production, also prunes D1 & re-seeds R2 chunks)
   --sqlite <path>     SQLite DB path (default: server/t0.db)
-  --d1 <name>         Cloudflare D1 database name for --remote (default: nanotime)
-  --bucket <name>     R2 bucket name for --remote (default: nanotime)
-  --jurisdiction <j>  R2 jurisdiction for --remote (default: eu)
+  --d1 <name>         Cloudflare D1 database name for production (default: nanotime)
+  --bucket <name>     R2 bucket name for production (default: nanotime)
+  --jurisdiction <j>  R2 jurisdiction for production (default: eu)
   --json              Output NDJSON preview/summary records
   --yes               Skip interactive confirmation prompt when using --delete
   -h, --help          Show this help
@@ -56,7 +59,7 @@ Examples:
   nt prune --race 01m9kc47jfktztms0x6rgpv8h7
   nt prune --json
   nt prune --delete
-  nt prune --delete --remote
+  nt prune --delete --env=production
 `;
 
 interface CliOpts {
@@ -64,6 +67,7 @@ interface CliOpts {
   padDays: number;
   sampleLimit: number;
   doDelete: boolean;
+  env: CliEnv;
   remote: boolean;
   sqlite: string;
   d1: string;
@@ -74,10 +78,12 @@ interface CliOpts {
 }
 
 const parseArgs = (argv: string[]): CliOpts => {
+  let envSel: CliEnv | undefined;
   const opts: CliOpts = {
     padDays: 0,
     sampleLimit: 5,
     doDelete: false,
+    env: "local",
     remote: false,
     sqlite: DEFAULT_SQLITE,
     d1: DEFAULT_D1,
@@ -88,6 +94,12 @@ const parseArgs = (argv: string[]): CliOpts => {
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const envMatch = matchEnvArg(argv, i);
+    if (envMatch) {
+      envSel = applyEnvSelection(envSel, envMatch.env);
+      i += envMatch.consumed - 1;
+      continue;
+    }
     if (a === "-h" || a === "--help") {
       console.log(HELP);
       process.exit(0);
@@ -108,7 +120,9 @@ const parseArgs = (argv: string[]): CliOpts => {
     } else if (a === "--delete") {
       opts.doDelete = true;
     } else if (a === "--remote") {
-      opts.remote = true;
+      envSel = applyEnvSelection(envSel, "production");
+    } else if (a === "--local") {
+      envSel = applyEnvSelection(envSel, "local");
     } else if (a === "--sqlite" || a === "--sqlite-path") {
       opts.sqlite = argv[++i];
     } else if (a === "--d1") {
@@ -125,8 +139,10 @@ const parseArgs = (argv: string[]): CliOpts => {
       throw new Error(`Unknown option: ${a}`);
     }
   }
+  opts.env = envSel ?? "local";
+  opts.remote = opts.env === "production";
   if (opts.remote && !opts.doDelete) {
-    throw new Error("--remote requires --delete");
+    throw new Error("--env=production requires --delete");
   }
   return opts;
 };
@@ -559,7 +575,7 @@ const main = async () => {
       }
     } else if (localRes.affectedRaceIds.length > 0) {
       log(
-        `\nNote: local race_signal_chunks cleared for ${localRes.affectedRaceIds.length} race(s). Run \`nt r2 seed --only signal,meta --remote\` (or re-run with --remote) to update R2.`,
+        `\nNote: local race_signal_chunks cleared for ${localRes.affectedRaceIds.length} race(s). Run \`nt r2 seed --only signal,meta --env=production\` (or re-run with --env=production) to update R2.`,
       );
     }
 

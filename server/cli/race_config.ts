@@ -14,12 +14,15 @@ import { SqliteStorage } from "../storage/sqlite.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import type { Race, SignalChunk } from "../types.ts";
 import {
+  applyEnvSelection,
+  type CliEnv,
   createWranglerR2Bucket as createSharedWranglerR2Bucket,
   DEFAULT_BUCKET,
   DEFAULT_D1,
   DEFAULT_JURISDICTION,
   DEFAULT_SQLITE,
   execRemoteD1,
+  matchEnvArg,
   queryRemoteD1,
   sqlString,
 } from "./remote_cf.ts";
@@ -194,11 +197,11 @@ Options:
                          (repeatable; set a key to null to delete/reset it)
   --file <path.json>     Read a JSON merge patch from a file
   --resolution <val>     Shorthand for timing.resolution: 1, 10, 100, 1000, 1e6, 1e9 (or 1s, 0.1s, 1ms, 1us, 1ns, 1e-9, default)
+  --env <env>            Target environment: local (default) | production
   --sqlite <path>        Local SQLite DB path (default: server/t0.db)
-  --remote               Also sync updated race metadata to remote D1 + remote R2 meta.json
-  --d1 <name>            Cloudflare D1 database name for --remote (default: nanotime)
-  --bucket <name>        Cloudflare R2 bucket name for --remote (default: nanotime)
-  --jurisdiction <j>     Cloudflare R2 jurisdiction for --remote (default: eu)
+  --d1 <name>            Cloudflare D1 database name for production (default: nanotime)
+  --bucket <name>        Cloudflare R2 bucket name for production (default: nanotime)
+  --jurisdiction <j>     Cloudflare R2 jurisdiction for production (default: eu)
   --dry-run              Preview changes without writing to SQLite, D1, or R2
   -h, --help             Show this help
 
@@ -206,15 +209,16 @@ Examples:
   nt race config --schema
   nt race config --schema --json
   nt race config 01m9kc47jfktztms0x6rgpv8h7 --json
-  nt race config 01m9kc47jfktztms0x6rgpv8h7 --get timing.resolution
-  nt race config 01m9kc47jfktztms0x6rgpv8h7 --set '{"timing":{"resolution":1},"fis":{"td":"Ola Nordmann"}}' --remote
-  nt race config 01m9kc47jfktztms0x6rgpv8h7 --set timing.resolution=1e9 --set fis.official=true --remote
-  echo '{"timing":{"resolution":null}}' | nt race config 01m9kc47jfktztms0x6rgpv8h7 --set - --remote
-  nt race config 01m9kc47jfktztms0x6rgpv8h7 --resolution 1 --remote
+  nt race config 01m9kc47jfktztms0x6rgpv8h7 --env=production --get timing.resolution
+  nt race config 01m9kc47jfktztms0x6rgpv8h7 --set '{"timing":{"resolution":1},"fis":{"td":"Ola Nordmann"}}' --env=production
+  nt race config 01m9kc47jfktztms0x6rgpv8h7 --set timing.resolution=1e9 --set fis.official=true --env=production
+  echo '{"timing":{"resolution":null}}' | nt race config 01m9kc47jfktztms0x6rgpv8h7 --set - --env=production
+  nt race config 01m9kc47jfktztms0x6rgpv8h7 --resolution 1 --env=production
 `;
 
 export interface RaceConfigOpts {
   raceId: string;
+  env: CliEnv;
   /** `undefined` = not specified; `null` = reset to default; `number` = ticks/sec (`1..1e9`). */
   resolution?: number | null;
   json: boolean;
@@ -306,22 +310,30 @@ export const formatResolutionLabel = (resolution?: number): string => {
 };
 
 export const parseRaceConfigArgs = (argv: string[]): RaceConfigOpts => {
+  let envSel: CliEnv | undefined;
   const opts: RaceConfigOpts = {
     raceId: "",
+    env: "local",
     json: false,
     schema: false,
     setArgs: [],
-    sqlite: "server/t0.db",
+    sqlite: DEFAULT_SQLITE,
     remote: false,
-    d1: "nanotime",
-    bucket: "nanotime",
-    jurisdiction: "eu",
+    d1: DEFAULT_D1,
+    bucket: DEFAULT_BUCKET,
+    jurisdiction: DEFAULT_JURISDICTION,
     dryRun: false,
     help: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const envMatch = matchEnvArg(argv, i);
+    if (envMatch) {
+      envSel = applyEnvSelection(envSel, envMatch.env);
+      i += envMatch.consumed - 1;
+      continue;
+    }
     if (a === "-h" || a === "--help") {
       opts.help = true;
       return opts;
@@ -375,7 +387,9 @@ export const parseRaceConfigArgs = (argv: string[]): RaceConfigOpts => {
     } else if (a === "--jurisdiction") {
       opts.jurisdiction = argv[++i] ?? "";
     } else if (a === "--remote") {
-      opts.remote = true;
+      envSel = applyEnvSelection(envSel, "production");
+    } else if (a === "--local") {
+      envSel = applyEnvSelection(envSel, "local");
     } else if (a === "--dry-run") {
       opts.dryRun = true;
     } else if (!a.startsWith("-") && !opts.raceId) {
@@ -385,13 +399,16 @@ export const parseRaceConfigArgs = (argv: string[]): RaceConfigOpts => {
     }
   }
 
+  opts.env = envSel ?? "local";
+  opts.remote = opts.env === "production";
+
   if (opts.schema) {
     return opts;
   }
 
   if (!opts.raceId) {
     throw new Error(
-      "Missing <raceId>. Usage: nt race config <raceId> [--json] [--get <path>] [--set <json|k=v>] [--remote] (or --schema)",
+      "Missing <raceId>. Usage: nt race config <raceId> [--env=production] [--json] [--get <path>] [--set <json|k=v>] (or --schema)",
     );
   }
   if (!/^[a-zA-Z0-9_-]+$/.test(opts.raceId)) {
@@ -1020,7 +1037,7 @@ export const runRaceConfig = async (
       syncedR2Keys = pubRes.written;
     } else {
       infoLog(
-        `Note: local SQLite updated only. Pass --remote to publish to production D1 + R2 meta.json.`,
+        `Note: local SQLite updated only. Pass --env=production to publish to production D1 + R2 meta.json.`,
       );
     }
 

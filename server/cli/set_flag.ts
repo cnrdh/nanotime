@@ -16,17 +16,21 @@ import type { Race, Starter, StarterStatusFlag } from "../types.ts";
 import { computeAthleteResult } from "../timing/engine.ts";
 import { findTodaysActiveRaces } from "./poll_race.ts";
 import {
+  applyEnvSelection,
+  type CliEnv,
   createWranglerR2Bucket,
   DEFAULT_BUCKET,
   DEFAULT_D1,
   DEFAULT_JURISDICTION,
   execRemoteD1,
+  matchEnvArg,
   queryRemoteD1,
   sqlString,
 } from "./remote_cf.ts";
 
 export interface FlagCliConfig {
   raceId?: string;
+  env: CliEnv;
   eqEventId?: number;
   bibs: number[];
   athleteIds: string[];
@@ -67,13 +71,14 @@ export const formatFlagCliHelp = (): string =>
   `T0 Racer Status Flag CLI
 
 Usage:
-  nt flag [--race <id>] --bib <n[,n2]> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>] [--remote]
-  nt flag [--race <id>] --name <text> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>] [--remote]
-  nt flag [--race <id>] --chip <tag[,tag2]> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>] [--remote]
-  nt flag [--race <id>] --from-eq [--eq-event <id>] [--remote]
-  nt flag [--race <id>] --list [--remote]
+  nt flag [--race <id>] --bib <n[,n2]> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>] [--env=production]
+  nt flag [--race <id>] --name <text> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>] [--env=production]
+  nt flag [--race <id>] --chip <tag[,tag2]> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>] [--env=production]
+  nt flag [--race <id>] --from-eq [--eq-event <id>] [--env=production]
+  nt flag [--race <id>] --list [--env=production]
 
 Options:
+  --env <env>             Target environment: local (default) | production
   --race, --race-id <id>  Race ID in storage (auto-selects today's active race if omitted)
   --bib <n[,n2...]>       Bib number(s) to inspect or flag (comma-separated or repeated)
   --name <query>          Case-insensitive name substring to inspect or flag (repeatable)
@@ -86,10 +91,9 @@ Options:
   --from-eq               Ingest DNS/DNF/DSQ/LPD flags from EQ Contestants API (metadata only, no timings)
   --eq-event <id>         EQ Timing event ID (defaults to race.eqEventId)
   --list                  List currently flagged athletes in the race
-  --remote                Read/write production Cloudflare D1 + R2 snapshots (default: local SQLite only)
-  --d1 <name>             Cloudflare D1 database name for --remote (default: nanotime)
-  --bucket <name>         Cloudflare R2 bucket name for --remote (default: nanotime)
-  --jurisdiction <j>      Cloudflare R2 jurisdiction for --remote (default: eu)
+  --d1 <name>             Cloudflare D1 database name for production (default: nanotime)
+  --bucket <name>         Cloudflare R2 bucket name for production (default: nanotime)
+  --jurisdiction <j>      Cloudflare R2 jurisdiction for production (default: eu)
   --storage <kind>        Storage backend: sqlite | memory | deno-kv | both (default: sqlite)
   --kv-path <path>        Deno KV database path
   --sqlite, --sqlite-path SQLite database path
@@ -138,8 +142,10 @@ export const parseFlagCliArgs = (
     throw new Error(`Invalid T0_STORAGE: "${storageRaw}"`);
   }
 
+  let envSel: CliEnv | undefined;
   const config: FlagCliConfig = {
     raceId: env.T0_RACE_ID?.trim() || undefined,
+    env: "local",
     eqEventId: env.T0_EQ_EVENT_ID?.trim()
       ? parseIntStrict(env.T0_EQ_EVENT_ID, "T0_EQ_EVENT_ID")
       : undefined,
@@ -171,6 +177,12 @@ export const parseFlagCliArgs = (
 
   for (let i = 0; i < args.length; i++) {
     const token = args[i];
+    const envMatch = matchEnvArg(args, i);
+    if (envMatch) {
+      envSel = applyEnvSelection(envSel, envMatch.env);
+      i += envMatch.consumed - 1;
+      continue;
+    }
     if (token === "-h" || token === "--help") {
       config.help = true;
       continue;
@@ -252,7 +264,11 @@ export const parseFlagCliArgs = (
         break;
       }
       case "--remote": {
-        config.remote = true;
+        envSel = applyEnvSelection(envSel, "production");
+        break;
+      }
+      case "--local": {
+        envSel = applyEnvSelection(envSel, "local");
         break;
       }
       case "--d1": {
@@ -301,6 +317,8 @@ export const parseFlagCliArgs = (
     }
   }
 
+  config.env = envSel ?? "local";
+  config.remote = config.env === "production";
   return config;
 };
 
@@ -516,7 +534,7 @@ export const runFlagCli = async (
 
     if (config.remote && isReadOnly) {
       if (!config.raceId) {
-        throw new Error("Provide --race <id> when using --remote");
+        throw new Error("Provide --race <id> when using --env=production");
       }
       const rem = (deps?.readRemote ?? readRemoteRaceAndAthletes)(
         config.d1,
@@ -788,7 +806,7 @@ export const runFlagCli = async (
       );
     } else {
       log(
-        `Note: updated local SQLite only. Pass --remote to publish to production D1 + R2.`,
+        `Note: updated local SQLite only. Pass --env=production to publish to production D1 + R2.`,
       );
     }
 

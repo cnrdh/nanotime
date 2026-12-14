@@ -2,17 +2,22 @@ import "../helpers/temporal_polyfill.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { DEFAULT_REMOTE_ORIGIN, REPO_ROOT } from "./remote_cf.ts";
+import {
+  applyEnvSelection,
+  type CliEnv,
+  DEFAULT_REMOTE_ORIGIN,
+  matchEnvArg,
+  REPO_ROOT,
+} from "./remote_cf.ts";
 
-export const HELP = `Usage: nt emit poll --remote [options]
-       nt emit poll remote [options]
+export const HELP = `Usage: nt emit poll --env=production [options]
 
 Trigger the Worker /api/admin/poll endpoint to pull new Emit incidents into D1 + R2.
 Defaults to production (${DEFAULT_REMOTE_ORIGIN}/api/admin/poll).
 
 Options:
+  --env <env>          Target environment: production (default here) | local (http://localhost:8787)
   --url <url>          Override poll endpoint URL (env: POLL_URL)
-  --local              Target local wrangler dev (http://localhost:8787/api/admin/poll)
   --race <id>          Only poll a specific race ID (alias: --race-id, env: POLL_RACE_ID)
   --secret <token>     Bearer secret (env: NANOTIME_POLL_SECRET or .env)
   --interval-ms <ms>   Poll interval in ms (default: 3000, env: POLL_INTERVAL_MS)
@@ -54,6 +59,8 @@ export const parseRemotePollArgs = (
   argv: string[],
   env: Record<string, string | undefined> = process.env,
 ): RemotePollOpts => {
+  let envSel: CliEnv | undefined;
+  let explicitUrl = false;
   const out: RemotePollOpts = {
     url: env.POLL_URL?.trim() || `${DEFAULT_REMOTE_ORIGIN}/api/admin/poll`,
     secret: readRawEnvSecret() || env.NANOTIME_POLL_SECRET?.trim() || "",
@@ -65,15 +72,22 @@ export const parseRemotePollArgs = (
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    const envMatch = matchEnvArg(argv, i);
+    if (envMatch) {
+      envSel = applyEnvSelection(envSel, envMatch.env);
+      i += envMatch.consumed - 1;
+      continue;
+    }
     if (arg === "-h" || arg === "--help") {
       out.help = true;
       return out;
     } else if (arg === "--remote") {
-      // already remote mode
+      envSel = applyEnvSelection(envSel, "production");
     } else if (arg === "--local") {
-      out.url = "http://localhost:8787/api/admin/poll";
+      envSel = applyEnvSelection(envSel, "local");
     } else if (arg === "--url" && argv[i + 1]) {
       out.url = argv[++i];
+      explicitUrl = true;
     } else if (arg === "--secret" && argv[i + 1]) {
       out.secret = argv[++i];
     } else if ((arg === "--race" || arg === "--race-id") && argv[i + 1]) {
@@ -85,6 +99,10 @@ export const parseRemotePollArgs = (
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
+  }
+
+  if (envSel === "local" && !explicitUrl) {
+    out.url = "http://localhost:8787/api/admin/poll";
   }
 
   return out;

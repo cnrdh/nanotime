@@ -6,12 +6,15 @@ import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import {
+  applyEnvSelection,
+  type CliEnv,
   DEFAULT_BUCKET,
   DEFAULT_D1,
   DEFAULT_JURISDICTION,
   DEFAULT_SQLITE,
   deleteRemoteR2Object,
   execRemoteD1,
+  matchEnvArg,
   queryRemoteD1,
   sqlString,
 } from "./remote_cf.ts";
@@ -19,30 +22,29 @@ import {
 export const HELP = `Usage: nt race delete <id> [options]
 
 Permanently delete a race and all of its per-race records.
-Defaults to local SQLite only. Pass --remote to also delete from production
-Cloudflare D1 and EU R2 snapshots.
+Defaults to --env=local (local SQLite only). Pass --env=production to also
+delete from production Cloudflare D1 and EU R2 snapshots.
 
 Options:
-  --remote            Also delete from remote Cloudflare D1 and remote R2
-  --local             Local SQLite only (default; cannot be combined with --remote)
+  --env <env>         Target environment: local (default) | production
   --sqlite <path>     Local SQLite DB path (default: server/t0.db)
-  --d1 <name>         Cloudflare D1 database name for --remote (default: nanotime)
-  --bucket <name>     R2 bucket name for --remote (default: nanotime)
-  --jurisdiction <j>  R2 jurisdiction for --remote (default: eu)
+  --d1 <name>         Cloudflare D1 database name for production (default: nanotime)
+  --bucket <name>     R2 bucket name for production (default: nanotime)
+  --jurisdiction <j>  R2 jurisdiction for production (default: eu)
   --dry-run           Preview targets without deleting anything
   --yes               Skip interactive confirmation prompt
   -h, --help          Show this help
 
 Examples:
   nt race delete 01m9ntfpvqad5n15c4fk35ezmk
-  nt race delete 01m9ntfpvqad5n15c4fk35ezmk --remote
-  nt race delete 01m9ntfpvqad5n15c4fk35ezmk --remote --dry-run
+  nt race delete 01m9ntfpvqad5n15c4fk35ezmk --env=production
+  nt race delete 01m9ntfpvqad5n15c4fk35ezmk --env=production --dry-run
 `;
 
 export interface RaceDeleteOpts {
   raceId: string;
+  env: CliEnv;
   remote: boolean;
-  localExplicit: boolean;
   sqlite: string;
   d1: string;
   bucket: string;
@@ -53,10 +55,11 @@ export interface RaceDeleteOpts {
 }
 
 export const parseRaceDeleteArgs = (argv: string[]): RaceDeleteOpts => {
+  let envSel: CliEnv | undefined;
   const opts: RaceDeleteOpts = {
     raceId: "",
+    env: "local",
     remote: false,
-    localExplicit: false,
     sqlite: DEFAULT_SQLITE,
     d1: DEFAULT_D1,
     bucket: DEFAULT_BUCKET,
@@ -67,13 +70,19 @@ export const parseRaceDeleteArgs = (argv: string[]): RaceDeleteOpts => {
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const envMatch = matchEnvArg(argv, i);
+    if (envMatch) {
+      envSel = applyEnvSelection(envSel, envMatch.env);
+      i += envMatch.consumed - 1;
+      continue;
+    }
     if (a === "-h" || a === "--help") {
       opts.help = true;
       return opts;
     } else if (a === "--remote") {
-      opts.remote = true;
+      envSel = applyEnvSelection(envSel, "production");
     } else if (a === "--local") {
-      opts.localExplicit = true;
+      envSel = applyEnvSelection(envSel, "local");
     } else if (a === "--sqlite" || a === "--sqlite-path") {
       const val = argv[++i];
       if (!val) throw new Error(`Missing value for ${a}`);
@@ -100,11 +109,10 @@ export const parseRaceDeleteArgs = (argv: string[]): RaceDeleteOpts => {
       throw new Error(`Unknown option: ${a}`);
     }
   }
-  if (opts.remote && opts.localExplicit) {
-    throw new Error("Cannot combine --local and --remote");
-  }
+  opts.env = envSel ?? "local";
+  opts.remote = opts.env === "production";
   if (!opts.raceId) {
-    throw new Error("Missing <id>. Usage: nt race delete <id> [--remote]");
+    throw new Error("Missing <id>. Usage: nt race delete <id> [--env=production]");
   }
   if (!/^[a-zA-Z0-9_-]+$/.test(opts.raceId)) {
     throw new Error(`Invalid race ID: ${opts.raceId}`);
@@ -147,7 +155,7 @@ const main = async () => {
 
     if (!raceRow && !opts.remote) {
       console.error(
-        `Race not found in ${opts.sqlite}: ${opts.raceId} (pass --remote to delete from production D1/R2)`,
+        `Race not found in ${opts.sqlite}: ${opts.raceId} (pass --env=production to delete from production D1/R2)`,
       );
       process.exit(1);
     }
@@ -284,7 +292,7 @@ const main = async () => {
 
     if (!opts.remote) {
       console.log(
-        `Note: deleted from local SQLite only. Pass --remote to also delete from production D1 + R2.`,
+        `Note: deleted from local SQLite only. Pass --env=production to also delete from production D1 + R2.`,
       );
     }
   } finally {

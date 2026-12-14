@@ -5,15 +5,22 @@ import { pathToFileURL } from "node:url";
 import { ndjson } from "../helpers/json.ts";
 import { SqliteStorage } from "../storage/sqlite.ts";
 import type { Race } from "../types.ts";
-import { DEFAULT_D1, DEFAULT_SQLITE, queryRemoteD1 } from "./remote_cf.ts";
+import {
+  applyEnvSelection,
+  type CliEnv,
+  DEFAULT_D1,
+  DEFAULT_SQLITE,
+  matchEnvArg,
+  queryRemoteD1,
+} from "./remote_cf.ts";
 
 export const HELP = `Usage: nt race list [options]
 
-List races in local SQLite (default) or remote Cloudflare D1 (--remote).
+List races in local SQLite (default) or production Cloudflare D1 (--env=production).
 
 Options:
-  --remote          Query remote Cloudflare D1 instead of local SQLite
-  --d1 <name>       Cloudflare D1 database name for --remote (default: nanotime)
+  --env <env>       Target environment: local (default) | production
+  --d1 <name>       Cloudflare D1 database name for production (default: nanotime)
   --sqlite <path>   Local SQLite DB path (default: server/t0.db)
   --json            Output NDJSON (complete Race record per line)
   --summary         With --json, output summary fields only
@@ -21,6 +28,7 @@ Options:
 `;
 
 export interface RaceListOpts {
+  env: CliEnv;
   sqlite: string;
   remote: boolean;
   d1: string;
@@ -30,7 +38,9 @@ export interface RaceListOpts {
 }
 
 export const parseRaceListArgs = (argv: string[]): RaceListOpts => {
+  let envSel: CliEnv | undefined;
   const opts: RaceListOpts = {
+    env: "local",
     sqlite: DEFAULT_SQLITE,
     remote: false,
     d1: DEFAULT_D1,
@@ -40,11 +50,19 @@ export const parseRaceListArgs = (argv: string[]): RaceListOpts => {
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const envMatch = matchEnvArg(argv, i);
+    if (envMatch) {
+      envSel = applyEnvSelection(envSel, envMatch.env);
+      i += envMatch.consumed - 1;
+      continue;
+    }
     if (a === "-h" || a === "--help") {
       opts.help = true;
       return opts;
     } else if (a === "--remote") {
-      opts.remote = true;
+      envSel = applyEnvSelection(envSel, "production");
+    } else if (a === "--local") {
+      envSel = applyEnvSelection(envSel, "local");
     } else if (a === "--d1") {
       const val = argv[++i];
       if (!val) throw new Error("Missing value for --d1");
@@ -61,6 +79,8 @@ export const parseRaceListArgs = (argv: string[]): RaceListOpts => {
       throw new Error(`Unknown option: ${a}`);
     }
   }
+  opts.env = envSel ?? "local";
+  opts.remote = opts.env === "production";
   return opts;
 };
 
