@@ -36,9 +36,9 @@
   }
 
   @bottom-left {
-    content: "nanotime.app";
+    content: "https://nanotime.app";
     font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 8.5pt;
+    font-size: 7.5pt;
     color: #555555;
     vertical-align: top;
     padding: 4mm 4mm 0 12mm;
@@ -442,6 +442,32 @@ select optgroup {
 body {
   place-content: center;
   margin: 0;
+}
+
+.t0-flag-svg {
+  display: inline-block;
+  width: 1.05em;
+  height: 0.7em;
+  vertical-align: -0.06em;
+  border-radius: 1.5px;
+  overflow: hidden;
+}
+
+.t0-flag-code {
+  display: inline-block;
+  font-size: 0.7em;
+  line-height: 1;
+  padding: 0.1em 0.28em;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  vertical-align: 0.05em;
+}
+
+.t0-medal-svg {
+  display: inline-block;
+  width: 1.2em;
+  height: 1.2em;
+  vertical-align: -0.22em;
 }
 
 .t0-home-shell {

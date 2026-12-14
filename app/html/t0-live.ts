@@ -2,7 +2,8 @@ import { html, LitElement, type PropertyValueMap } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { customElement, state } from "lit/decorators.js";
 import { apiUrl, byCat, byGroup, fetchT0 } from "../helpers/t0api.ts";
-import { countryName, iocFlag } from "../helpers/country.ts";
+import { countryName } from "../helpers/country.ts";
+import { flagIcon, medalIcon } from "./badge_svg.ts";
 import {
   decimalsForResolutionMs,
   formatDurationAtResolution,
@@ -1128,12 +1129,8 @@ const liveEmitRow = (
   const behind = standing?.behind ?? null;
   const { bib, cat, gn, fn, club, country } = athlete;
   const isFinish = station.role === "finish";
-  const rankDisplay = isFinish && rank === 1
-    ? "🥇"
-    : isFinish && rank === 2
-    ? "🥈"
-    : isFinish && rank === 3
-    ? "🥉"
+  const rankDisplay = isFinish && rank !== null && rank >= 1 && rank <= 3
+    ? medalIcon(rank)
     : rank !== null
     ? String(rank)
     : "—";
@@ -1169,7 +1166,7 @@ const liveEmitRow = (
                 title="${t("athlete.bib", lang)} ${bib}">${bib}</span>
             `
             : null}
-          <span>${country ? iocFlag(country) : null} ${club ||
+          <span>${country ? flagIcon(country) : null} ${club ||
             (country ? countryName(country, lang) : "")}</span>
           ${showCat && cat ? html`<span>${cat}</span>` : null}
         </span>
@@ -1203,12 +1200,8 @@ const liveCompactRow = (
   const behind = standing?.behind ?? null;
   const { bib, cat, gn, fn } = athlete;
   const isFinish = station.role === "finish";
-  const rankDisplay = isFinish && rank === 1
-    ? "🥇"
-    : isFinish && rank === 2
-    ? "🥈"
-    : isFinish && rank === 3
-    ? "🥉"
+  const rankDisplay = isFinish && rank !== null && rank >= 1 && rank <= 3
+    ? medalIcon(rank)
     : rank !== null
     ? String(rank)
     : "—";

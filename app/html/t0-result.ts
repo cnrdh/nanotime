@@ -1,5 +1,6 @@
 import "./sun-moon.ts";
-import { countryFlag, countryName, iocFlag } from "../helpers/country.ts";
+import { countryName } from "../helpers/country.ts";
+import { flagIcon, medalIcon } from "./badge_svg.ts";
 
 import { html, LitElement, PropertyValues } from "lit";
 import { customElement, state } from "lit/decorators.js";
@@ -936,12 +937,8 @@ const resultRow = (
     country,
   } = row;
   const rank = row.rank ?? null;
-  const rankDisplay = showMedals && rank === 1
-    ? "🥇"
-    : showMedals && rank === 2
-    ? "🥈"
-    : showMedals && rank === 3
-    ? "🥉"
+  const rankDisplay = showMedals && rank !== null && rank >= 1 && rank <= 3
+    ? medalIcon(rank)
     : rank !== null
     ? String(rank)
     : "";
@@ -973,7 +970,7 @@ const resultRow = (
           ${bib !== undefined
             ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
             : null}
-          <span>${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}</span>
+          <span>${country ? flagIcon(country) : null} ${clubText || (country ? countryName(country, lang) : "")}</span>
           ${showCat && cat ? html`<span>${cat}</span>` : null}
         </span>
       </div>
@@ -1005,12 +1002,8 @@ const resultCompactRow = (
   const { bib, gn, fn, club, team, country, cat, used, clockTime, resultStatus } =
     row;
   const rank = row.rank ?? null;
-  const rankDisplay = showMedals && rank === 1
-    ? "🥇"
-    : showMedals && rank === 2
-    ? "🥈"
-    : showMedals && rank === 3
-    ? "🥉"
+  const rankDisplay = showMedals && rank !== null && rank >= 1 && rank <= 3
+    ? medalIcon(rank)
     : rank !== null
     ? String(rank)
     : "";
@@ -1046,7 +1039,7 @@ const resultCompactRow = (
         </span>
       </td>
       <td class="t0-compact-club text-xs text-muted-foreground">
-        ${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}
+        ${country ? flagIcon(country) : null} ${clubText || (country ? countryName(country, lang) : "")}
       </td>
       <td
         class="mono t0-col-num t0-col-nowrap t0-result-behind"
@@ -1243,12 +1236,8 @@ const renderAllStationsTable = ({
           ${visibleRows.map((row) => {
             const { bib, gn, fn, club, team, country, cat, used, resultStatus } = row;
             const rank = row.rank ?? null;
-            const rankDisplay = rank === 1
-              ? "🥇"
-              : rank === 2
-              ? "🥈"
-              : rank === 3
-              ? "🥉"
+            const rankDisplay = rank !== null && rank >= 1 && rank <= 3
+              ? medalIcon(rank)
               : rank !== null
               ? String(rank)
               : "";
@@ -1285,7 +1274,7 @@ const renderAllStationsTable = ({
                       ${!compact && bib !== undefined
                         ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
                         : null}
-                      <span>${country ? iocFlag(country) : null} ${clubText || (country ? countryName(country, lang) : "")}</span>
+                      <span>${country ? flagIcon(country) : null} ${clubText || (country ? countryName(country, lang) : "")}</span>
                     </span>
                   </div>
                 </td>

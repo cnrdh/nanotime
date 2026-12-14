@@ -1,4 +1,5 @@
-import { countryName, iocFlag } from "../helpers/country.ts";
+import { countryName } from "../helpers/country.ts";
+import { flagIcon } from "./badge_svg.ts";
 
 import { html, LitElement } from "lit";
 import { t0Icon } from "./icon.ts";
@@ -592,7 +593,7 @@ const startlistRow = (
       >
         ${bibBadge}
         <span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis;">
-          ${country ? iocFlag(country) : null} ${[club, team].filter((s) =>
+          ${country ? flagIcon(country) : null} ${[club, team].filter((s) =>
             s?.length
           ).join(" / ")} ${(!club && !team && country)
             ? countryName(country, lang)
@@ -645,9 +646,9 @@ const startlistCompactRow = (
   const gate = formatGateDiff(startplanned, start, timeZone);
   const startTip = gate ? gate.diff : "";
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
-  const metaText = groupBy === "club"
+  const metaCell = groupBy === "club"
     ? [cat, group].filter(Boolean).join(" · ")
-    : `${country ? `${iocFlag(country)} ` : ""}${clubText || (country ? countryName(country, lang) : "")}`;
+    : html`${country ? html`${flagIcon(country)} ` : null}${clubText || (country ? countryName(country, lang) : "")}`;
 
   return html`
     <tr
@@ -663,7 +664,7 @@ const startlistCompactRow = (
         <a href="${raceAthleteHref(raceId, starter)}" style="text-decoration: none; color: inherit;" @click="${(e: MouseEvent) => handleAthleteLinkClick(e, starter)}">${gn ?? ""} ${fn ?? ""}</a>
       </td>
       <td class="t0-compact-club text-xs text-muted-foreground">
-        ${metaText}
+        ${metaCell}
       </td>
       <td class="mono t0-col-num t0-col-nowrap" title="${startTip}" style="font-variant-numeric: tabular-nums;">
         ${hh_mm_ss
