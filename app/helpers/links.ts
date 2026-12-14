@@ -29,6 +29,23 @@ export const raceAthleteHref = (
 };
 
 /**
+ * Encode an athlete full name for `/athlete/name/:name` URLs:
+ * lowercase, spaces encoded as `+`, each token URI-encoded.
+ * Example: `"Ronja Riley-Rake"` -> `"ronja+riley-rake"`.
+ */
+export const encodeAthleteNameSlug = (name: string): string =>
+  name
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((part) => encodeURIComponent(part))
+    .join("+");
+
+export const decodeAthleteNameSlug = (slug: string): string =>
+  decodeURIComponent(slug.replace(/\+/g, " "));
+
+/**
  * Athlete profile URL:
  * - `/athlete/:id` when a validated global athlete ID is present
  * - `/athlete/name/:name` when no validated athlete ID exists yet
@@ -43,7 +60,7 @@ export const athleteProfileHref = (
   if (validated) {
     return `${publicOrigin()}/athlete/${encodeURIComponent(validated)}`;
   }
-  const fullName = `${athlete.gn ?? ""} ${athlete.fn ?? ""}`.trim();
-  if (!fullName) return `${publicOrigin()}/`;
-  return `${publicOrigin()}/athlete/name/${encodeURIComponent(fullName)}`;
+  const slug = encodeAthleteNameSlug(`${athlete.gn ?? ""} ${athlete.fn ?? ""}`);
+  if (!slug) return `${publicOrigin()}/`;
+  return `${publicOrigin()}/athlete/name/${slug}`;
 };

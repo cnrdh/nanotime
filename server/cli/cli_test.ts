@@ -1327,19 +1327,25 @@ test("routes and links handle /race/:id/:tab, /race/:id/:athlete, /athlete/:id, 
   assertEquals(athIdMatch?.element, "t0-athlete-profile");
   assertEquals(athIdMatch?.params.id, "fis-3420909");
 
-  const athNameMatch = findRoute(
+  const athNamePlusMatch = findRoute(
+    new URL("https://nanotime.app/athlete/name/ronja+riley-rake"),
+  );
+  assertEquals(athNamePlusMatch?.element, "t0-athlete-profile");
+  assertEquals(athNamePlusMatch?.params.name, "ronja riley-rake");
+
+  const athNamePctMatch = findRoute(
     new URL("https://nanotime.app/athlete/name/Noah%20Marius%20Olsen"),
   );
-  assertEquals(athNameMatch?.element, "t0-athlete-profile");
-  assertEquals(athNameMatch?.params.name, "Noah Marius Olsen");
+  assertEquals(athNamePctMatch?.element, "t0-athlete-profile");
+  assertEquals(athNamePctMatch?.params.name, "Noah Marius Olsen");
 
   assertEquals(
     raceAthleteHref("r1", { id: "1886660", bib: 207 }),
     "https://nanotime.app/race/r1/1886660",
   );
   assertEquals(
-    athleteProfileHref({ gn: "Noah", fn: "Olsen" }),
-    "https://nanotime.app/athlete/name/Noah%20Olsen",
+    athleteProfileHref({ gn: "Ronja", fn: "Riley-Rake" }),
+    "https://nanotime.app/athlete/name/ronja+riley-rake",
   );
   assertEquals(
     athleteProfileHref({ gn: "Noah", fn: "Olsen", validatedId: "fis-99" }),

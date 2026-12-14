@@ -2,6 +2,7 @@ import { consume } from "@lit/context";
 import { html, LitElement } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { t } from "../helpers/language.ts";
+import { encodeAthleteNameSlug } from "../helpers/links.ts";
 import { context, type T0AppContext } from "./context.ts";
 import { t0Icon } from "./icon.ts";
 
@@ -48,13 +49,16 @@ export class T0AthleteProfile extends LitElement {
             </a>
 
             <div style="display: grid; gap: 0.35rem; padding: 1.25rem; border-radius: var(--radius); border: 1px solid var(--border); background: var(--card);">
-              <h1 class="text-xl sm:text-2xl font-bold" style="margin: 0; letter-spacing: -0.02em;">
+              <h1
+                class="text-xl sm:text-2xl font-bold"
+                style="margin: 0; letter-spacing: -0.02em;${!athleteId && athleteName ? " text-transform: capitalize;" : ""}"
+              >
                 ${heading}
               </h1>
               <div class="mono text-xs text-muted-foreground">
                 ${athleteId
                   ? `ID: ${athleteId}`
-                  : `/athlete/name/${encodeURIComponent(athleteName)}`}
+                  : `/athlete/name/${encodeAthleteNameSlug(athleteName)}`}
               </div>
               <p class="text-sm text-muted-foreground" style="margin: 0.5rem 0 0;">
                 ${t("athlete.details", lang)} — nanotime.app

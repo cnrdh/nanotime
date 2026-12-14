@@ -8,6 +8,7 @@ const regexRoute = (
   regex: RegExp,
   groupNames: readonly string[],
   defaults: Record<string, string> = {},
+  decoders: Record<string, (raw: string) => string> = {},
 ): RouteMatcher => ({
   exec(url: URL) {
     const m = regex.exec(url.pathname);
@@ -16,7 +17,9 @@ const regexRoute = (
     for (let i = 0; i < groupNames.length; i++) {
       const raw = m[i + 1];
       if (raw !== undefined) {
-        groups[groupNames[i]] = decodeURIComponent(raw);
+        const key = groupNames[i];
+        const decode = decoders[key] ?? decodeURIComponent;
+        groups[key] = decode(raw);
       }
     }
     return { pathname: { input: url.pathname, groups } };
@@ -45,7 +48,12 @@ export const routes: readonly RouteSpec[] = [
   // Athlete profile routes (validated ID vs name fallback)
   {
     element: "t0-athlete-profile",
-    matcher: regexRoute(/^\/athlete\/name\/([^/]+)\/?$/, ["name"]),
+    matcher: regexRoute(
+      /^\/athlete\/name\/([^/]+)\/?$/,
+      ["name"],
+      {},
+      { name: (raw) => decodeURIComponent(raw.replace(/\+/g, " ")) },
+    ),
   },
   {
     element: "t0-athlete-profile",
