@@ -540,4 +540,321 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
     assert.equal(res.race.dbUrl, "https://custom.db.example");
     assert.ok(res.race.timing);
   });
+
+  it("pairs finish photocell (F1-1) with finish chip passes identically across server & browser, handles bounces/bunches/voids/overrides", async () => {
+    const race = makeRace({ id: "photocell-race-1" });
+    const mkStarter = (overrides: Partial<Starter> & { id: string }): Starter => ({
+      bib: 1,
+      gn: "Test",
+      fn: "Skier",
+      gender: "m",
+      cat: "M Senior",
+      group: "5 km",
+      club: "Tromsø",
+      tags: [],
+      startplanned: "11:00:00",
+      ...overrides,
+    });
+    const nsOf = (localIso: string): bigint =>
+      zdtNs(`${localIso}+01:00[Europe/Oslo]`);
+    const instantOf = (ns: bigint): Temporal.Instant =>
+      Temporal.Instant.fromEpochNanoseconds(ns);
+
+    const a1 = mkStarter({
+      id: "a1",
+      bib: 1,
+      gn: "Håkon",
+      fn: "Romsaas",
+      tags: ["4233292"],
+      startplanned: "11:00:00",
+    });
+    const a2 = mkStarter({
+      id: "a2",
+      bib: 2,
+      gn: "Trailing",
+      fn: "Ankle",
+      tags: ["2002"],
+      startplanned: "11:00:30",
+    });
+    const a3 = mkStarter({
+      id: "a3",
+      bib: 3,
+      gn: "Bunch",
+      fn: "One",
+      tags: ["2003"],
+      startplanned: "11:01:00",
+    });
+    const a4 = mkStarter({
+      id: "a4",
+      bib: 4,
+      gn: "Bunch",
+      fn: "Two",
+      tags: ["2004"],
+      startplanned: "11:01:00",
+    });
+    const a5 = mkStarter({
+      id: "a5",
+      bib: 5,
+      gn: "Camera",
+      fn: "Override",
+      tags: ["2005"],
+      startplanned: "11:02:00",
+    });
+
+    const start1 = nsOf("2026-12-12T11:00:00.945");
+    const bm1 = nsOf("2026-12-12T11:28:22.204");
+    const pc1Lead = nsOf("2026-12-12T11:28:22.570"); // +366ms (leading foot)
+    const pc1Trail = nsOf("2026-12-12T11:28:22.630"); // +426ms (+60ms trailing leg bounce)
+
+    const bm2 = nsOf("2026-12-12T11:30:00.041");
+    const pc2Lead = nsOf("2026-12-12T11:30:00.030"); // -11ms (leading boot ahead of ankle chip)
+    const pc2Trail = nsOf("2026-12-12T11:30:00.095"); // +54ms (trailing leg)
+
+    // Photo-finish bunch (80ms apart on BM, 90ms apart on F1-1)
+    const bm3 = nsOf("2026-12-12T11:32:00.000");
+    const bm4 = nsOf("2026-12-12T11:32:00.080");
+    const pc3 = nsOf("2026-12-12T11:32:00.300");
+    const pc4 = nsOf("2026-12-12T11:32:00.390");
+
+    // Operator/camera override must NOT be overwritten by an unattributed photocell
+    const cam5 = nsOf("2026-12-12T11:35:00.123");
+    const pc5 = nsOf("2026-12-12T11:35:00.400");
+
+    const baseEvents: RaceSignalEvent[] = [
+      // Start gate for a1
+      {
+        v: 0,
+        op: "start",
+        id: "emit:876200564:1",
+        ns: start1,
+        at: instantOf(start1),
+        src: "gate",
+        device: "876200564",
+      },
+      // a1 finish BM + leading/trailing photocell (v0 src: "photocell")
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:10",
+        ns: bm1,
+        at: instantOf(bm1),
+        src: "emit",
+        device: "876200564",
+        tag: "4233292",
+      },
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:11",
+        ns: pc1Lead,
+        at: instantOf(pc1Lead),
+        src: "photocell",
+        device: "876200564",
+        station: "finish",
+      },
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:12",
+        ns: pc1Trail,
+        at: instantOf(pc1Trail),
+        src: "photocell",
+        device: "876200564",
+        station: "finish",
+      },
+      // a2 finish BM + legacy v1 op:"gate" F1-1 photocells (-11ms and +54ms)
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:20",
+        ns: bm2,
+        at: instantOf(bm2),
+        src: "emit",
+        device: "876200564",
+        tag: "2002",
+      },
+      {
+        v: 1,
+        op: "gate",
+        id: "emit:876200564:21",
+        ns: pc2Lead,
+        at: instantOf(pc2Lead),
+        src: "emit",
+        timer: "876200564",
+        port: [1, 1],
+      },
+      {
+        v: 1,
+        op: "gate",
+        id: "emit:876200564:22",
+        ns: pc2Trail,
+        at: instantOf(pc2Trail),
+        src: "emit",
+        timer: "876200564",
+        port: [1, 1],
+      },
+      // a3 & a4 photo-finish bunch
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:30",
+        ns: bm3,
+        at: instantOf(bm3),
+        src: "emit",
+        device: "876200564",
+        tag: "2003",
+      },
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:31",
+        ns: bm4,
+        at: instantOf(bm4),
+        src: "emit",
+        device: "876200564",
+        tag: "2004",
+      },
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:32",
+        ns: pc3,
+        at: instantOf(pc3),
+        src: "photocell",
+        device: "876200564",
+        station: "finish",
+      },
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:33",
+        ns: pc4,
+        at: instantOf(pc4),
+        src: "photocell",
+        device: "876200564",
+        station: "finish",
+      },
+      // a5 camera finish + nearby photocell
+      {
+        v: 0,
+        op: "pass",
+        id: "cam:5",
+        ns: cam5,
+        at: instantOf(cam5),
+        src: "camera",
+        by: "cam:finish",
+        athleteId: "a5",
+        device: "876200564",
+        station: "finish",
+      },
+      {
+        v: 0,
+        op: "pass",
+        id: "emit:876200564:40",
+        ns: pc5,
+        at: instantOf(pc5),
+        src: "photocell",
+        device: "876200564",
+        station: "finish",
+      },
+    ];
+
+    const reduced = reduceRaceState({
+      race,
+      initialStarters: [a1, a2, a3, a4, a5],
+      events: baseEvents,
+      includeLiveEvents: true,
+    });
+
+    // a1 gets leading photocell (+366ms), exact elapsed 28:21.625
+    assert.equal(reduced.resultsByAthleteId.get("a1")?.finishNs, pc1Lead);
+    assert.equal(reduced.resultsByAthleteId.get("a1")?.usedDurationIso, "PT28M21.625S");
+    assert.equal(reduced.matchedPhotocellByEventId.get("emit:876200564:11"), "a1");
+    assert.equal(reduced.matchedPhotocellByEventId.has("emit:876200564:12"), false);
+    assert.equal(
+      reduced.liveEvents.find((e) => e.athlete.id === "a1")?.ns,
+      pc1Lead.toString(),
+    );
+
+    // a2 gets leading boot (-11ms) via legacy v1 gate port [1, 1], not trailing leg
+    assert.equal(reduced.resultsByAthleteId.get("a2")?.finishNs, pc2Lead);
+    assert.equal(reduced.matchedPhotocellByEventId.get("emit:876200564:21"), "a2");
+
+    // a3 & a4 photo-finish bunch both get their distinct photocell triggers
+    assert.equal(reduced.resultsByAthleteId.get("a3")?.finishNs, pc3);
+    assert.equal(reduced.resultsByAthleteId.get("a4")?.finishNs, pc4);
+
+    // a5 camera finish is NOT overwritten by unattributed photocell
+    assert.equal(reduced.resultsByAthleteId.get("a5")?.finishNs, cam5);
+    assert.equal(reduced.matchedPhotocellByEventId.has("emit:876200564:40"), false);
+
+    // Voiding a1's leading photocell advances to next unclaimed photocell; voiding both falls back to chip BM
+    const afterVoidBoth = reduceRaceState({
+      race,
+      initialStarters: [a1],
+      events: [
+        ...baseEvents.slice(0, 4),
+        {
+          v: 0,
+          op: "void",
+          id: "op:void:11",
+          ns: pc1Trail + 1_000_000n,
+          at: instantOf(pc1Trail + 1_000_000n),
+          src: "operator",
+          by: "op@test",
+          target: "emit:876200564:11",
+        },
+        {
+          v: 0,
+          op: "void",
+          id: "op:void:12",
+          ns: pc1Trail + 2_000_000n,
+          at: instantOf(pc1Trail + 2_000_000n),
+          src: "operator",
+          by: "op@test",
+          target: "emit:876200564:12",
+        },
+      ],
+    });
+    assert.equal(afterVoidBoth.resultsByAthleteId.get("a1")?.finishNs, bm1);
+
+    // Server storage parity: recomputeRaceResults + buildRaceTimesNdjson + RaceStateMachine all match
+    const storage = new InMemoryStorage();
+    await storage.saveRace(race);
+    await storage.saveRaceAthlete(race.id, { ...a1, start: start1 });
+    await storage.saveRaceTagSignal({
+      raceId: race.id,
+      tag: "4233292",
+      timer: "876200564",
+      seq: 479n,
+      ns: bm1,
+      id: "emit:10",
+      code: 248,
+    });
+    await storage.saveRaceGateSignal({
+      raceId: race.id,
+      timer: "876200564",
+      seq: 480n,
+      ns: pc1Lead,
+      id: "emit:11",
+      code: 248,
+      prefix: [1, 1],
+    });
+
+    const [recomputed] = await recomputeRaceResults(race, storage);
+    assert.equal(recomputed.finishNs, pc1Lead);
+    assert.equal(recomputed.usedDurationIso, "PT28M21.625S");
+
+    const timesNdjson = await buildRaceTimesNdjson(race, storage);
+    const parsedTimes = JSON.parse(timesNdjson.trim());
+    assert.equal(parsedTimes.used, "PT28M21.625S");
+
+    const chunks = await buildRaceDualChunks(race, storage);
+    const machine = new RaceStateMachine(race, [{ ...a1, start: start1 }]);
+    for (const c of chunks) {
+      machine.applySignalNdjson(c.signalBody);
+    }
+    const clientRow = machine.getAthleteResult("a1");
+    assert.equal(clientRow?.used, "PT28M21.625S");
+  });
 });
