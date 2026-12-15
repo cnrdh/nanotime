@@ -277,8 +277,7 @@ export const extractRaceGroupsWithTimers = (eq: EqEventInput): Group[] => {
     {
       name: string;
       sort: number;
-      serialNum: number;
-      codeNum: number;
+      ids: string[];
       role: "finish" | "pass";
       km?: number;
     }[]
@@ -301,20 +300,18 @@ export const extractRaceGroupsWithTimers = (eq: EqEventInput): Group[] => {
 
       if (etappe && name && etappeToNames.has(etappe)) {
         const list = etappeToPoints.get(etappe) ?? [];
-        for (const { serial, code } of serialCodes) {
-          const isFinish = typeof nested.Er_stopp === "boolean"
-            ? nested.Er_stopp
-            : isFinishCode(code);
-          const role = isFinish ? "finish" : "pass";
-          list.push({
-            name,
-            sort,
-            serialNum: serial,
-            codeNum: code,
-            role,
-            ...(km !== undefined ? { km } : {}),
-          });
-        }
+        const isFinish = typeof nested.Er_stopp === "boolean"
+          ? nested.Er_stopp
+          : serialCodes.some(({ code }) => isFinishCode(code));
+        const role = isFinish ? "finish" : "pass";
+        const ids = serialCodes.map(({ serial, code }) => `${serial}:${code}`);
+        list.push({
+          name,
+          sort,
+          ids,
+          role,
+          ...(km !== undefined ? { km } : {}),
+        });
         etappeToPoints.set(etappe, list);
       }
     }
@@ -331,7 +328,7 @@ export const extractRaceGroupsWithTimers = (eq: EqEventInput): Group[] => {
       name: p.name,
       rule: "first",
       role: p.role,
-      ids: [`${p.serialNum}:${p.codeNum}`],
+      ids: p.ids,
       ...(p.km !== undefined ? { km: p.km } : {}),
     }));
 

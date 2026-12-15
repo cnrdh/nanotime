@@ -17,7 +17,11 @@ import {
   ingestEqMetadata,
   starterFromEqContestant,
 } from "../ingest/eq/metadata_ingest.ts";
-import { extractTimerStations } from "../ingest/eq/race_from_eq.ts";
+import {
+  extractRaceGroupsWithTimers,
+  extractTimerStations,
+  raceFromEqEvent,
+} from "../ingest/eq/race_from_eq.ts";
 import { InMemoryStorage } from "../storage/memory.ts";
 import { buildRaceTimesNdjson } from "../storage/r2_snapshots.ts";
 import { buildRaceDualChunks } from "../storage/signal_chunks.ts";
@@ -917,5 +921,121 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         );
       }
     }
+  });
+
+  it("extractRaceGroupsWithTimers combines multi-unit EQ station aliases into one GroupTimerSpec and handles out-of-order backup/primary arrival", () => {
+    const eqRace = raceFromEqEvent(
+      {
+        UID: 79520,
+        Navn: "Flyktningerennet Multi-Goal Test",
+        TidsSone: "Europe/Oslo",
+        ForsteStart: "2026-03-21T10:00:00",
+        StoppTid: "2026-03-21T18:00:00",
+        Puljer: {
+          "1": { EtappeUID: 100, Navn: "P2: Mosjon 44 Km" },
+        },
+        Stasjoner: {
+          "1": {
+            Navn: "FV",
+            Alias: "876100081079",
+            StasjonsOppsett: {
+              "10": { EtappeUID: 100, Navn: "FV 43,7 Km", Er_stopp: false, Sortering: 1, Km: 43.7 },
+            },
+          },
+          "2": {
+            Navn: "Mål",
+            Alias: "876200569248,876100196248",
+            Aliases: [{ Value: "876200569248" }, { Value: "876100196248" }],
+            StasjonsOppsett: {
+              "20": { EtappeUID: 100, Navn: "Mål 44 Km", Er_stopp: true, Sortering: 2, Km: 44 },
+            },
+          },
+        },
+      },
+      "eq-79520-multi",
+    );
+
+    const groups = extractRaceGroupsWithTimers({
+      Puljer: { "1": { EtappeUID: 100, Navn: "P2: Mosjon 44 Km" } },
+      Stasjoner: {
+        "2": {
+          Navn: "Mål",
+          Alias: "876200569248,876100196248",
+          StasjonsOppsett: {
+            "20": { EtappeUID: 100, Navn: "Mål 44 Km", Er_stopp: true, Sortering: 2, Km: 44 },
+          },
+        },
+      },
+    });
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].timers.length, 1);
+    assert.deepEqual(groups[0].timers[0], {
+      name: "Mål 44 Km",
+      rule: "first",
+      role: "finish",
+      ids: ["876200569:248", "876100196:248"],
+      km: 44,
+    });
+
+    const athlete: Starter = {
+      id: "3749147",
+      bib: 2133,
+      gn: "Marcus",
+      fn: "Hjortsfeldt",
+      gender: "n",
+      cat: "Mosjon/Trim 44 km",
+      group: "P2: Mosjon 44 Km",
+      club: "Östersunds SK",
+      tags: ["1240"],
+      startplanned: "10:00:00",
+    };
+
+    const primaryNs = zdtNs("2026-03-21T12:45:52.482+01:00[Europe/Oslo]");
+    const backupNs = zdtNs("2026-03-21T12:45:52.976+01:00[Europe/Oslo]");
+
+    const backupEv: RaceSignalEvent = {
+      v: 0,
+      op: "pass",
+      id: "emit:876100196:28207122",
+      ns: backupNs,
+      at: Temporal.Instant.fromEpochNanoseconds(backupNs),
+      src: "emit",
+      device: "876100196",
+      tag: "1240",
+    };
+    const primaryEv: RaceSignalEvent = {
+      v: 0,
+      op: "pass",
+      id: "emit:876200569:28207120",
+      ns: primaryNs,
+      at: Temporal.Instant.fromEpochNanoseconds(primaryNs),
+      src: "emit",
+      device: "876200569",
+      tag: "1240",
+    };
+
+    // Case 1: Backup arrives FIRST (cellular lag on primary) -> shows backup time immediately,
+    // then updates to faster primary time once primary arrives!
+    const outOfOrder = new RaceStateMachine(eqRace, [athlete]);
+    outOfOrder.applySignalNdjson(stringifyTimeSignal(backupEv));
+    assert.equal(outOfOrder.getAthleteResult("3749147")?.used, "PT2H45M52.976S");
+    assert.equal(
+      outOfOrder.getAthleteResult("3749147")?.passes.filter((p) => p.role === "finish").length,
+      1,
+    );
+
+    outOfOrder.applySignalNdjson(stringifyTimeSignal(primaryEv));
+    assert.equal(outOfOrder.getAthleteResult("3749147")?.used, "PT2H45M52.482S");
+    assert.equal(
+      outOfOrder.getAthleteResult("3749147")?.passes.filter((p) => p.role === "finish").length,
+      1,
+    );
+
+    // Case 2: Primary arrives first, backup arrives second -> keeps faster primary time!
+    const inOrder = new RaceStateMachine(eqRace, [athlete]);
+    inOrder.applySignalNdjson(stringifyTimeSignal(primaryEv));
+    assert.equal(inOrder.getAthleteResult("3749147")?.used, "PT2H45M52.482S");
+    inOrder.applySignalNdjson(stringifyTimeSignal(backupEv));
+    assert.equal(inOrder.getAthleteResult("3749147")?.used, "PT2H45M52.482S");
   });
 });
