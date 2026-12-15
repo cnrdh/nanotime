@@ -160,7 +160,9 @@ export class T0Result extends LitElement {
     const machine = this.race?.machine;
     if (machine) {
       const ver = this.race.machineVersion ?? machine.version;
-      if (this.#loadedRaceId !== this.race.id || this.#lastMachineVersion !== ver) {
+      if (
+        this.#loadedRaceId !== this.race.id || this.#lastMachineVersion !== ver
+      ) {
         this.#loadedRaceId = this.race.id ?? "";
         this.#lastMachineVersion = ver;
         this.#syncFromMachine();
@@ -177,7 +179,10 @@ export class T0Result extends LitElement {
   }
 
   override updated(_p: PropertyValues<this>) {
-    if (!this.race?.machine && this.race?.id && this.#loadedRaceId !== this.race.id) {
+    if (
+      !this.race?.machine && this.race?.id &&
+      this.#loadedRaceId !== this.race.id
+    ) {
       this.#loadedRaceId = this.race.id;
       void this.getTimes();
     }
@@ -230,7 +235,9 @@ export class T0Result extends LitElement {
       }
       for (const [key, list] of grouped) {
         list.sort((a, b) => {
-          if (a.used && b.used) return Temporal.Duration.compare(a.used, b.used);
+          if (a.used && b.used) {
+            return Temporal.Duration.compare(a.used, b.used);
+          }
           if (a.used) return -1;
           if (b.used) return 1;
           return (a.bib ?? 999999) - (b.bib ?? 999999);
@@ -253,7 +260,10 @@ export class T0Result extends LitElement {
           row.rank = null;
           continue;
         }
-        const bucket = truncateNsToResolution(durationToNs(row.used), resolution);
+        const bucket = truncateNsToResolution(
+          durationToNs(row.used),
+          resolution,
+        );
         const rank = prevBucket !== null && bucket === prevBucket
           ? prevRank
           : idx + 1;
@@ -269,8 +279,12 @@ export class T0Result extends LitElement {
   #toggleGender(g: "f" | "m") {
     this.#genderFilter = this.#genderFilter === g ? "" : g;
     if (this.#genderFilter) {
-      const matching = this.times.filter((t) => t.gender === this.#genderFilter);
-      if (this.#selectedCat && !matching.some((t) => t.cat === this.#selectedCat)) {
+      const matching = this.times.filter((t) =>
+        t.gender === this.#genderFilter
+      );
+      if (
+        this.#selectedCat && !matching.some((t) => t.cat === this.#selectedCat)
+      ) {
         this.#selectedCat = "";
       }
       if (
@@ -307,7 +321,10 @@ export class T0Result extends LitElement {
     const times = await getNdjson<TimeEntry>(["times", id].join("/"));
     if (times.length === 0 && athletes.length > 0) {
       if (retryAttempt < 3) {
-        setTimeout(() => this.getTimes(retryAttempt + 1), 800 * (retryAttempt + 1));
+        setTimeout(
+          () => this.getTimes(retryAttempt + 1),
+          800 * (retryAttempt + 1),
+        );
       }
       if (this.times.length > 0) return;
     }
@@ -425,7 +442,10 @@ export class T0Result extends LitElement {
           <div class="t0-facet-bar">
             <div class="t0-facet-groups">
               <!-- Gender facet -->
-              <span class="t0-facet-group" role="group" aria-label="${t("common.gender", lang)}">
+              <span class="t0-facet-group" role="group" aria-label="${t(
+                "common.gender",
+                lang,
+              )}">
                 <span class="t0-facet-icon" title="${t("common.gender", lang)}">
                   ${t0Icon("users")}
                   <span class="t0-facet-count mono">${shownRacers}</span>
@@ -451,7 +471,10 @@ export class T0Result extends LitElement {
               </span>
 
               <!-- Top N (Podium / Top 6) quick filter -->
-              <span class="t0-facet-group" role="group" aria-label="${t("common.podium", lang)}">
+              <span class="t0-facet-group" role="group" aria-label="${t(
+                "common.podium",
+                lang,
+              )}">
                 <span class="t0-facet-icon" title="${t("common.podium", lang)}">
                   ${t0Icon("trophy")}
                 </span>
@@ -482,8 +505,14 @@ export class T0Result extends LitElement {
               <!-- Distance facet (default pill list) -->
               ${allGroupKeys.length > 0
                 ? html`
-                  <span class="t0-facet-group" role="group" aria-label="${t("common.distance", lang)}">
-                    <span class="t0-facet-icon" title="${t("common.distance", lang)}">
+                  <span class="t0-facet-group" role="group" aria-label="${t(
+                    "common.distance",
+                    lang,
+                  )}">
+                    <span class="t0-facet-icon" title="${t(
+                      "common.distance",
+                      lang,
+                    )}">
                       ${t0Icon("route")}
                     </span>
                     ${allGroupKeys.map((g) => {
@@ -494,7 +523,9 @@ export class T0Result extends LitElement {
                           type="button"
                           class="t0-chip ${active ? "t0-chip-with-dot" : ""}"
                           aria-pressed="${pressed}"
-                          title="${active ? t("common.activeOnCourse", lang) : g}"
+                          title="${active
+                            ? t("common.activeOnCourse", lang)
+                            : g}"
                           @click="${() => {
                             this.#selectedGroup = pressed ? "" : g;
                             if (
@@ -511,7 +542,9 @@ export class T0Result extends LitElement {
                             this.#recomputeView();
                           }}"
                         >
-                          ${active ? html`<span class="t0-pulse-dot" aria-hidden="true"></span>` : null}
+                          ${active
+                            ? html`<span class="t0-pulse-dot" aria-hidden="true"></span>`
+                            : null}
                           <span>${g}</span>
                           ${chipCheck(pressed)}
                         </button>
@@ -525,7 +558,10 @@ export class T0Result extends LitElement {
               ${splitStations.length > 0
                 ? html`
                   <span class="t0-facet-group">
-                    <span class="t0-facet-icon" title="${t("common.station", lang)}">
+                    <span class="t0-facet-icon" title="${t(
+                      "common.station",
+                      lang,
+                    )}">
                       ${t0Icon("history")}
                     </span>
                     <select
@@ -536,7 +572,10 @@ export class T0Result extends LitElement {
                       @change="${this.handleStationSelect}"
                     >
                       <option value="">${t("common.finish", lang)}</option>
-                      <option value="__all__">${t("common.allStations", lang)}</option>
+                      <option value="__all__">${t(
+                        "common.allStations",
+                        lang,
+                      )}</option>
                       ${splitStations.map((name) =>
                         html`<option value="${name}">${name}</option>`
                       )}
@@ -549,7 +588,10 @@ export class T0Result extends LitElement {
               ${this.#groupBy === "cat"
                 ? html`
                   <span class="t0-facet-group t0-facet-mobile-only">
-                    <span class="t0-facet-icon" title="${t("common.classes", lang)}">
+                    <span class="t0-facet-icon" title="${t(
+                      "common.classes",
+                      lang,
+                    )}">
                       ${t0Icon("category")}
                     </span>
                     <select
@@ -584,7 +626,9 @@ export class T0Result extends LitElement {
               aria-label="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
               title="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
               @click="${() => {
-                this.#viewMode = this.#viewMode === "compact" ? "cards" : "compact";
+                this.#viewMode = this.#viewMode === "compact"
+                  ? "cards"
+                  : "compact";
               }}"
             >
               ${t0Icon(this.#viewMode === "compact" ? "layout-rows" : "table")}
@@ -594,8 +638,14 @@ export class T0Result extends LitElement {
           <!-- Desktop class quick-filter pills (shown only after gender is selected) -->
           ${this.#genderFilter
             ? html`
-              <div class="t0-pill-bar" role="group" aria-label="${t("common.classes", lang)}">
-                <span class="t0-facet-icon" title="${t("common.classes", lang)}">
+              <div class="t0-pill-bar" role="group" aria-label="${t(
+                "common.classes",
+                lang,
+              )}">
+                <span class="t0-facet-icon" title="${t(
+                  "common.classes",
+                  lang,
+                )}">
                   ${t0Icon("category")}
                 </span>
                 ${allCats.map((c) => {
@@ -612,7 +662,9 @@ export class T0Result extends LitElement {
                         this.#recomputeView();
                       }}"
                     >
-                      ${active ? html`<span class="t0-pulse-dot" aria-hidden="true"></span>` : null}
+                      ${active
+                        ? html`<span class="t0-pulse-dot" aria-hidden="true"></span>`
+                        : null}
                       <span>${c}</span>
                       ${chipCheck(pressed)}
                     </button>
@@ -628,13 +680,20 @@ export class T0Result extends LitElement {
         const q = this.#query.trim().toLowerCase();
         const matchesQuery = (a: ResultRow) => {
           if (!q) return true;
-          const hay = `${a.bib ?? ""} ${a.gn ?? ""} ${a.fn ?? ""} ${a.club ?? ""} ${a.team ?? ""} ${a.cat ?? ""} ${a.group ?? ""} ${a.resultStatus ?? ""} ${a.status ?? ""}`.toLowerCase();
+          const hay = `${a.bib ?? ""} ${a.gn ?? ""} ${a.fn ?? ""} ${
+            a.club ?? ""
+          } ${a.team ?? ""} ${a.cat ?? ""} ${a.group ?? ""} ${
+            a.resultStatus ?? ""
+          } ${a.status ?? ""}`.toLowerCase();
           return hay.includes(q);
         };
         return [...this.#results ?? []].map(([sectionKey, athletes]) => {
           const leaderUsed = athletes.find((a) => a.used)?.used ?? null;
           const visibleRows = athletes.filter((a) => {
-            if (this.#topN > 0 && (a.rank === null || a.rank === undefined || a.rank > this.#topN)) {
+            if (
+              this.#topN > 0 &&
+              (a.rank === null || a.rank === undefined || a.rank > this.#topN)
+            ) {
               return false;
             }
             return matchesQuery(a);
@@ -646,10 +705,14 @@ export class T0Result extends LitElement {
             <div class="relative t0-section-group" style="margin-bottom: 1rem;">
               <div
                 class="sticky top-0 t0-section-header"
-                style="display: grid; grid-template-columns: ${isActive ? "auto minmax(0, 1fr) auto" : "minmax(0, 1fr) auto"}; align-items: center; gap: 0.5rem;"
+                style="display: grid; grid-template-columns: ${isActive
+                  ? "auto minmax(0, 1fr) auto"
+                  : "minmax(0, 1fr) auto"}; align-items: center; gap: 0.5rem;"
               >
                 ${isActive
-                  ? html`<span class="t0-pulse-dot" title="${t("common.activeOnCourse", lang)}"></span>`
+                  ? html`<span class="t0-pulse-dot" title="${
+                    t("common.activeOnCourse", lang)
+                  }"></span>`
                   : null}
                 <t0-header
                   heading="${this.#groupBy === "group"
@@ -660,8 +723,10 @@ export class T0Result extends LitElement {
                     : athletes.at(0)?.group ?? ""}"
                 ></t0-header>
                 <span class="t0-section-count text-xs text-muted-foreground mono">
-                  ${t0Icon("user", { style: "font-size: 0.85rem;" })}
-                  <span>${filteredCount ? `${visibleRows.length} / ${athletes.length}` : athletes.length}</span>
+                  ${t0Icon("users", { style: "font-size: 0.85rem;" })}
+                  <span>${filteredCount
+                    ? `${visibleRows.length} / ${athletes.length}`
+                    : athletes.length}</span>
                 </span>
               </div>
               ${this.#selectedStation === "__all__"
@@ -701,7 +766,11 @@ export class T0Result extends LitElement {
                               leaderUsed,
                               this.#groupBy === "group",
                               isFinishView,
-                              resolveResultKm(this.race, m.group, this.#selectedStation),
+                              resolveResultKm(
+                                this.race,
+                                m.group,
+                                this.#selectedStation,
+                              ),
                               resolution,
                               this.race?.id,
                             )
@@ -725,7 +794,11 @@ export class T0Result extends LitElement {
                           leaderUsed,
                           this.#groupBy === "group",
                           isFinishView,
-                          resolveResultKm(this.race, m.group, this.#selectedStation),
+                          resolveResultKm(
+                            this.race,
+                            m.group,
+                            this.#selectedStation,
+                          ),
                           resolution,
                           this.race?.id,
                         )
@@ -777,7 +850,11 @@ const formatFlagLabel = (flag: string, lang: string): string => {
   return flag;
 };
 
-const openAthlete = (e: Event, athlete: Starter, rank: number | null = null) => {
+const openAthlete = (
+  e: Event,
+  athlete: Starter,
+  rank: number | null = null,
+) => {
   e.preventDefault();
   e.currentTarget?.dispatchEvent(
     new CustomEvent("t0-open-athlete", {
@@ -807,8 +884,7 @@ const formatBehind = (
   resolution: number,
 ): string | null => {
   if (!used || !leaderUsed) return null;
-  const diffNs =
-    truncateNsToResolution(durationToNs(used), resolution) -
+  const diffNs = truncateNsToResolution(durationToNs(used), resolution) -
     truncateNsToResolution(durationToNs(leaderUsed), resolution);
   if (diffNs <= 0n) return null;
   return `+${formatNsAtResolution(diffNs, resolution)}`;
@@ -960,19 +1036,35 @@ const resultRow = (
       style="grid-template-columns: 3ch 1fr auto;"
       @click="${(e: Event) => openAthlete(e, row, rank)}"
     >
-      <div class="${showMedals && rank !== null && rank <= 3 ? "text-base" : "mono text-xs sm:text-sm text-muted-foreground"}" title="${rank !== null ? `${rank}.` : ""}">${rankDisplay}</div>
-      <div style="display: grid; grid-template-columns: 1fr; gap: 0.1rem; min-width: 0;">
+      <div class="${showMedals && rank !== null && rank <= 3
+        ? "text-base"
+        : "mono text-xs sm:text-sm text-muted-foreground"}" title="${rank !==
+          null
+        ? `${rank}.`
+        : ""}">${rankDisplay}</div>
+      <div
+        style="display: grid; grid-template-columns: 1fr; gap: 0.1rem; min-width: 0;">
         <span
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
-          <a href="${raceAthleteHref(raceId, row)}" style="text-decoration: none; color: inherit;" @click="${(e: MouseEvent) => handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} ${fn ?? ""}</a>
+          <a href="${raceAthleteHref(
+            raceId,
+            row,
+          )}" style="text-decoration: none; color: inherit;"
+            @click="${(e: MouseEvent) =>
+              handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} ${fn ?? ""}</a>
         </span>
-        <span class="text-xs sm:text-sm text-muted-foreground" style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: center; gap: 0.45rem;">
+        <span class="text-xs sm:text-sm text-muted-foreground"
+          style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: center; gap: 0.45rem;">
           ${bib !== undefined
-            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+            ? html`
+              <span class="t0-bib-badge mono"
+                title="${t("athlete.bib", lang)} ${bib}">${bib}</span>
+            `
             : null}
-          <span>${country ? flagIcon(country) : null} ${clubText || (country ? countryName(country, lang) : "")}</span>
+          <span>${country ? flagIcon(country) : null} ${clubText ||
+            (country ? countryName(country, lang) : "")}</span>
           ${showCat && cat ? html`<span>${cat}</span>` : null}
         </span>
       </div>
@@ -981,10 +1073,17 @@ const resultRow = (
         title="${speedPace}"
         style="display: grid; justify-items: end; gap: 0.08rem; font-variant-numeric: tabular-nums;"
       >
-        <span class="text-sm sm:text-base font-normal ${behind ? "t0-result-time-sub" : ""}">${used ? formatDurationAtResolution(used, resolution) : flagLabel ?? ""}</span>
+        <span class="text-sm sm:text-base font-normal ${behind
+          ? "t0-result-time-sub"
+          : ""}">${used
+          ? formatDurationAtResolution(used, resolution)
+          : flagLabel ?? ""}</span>
         ${gapInfographic(pctInfo, speedPace)}
         ${behind
-          ? html`<span class="text-sm sm:text-base font-normal t0-result-behind">${behind}</span>`
+          ? html`
+            <span
+              class="text-sm sm:text-base font-normal t0-result-behind">${behind}</span>
+          `
           : null}
       </div>
     </div>
@@ -1001,8 +1100,18 @@ const resultCompactRow = (
   resolution = DEFAULT_PUBLIC_RESOLUTION,
   raceId?: string,
 ) => {
-  const { bib, gn, fn, club, team, country, cat, used, clockTime, resultStatus } =
-    row;
+  const {
+    bib,
+    gn,
+    fn,
+    club,
+    team,
+    country,
+    cat,
+    used,
+    clockTime,
+    resultStatus,
+  } = row;
   const rank = row.rank ?? null;
   const rankDisplay = showMedals && rank !== null && rank >= 1 && rank <= 3
     ? medalIcon(rank)
@@ -1026,20 +1135,32 @@ const resultCompactRow = (
       class="t0-table-row"
       @click="${(e: Event) => openAthlete(e, row, rank)}"
     >
-      <td class="mono t0-col-nowrap text-muted-foreground" style="font-variant-numeric: tabular-nums;" title="${rank !== null ? `${rank}.` : ""}">${rankDisplay}</td>
+      <td class="mono t0-col-nowrap text-muted-foreground"
+        style="font-variant-numeric: tabular-nums;"
+        title="${rank !== null ? `${rank}.` : ""}">${rankDisplay}</td>
       <td class="t0-col-grow font-medium">
         <span class="t0-compact-name">
           ${bib !== undefined
-            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+            ? html`
+              <span class="t0-bib-badge mono"
+                title="${t("athlete.bib", lang)} ${bib}">${bib}</span>
+            `
             : null}
-          <a href="${raceAthleteHref(raceId, row)}" style="text-decoration: none; color: inherit;" @click="${(e: MouseEvent) => handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} ${fn ?? ""}</a>
+          <a href="${raceAthleteHref(
+            raceId,
+            row,
+          )}" style="text-decoration: none; color: inherit;" @click="${(
+            e: MouseEvent,
+          ) => handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} ${fn ??
+            ""}</a>
           ${showCat && cat
             ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
             : null}
         </span>
       </td>
       <td class="t0-compact-club text-xs text-muted-foreground">
-        ${country ? flagIcon(country) : null} ${clubText || (country ? countryName(country, lang) : "")}
+        ${country ? flagIcon(country) : null} ${clubText ||
+          (country ? countryName(country, lang) : "")}
       </td>
       <td
         class="mono t0-col-num t0-col-nowrap font-normal t0-result-behind"
@@ -1049,7 +1170,11 @@ const resultCompactRow = (
         ${behind ?? ""}
       </td>
       <td
-        class="mono t0-col-num t0-col-nowrap font-normal ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : ""}"
+        class="mono t0-col-num t0-col-nowrap font-normal ${!used
+          ? "text-muted-foreground"
+          : behind
+          ? "t0-result-time-sub"
+          : ""}"
         title="${speedPace}"
         style="font-variant-numeric: tabular-nums;"
       >
@@ -1207,12 +1332,23 @@ const renderAllStationsTable = ({
   compact: boolean;
 }) => {
   const resolution = raceResolution(race);
-  const cols = resolveExpectedStationCols(race, groupName, sectionAthletes, lang);
-  const standingsByCol = computeSplitStandings(sectionAthletes, cols, resolution);
+  const cols = resolveExpectedStationCols(
+    race,
+    groupName,
+    sectionAthletes,
+    lang,
+  );
+  const standingsByCol = computeSplitStandings(
+    sectionAthletes,
+    cols,
+    resolution,
+  );
 
   return html`
     <div class="t0-table-wrap">
-      <table class="t0-table t0-splits-matrix-table ${compact ? "t0-splits-matrix-compact" : ""}">
+      <table class="t0-table t0-splits-matrix-table ${compact
+        ? "t0-splits-matrix-compact"
+        : ""}">
         <thead>
           <tr>
             <th class="t0-col-nowrap"></th>
@@ -1234,7 +1370,17 @@ const renderAllStationsTable = ({
         </thead>
         <tbody>
           ${visibleRows.map((row) => {
-            const { bib, gn, fn, club, team, country, cat, used, resultStatus } = row;
+            const {
+              bib,
+              gn,
+              fn,
+              club,
+              team,
+              country,
+              cat,
+              used,
+              resultStatus,
+            } = row;
             const rank = row.rank ?? null;
             const rankDisplay = rank !== null && rank >= 1 && rank <= 3
               ? medalIcon(rank)
@@ -1255,7 +1401,9 @@ const renderAllStationsTable = ({
                 @click="${(e: Event) => openAthlete(e, row, rank)}"
               >
                 <td
-                  class="mono t0-col-nowrap ${rank !== null && rank <= 3 ? "text-base" : "text-muted-foreground"}"
+                  class="mono t0-col-nowrap ${rank !== null && rank <= 3
+                    ? "text-base"
+                    : "text-muted-foreground"}"
                   style="font-variant-numeric: tabular-nums;"
                   title="${rank !== null ? `${rank}.` : ""}"
                 >${rankDisplay}</td>
@@ -1263,18 +1411,37 @@ const renderAllStationsTable = ({
                   <div class="t0-splits-athlete">
                     <span class="t0-compact-name font-medium">
                       ${compact && bib !== undefined
-                        ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+                        ? html`
+                          <span class="t0-bib-badge mono"
+                            title="${t(
+                              "athlete.bib",
+                              lang,
+                            )} ${bib}">${bib}</span>
+                        `
                         : null}
-                      <a href="${raceAthleteHref(race?.id, row)}" style="text-decoration: none; color: inherit;" @click="${(e: MouseEvent) => handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} ${fn ?? ""}</a>
+                      <a href="${raceAthleteHref(
+                        race?.id,
+                        row,
+                      )}" style="text-decoration: none; color: inherit;" @click="${(
+                        e: MouseEvent,
+                      ) => handleAthleteLinkClick(e, row, rank)}">${gn ??
+                        ""} ${fn ?? ""}</a>
                       ${showCat && cat
                         ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
                         : null}
                     </span>
                     <span class="t0-splits-athlete-sub text-xs text-muted-foreground" style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: center; gap: 0.4rem;">
                       ${!compact && bib !== undefined
-                        ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+                        ? html`
+                          <span class="t0-bib-badge mono"
+                            title="${t(
+                              "athlete.bib",
+                              lang,
+                            )} ${bib}">${bib}</span>
+                        `
                         : null}
-                      <span>${country ? flagIcon(country) : null} ${clubText || (country ? countryName(country, lang) : "")}</span>
+                      <span>${country ? flagIcon(country) : null} ${clubText ||
+                        (country ? countryName(country, lang) : "")}</span>
                     </span>
                   </div>
                 </td>
@@ -1286,19 +1453,30 @@ const renderAllStationsTable = ({
                     const speedPace = formatSpeedPace(used, km, lang);
                     return html`
                       <td
-                        class="mono t0-col-num t0-col-nowrap font-normal ${!used ? "text-muted-foreground" : behind ? "t0-result-time-sub" : ""}"
+                        class="mono t0-col-num t0-col-nowrap font-normal ${!used
+                          ? "text-muted-foreground"
+                          : behind
+                          ? "t0-result-time-sub"
+                          : ""}"
                         title="${speedPace}"
                         style="font-variant-numeric: tabular-nums;"
                       >
-                        ${used ? formatDurationAtResolution(used, resolution) : flagLabel ?? ""}
+                        ${used
+                          ? formatDurationAtResolution(used, resolution)
+                          : flagLabel ?? ""}
                       </td>
                     `;
                   }
                   if (!st) {
                     return html`<td class="mono t0-col-num t0-col-nowrap"></td>`;
                   }
-                  const splitSpeed = formatSpeedPace(st.elapsed, col.km ?? null, lang);
-                  const tip = [splitSpeed, st.behind ?? ""].filter(Boolean).join(" · ");
+                  const splitSpeed = formatSpeedPace(
+                    st.elapsed,
+                    col.km ?? null,
+                    lang,
+                  );
+                  const tip = [splitSpeed, st.behind ?? ""].filter(Boolean)
+                    .join(" · ");
                   return html`
                     <td
                       class="mono t0-col-num t0-col-nowrap"
@@ -1307,7 +1485,10 @@ const renderAllStationsTable = ({
                     >
                       <span class="t0-splits-cell">
                         <span class="t0-splits-cell-main">
-                          <span>${formatDurationAtResolution(st.elapsed, resolution)}</span>
+                          <span>${formatDurationAtResolution(
+                            st.elapsed,
+                            resolution,
+                          )}</span>
                           <span
                             class="t0-splits-cell-rank"
                             ?data-leader="${st.rank === 1}"

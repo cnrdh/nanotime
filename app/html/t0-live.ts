@@ -146,7 +146,7 @@ export class T0Live extends LitElement {
   accessor #stationFilter = "";
 
   @state()
-  accessor #sleep = 1000;
+  accessor #sleep = 500;
 
   get #viewMode(): ListViewMode {
     return this.race?.filters?.viewMode ?? "cards";
@@ -285,9 +285,7 @@ export class T0Live extends LitElement {
       time,
       used,
       usedMs: durationToMs(used),
-      usedFormatted: used
-        ? formatDurationAtResolution(used, resolution)
-        : time,
+      usedFormatted: used ? formatDurationAtResolution(used, resolution) : time,
       searchHay: `${athlete.bib ?? ""} ${athlete.gn ?? ""} ${
         athlete.fn ?? ""
       } ${athlete.club ?? ""} ${athlete.team ?? ""} ${athlete.cat ?? ""} ${
@@ -1050,7 +1048,7 @@ export class T0Live extends LitElement {
                   "live.racersPassedTotal",
                   lang,
                 )}">
-                  ${t0Icon("user", { style: "font-size: 0.85rem;" })}
+                  ${t0Icon("users", { style: "font-size: 0.85rem;" })}
                   <span>${uniquePassed} / ${totalInSection}</span>
                 </span>
               </div>
@@ -1172,8 +1170,13 @@ const liveEmitRow = (
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
-          <a href="${raceAthleteHref(raceId, athlete)}" style="text-decoration: none; color: inherit;"
-            @click="${(e: MouseEvent) => handleAthleteLinkClick(e, athlete, rank)}">${gn ?? ""} ${fn ?? ""}</a>
+          <a href="${raceAthleteHref(
+            raceId,
+            athlete,
+          )}" style="text-decoration: none; color: inherit;"
+            @click="${(e: MouseEvent) =>
+              handleAthleteLinkClick(e, athlete, rank)}">${gn ?? ""} ${fn ??
+              ""}</a>
         </span>
         <span
           class="text-xs sm:text-sm text-muted-foreground"
@@ -1242,9 +1245,13 @@ const liveCompactRow = (
                 title="${t("athlete.bib", lang)} ${bib}">${bib}</span>
             `
             : null}
-          <a href="${raceAthleteHref(raceId, athlete)}" style="text-decoration: none; color: inherit;" @click="${(
+          <a href="${raceAthleteHref(
+            raceId,
+            athlete,
+          )}" style="text-decoration: none; color: inherit;" @click="${(
             e: MouseEvent,
-          ) => handleAthleteLinkClick(e, athlete, rank)}">${gn ?? ""} ${fn ?? ""}</a>
+          ) => handleAthleteLinkClick(e, athlete, rank)}">${gn ?? ""} ${fn ??
+            ""}</a>
           ${showCat && cat
             ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
             : null}
