@@ -165,7 +165,9 @@ export class T0Startlist extends LitElement {
         return false;
       }
       if (!q) return true;
-      const hay = `${a.bib ?? ""} ${a.gn ?? ""} ${a.fn ?? ""} ${a.club ?? ""} ${a.team ?? ""} ${a.cat ?? ""} ${a.group ?? ""} ${a.status ?? ""}`.toLowerCase();
+      const hay = `${a.bib ?? ""} ${a.gn ?? ""} ${a.fn ?? ""} ${a.club ?? ""} ${
+        a.team ?? ""
+      } ${a.cat ?? ""} ${a.group ?? ""} ${a.status ?? ""}`.toLowerCase();
       return hay.includes(q);
     };
 
@@ -226,8 +228,14 @@ export class T0Startlist extends LitElement {
           <div class="t0-facet-bar">
             <div class="t0-facet-groups">
               <!-- Group-by facet (Klasse / Klubb) -->
-              <span class="t0-facet-group" role="group" aria-label="${t("common.groupBy", lang)}">
-                <span class="t0-facet-icon" title="${t("common.groupBy", lang)}">
+              <span class="t0-facet-group" role="group" aria-label="${t(
+                "common.groupBy",
+                lang,
+              )}">
+                <span class="t0-facet-icon" title="${t(
+                  "common.groupBy",
+                  lang,
+                )}">
                   ${t0Icon("list")}
                 </span>
                 <button
@@ -255,7 +263,10 @@ export class T0Startlist extends LitElement {
               </span>
 
               <!-- Gender facet -->
-              <span class="t0-facet-group" role="group" aria-label="${t("common.gender", lang)}">
+              <span class="t0-facet-group" role="group" aria-label="${t(
+                "common.gender",
+                lang,
+              )}">
                 <span class="t0-facet-icon" title="${t("common.gender", lang)}">
                   ${t0Icon("users")}
                   <span class="t0-facet-count mono">${shownCount}</span>
@@ -283,8 +294,14 @@ export class T0Startlist extends LitElement {
               <!-- Distance facet -->
               ${allGroupKeys.length > 0
                 ? html`
-                  <span class="t0-facet-group" role="group" aria-label="${t("common.distance", lang)}">
-                    <span class="t0-facet-icon" title="${t("common.distance", lang)}">
+                  <span class="t0-facet-group" role="group" aria-label="${t(
+                    "common.distance",
+                    lang,
+                  )}">
+                    <span class="t0-facet-icon" title="${t(
+                      "common.distance",
+                      lang,
+                    )}">
                       ${t0Icon("route")}
                     </span>
                     ${allGroupKeys.map((g) => {
@@ -322,7 +339,10 @@ export class T0Startlist extends LitElement {
               ${clubsAll.length > 1
                 ? html`
                   <span class="t0-facet-group">
-                    <span class="t0-facet-icon" title="${t("common.club", lang)}">
+                    <span class="t0-facet-icon" title="${t(
+                      "common.club",
+                      lang,
+                    )}">
                       ${t0Icon("flag")}
                     </span>
                     <select
@@ -331,7 +351,8 @@ export class T0Startlist extends LitElement {
                       aria-label="${t("common.filterClub", lang)}"
                       .value="${this.#selectedClub}"
                       @change="${(e: Event) => {
-                        this.#selectedClub = (e.target as HTMLSelectElement).value;
+                        this.#selectedClub =
+                          (e.target as HTMLSelectElement).value;
                       }}"
                     >
                       <option value="">
@@ -349,7 +370,10 @@ export class T0Startlist extends LitElement {
               ${this.#groupBy === "cat"
                 ? html`
                   <span class="t0-facet-group t0-facet-mobile-only">
-                    <span class="t0-facet-icon" title="${t("common.classes", lang)}">
+                    <span class="t0-facet-icon" title="${t(
+                      "common.classes",
+                      lang,
+                    )}">
                       ${t0Icon("category")}
                     </span>
                     <select
@@ -358,7 +382,8 @@ export class T0Startlist extends LitElement {
                       aria-label="${t("common.filterClass", lang)}"
                       .value="${this.#selectedCat}"
                       @change="${(e: Event) => {
-                        this.#selectedCat = (e.target as HTMLSelectElement).value;
+                        this.#selectedCat =
+                          (e.target as HTMLSelectElement).value;
                       }}"
                     >
                       <option value="">
@@ -386,7 +411,9 @@ export class T0Startlist extends LitElement {
               aria-label="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
               title="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
               @click="${() => {
-                this.#viewMode = this.#viewMode === "compact" ? "cards" : "compact";
+                this.#viewMode = this.#viewMode === "compact"
+                  ? "cards"
+                  : "compact";
               }}"
             >
               ${t0Icon(this.#viewMode === "compact" ? "layout-rows" : "table")}
@@ -396,8 +423,14 @@ export class T0Startlist extends LitElement {
           <!-- Desktop class quick-filter pills (shown only after gender is selected) -->
           ${this.#groupBy === "cat" && this.#genderFilter
             ? html`
-              <div class="t0-pill-bar" role="group" aria-label="${t("common.classes", lang)}">
-                <span class="t0-facet-icon" title="${t("common.classes", lang)}">
+              <div class="t0-pill-bar" role="group" aria-label="${t(
+                "common.classes",
+                lang,
+              )}">
+                <span class="t0-facet-icon" title="${t(
+                  "common.classes",
+                  lang,
+                )}">
                   ${t0Icon("category")}
                 </span>
                 ${allCats.map((c) => {
@@ -434,7 +467,7 @@ export class T0Startlist extends LitElement {
                 subheading="${subheading}"
               ></t0-header>
               <span class="t0-section-count text-xs text-muted-foreground mono">
-                ${t0Icon("user", { style: "font-size: 0.85rem;" })}
+                ${t0Icon("users", { style: "font-size: 0.85rem;" })}
                 <span>${athletes.length}</span>
               </span>
             </div>
@@ -572,7 +605,10 @@ const startlistRow = (
   const gate = formatGateDiff(startplanned, start, timeZone);
 
   const bibBadge = bib !== undefined
-    ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
+    ? html`
+      <span class="t0-bib-badge mono"
+        title="${t("athlete.bib", lang)} ${bib}">${bib}</span>
+    `
     : null;
 
   const subtitle = groupBy === "club"
@@ -589,7 +625,9 @@ const startlistRow = (
     : html`
       <span
         class="text-xs sm:text-sm text-muted-foreground"
-        style="display: grid; grid-template-columns: ${bib !== undefined ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)"}; align-items: center; gap: 0.4rem; min-width: 0;"
+        style="display: grid; grid-template-columns: ${bib !== undefined
+          ? "auto minmax(0, 1fr)"
+          : "minmax(0, 1fr)"}; align-items: center; gap: 0.4rem; min-width: 0;"
       >
         ${bibBadge}
         <span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis;">
@@ -610,12 +648,18 @@ const startlistRow = (
       style="grid-template-columns: 1fr auto;"
       @click="${(e: Event) => openAthlete(e, starter)}"
     >
-      <div style="display: grid; grid-template-columns: 1fr; gap: 0.1rem; min-width: 0;">
+      <div
+        style="display: grid; grid-template-columns: 1fr; gap: 0.1rem; min-width: 0;">
         <span
           class="text-sm sm:text-base font-medium"
           style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
         >
-          <a href="${raceAthleteHref(raceId, starter)}" style="text-decoration: none; color: inherit;" @click="${(e: MouseEvent) => handleAthleteLinkClick(e, starter)}">${gn ?? ""} ${fn ?? ""}</a>
+          <a href="${raceAthleteHref(
+            raceId,
+            starter,
+          )}" style="text-decoration: none; color: inherit;" @click="${(
+            e: MouseEvent,
+          ) => handleAthleteLinkClick(e, starter)}">${gn ?? ""} ${fn ?? ""}</a>
         </span>
         ${subtitle}
       </div>
@@ -625,7 +669,13 @@ const startlistRow = (
         style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.35rem; justify-self: end; font-variant-numeric: tabular-nums;"
       >
         ${hh_mm_ss
-          ? html`${t0Icon("clock", { style: `font-size: 0.9rem; color: ${gate ? "var(--color-live)" : "var(--muted-foreground)"}; opacity: ${gate ? "0.9" : "0.65"};` })}<span class="text-sm sm:text-base">${hh_mm_ss}</span>`
+          ? html`${
+            t0Icon("clock", {
+              style: `font-size: 0.9rem; color: ${
+                gate ? "var(--color-live)" : "var(--muted-foreground)"
+              }; opacity: ${gate ? "0.9" : "0.65"};`,
+            })
+          }<span class="text-sm sm:text-base">${hh_mm_ss}</span>`
           : null}
       </div>
     </div>
@@ -648,27 +698,51 @@ const startlistCompactRow = (
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const metaCell = groupBy === "club"
     ? [cat, group].filter(Boolean).join(" · ")
-    : html`${country ? html`${flagIcon(country)} ` : null}${clubText || (country ? countryName(country, lang) : "")}`;
+    : html`${
+      country
+        ? html`
+          ${flagIcon(country)}
+        `
+        : null
+    }${clubText || (country ? countryName(country, lang) : "")}`;
 
   return html`
     <tr
       class="t0-table-row"
       @click="${(e: Event) => openAthlete(e, starter)}"
     >
-      <td class="t0-col-nowrap" title="${bib !== undefined ? `${t("athlete.bib", lang)} ${bib}` : ""}">
+      <td class="t0-col-nowrap" title="${bib !== undefined
+        ? `${t("athlete.bib", lang)} ${bib}`
+        : ""}">
         ${bib !== undefined
           ? html`<span class="t0-bib-badge mono">${bib}</span>`
           : ""}
       </td>
       <td class="t0-col-grow font-medium">
-        <a href="${raceAthleteHref(raceId, starter)}" style="text-decoration: none; color: inherit;" @click="${(e: MouseEvent) => handleAthleteLinkClick(e, starter)}">${gn ?? ""} ${fn ?? ""}</a>
+        <a href="${raceAthleteHref(
+          raceId,
+          starter,
+        )}" style="text-decoration: none; color: inherit;"
+          @click="${(e: MouseEvent) =>
+            handleAthleteLinkClick(e, starter)}">${gn ?? ""} ${fn ?? ""}</a>
       </td>
       <td class="t0-compact-club text-xs text-muted-foreground">
         ${metaCell}
       </td>
-      <td class="mono t0-col-num t0-col-nowrap" title="${startTip}" style="font-variant-numeric: tabular-nums;">
+      <td class="mono t0-col-num t0-col-nowrap" title="${startTip}"
+        style="font-variant-numeric: tabular-nums;">
         ${hh_mm_ss
-          ? html`<span style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.3rem;">${t0Icon("clock", { style: `font-size: 0.82rem; color: ${gate ? "var(--color-live)" : "var(--muted-foreground)"}; opacity: ${gate ? "0.9" : "0.65"};` })}<span>${hh_mm_ss}</span></span>`
+          ? html`
+            <span
+              style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.3rem;">${t0Icon(
+                "clock",
+                {
+                  style: `font-size: 0.82rem; color: ${
+                    gate ? "var(--color-live)" : "var(--muted-foreground)"
+                  }; opacity: ${gate ? "0.9" : "0.65"};`,
+                },
+              )}<span>${hh_mm_ss}</span></span>
+          `
           : ""}
       </td>
     </tr>
