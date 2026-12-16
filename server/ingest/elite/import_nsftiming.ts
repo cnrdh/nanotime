@@ -208,7 +208,27 @@ export interface ImportNsfRaceParams {
   storage: StorageBackend;
   raceId?: string;
   baseUrl?: string;
+  fetchFn?: typeof fetch;
 }
+
+const normalizeAthleteName = (gn?: string, fn?: string): string =>
+  `${gn ?? ""} ${fn ?? ""}`
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+
+const mergeTags = (incoming: string[], existing?: string[]): string[] => {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const t of [...incoming, ...(existing ?? [])]) {
+    const clean = String(t ?? "").trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+};
 
 export const importNsfTimingRace = async ({
   nsfId,
@@ -216,15 +236,36 @@ export const importNsfTimingRace = async ({
   storage,
   raceId = genId(),
   baseUrl = NSF_API_BASE,
+  fetchFn = fetch,
 }: ImportNsfRaceParams) => {
   const headers = { "X-Api-Key": apiKey };
   const fetchJson = async <T>(path: string): Promise<T> => {
-    const res = await fetch(`${baseUrl}${path}`, { headers });
+    const res = await fetchFn(`${baseUrl}${path}`, { headers });
     if (!res.ok) {
       throw new Error(`NSF Timing HTTP ${res.status} for ${path}`);
     }
     return (await res.json()) as T;
   };
+
+  const [existingRace, existingAthletes] = await Promise.all([
+    storage.getRace(raceId),
+    storage.listRaceAthletes(raceId),
+  ]);
+  const existingTagsById = new Map<string, string[]>();
+  const existingNameCounts = new Map<string, number>();
+  const existingTagsByName = new Map<string, string[]>();
+  for (const ath of existingAthletes) {
+    const tags = (Array.isArray(ath.tags) ? ath.tags : [])
+      .map((t) => String(t ?? "").trim())
+      .filter(Boolean);
+    if (tags.length === 0) continue;
+    existingTagsById.set(ath.id, tags);
+    const key = normalizeAthleteName(ath.gn, ath.fn);
+    if (key) {
+      existingNameCounts.set(key, (existingNameCounts.get(key) ?? 0) + 1);
+      existingTagsByName.set(key, tags);
+    }
+  }
 
   const rawRace = await fetchJson<NsfRaceRaw>(`/api/livePG/GetRace/${nsfId}`);
   const timeZone = guessTz(rawRace.Nation);
@@ -425,6 +466,14 @@ export const importNsfTimingRace = async ({
     }
   }
 
+  // Preserve any manually added non-NSF timers (e.g. Emit stations) on re-import
+  for (const prev of existingRace?.timers ?? []) {
+    if (prev.type !== "nsftiming" && prev.id && !seenTimerIds.has(prev.id)) {
+      seenTimerIds.add(prev.id);
+      timers.push(prev);
+    }
+  }
+
   const race: Race = {
     id: raceId,
     name: rawRace.Name,
@@ -438,6 +487,7 @@ export const importNsfTimingRace = async ({
     timers,
     groups,
     categories,
+    ...(existingRace?.timing ? { timing: existingRace.timing } : {}),
   };
 
   await storage.saveRace(race);
@@ -469,11 +519,22 @@ export const importNsfTimingRace = async ({
       : undefined;
     const status = mapNsfStatus(sl?.RaceStatus, sl?.Status);
 
+    const starterId = a.TaId || a.ID;
+    const gn = a.FirstName?.trim() || "";
+    const fn = a.LastName?.trim() || "";
+    const nameKey = normalizeAthleteName(gn, fn);
+    const preservedTags =
+      existingTagsById.get(starterId) ??
+      (nameKey && existingNameCounts.get(nameKey) === 1
+        ? existingTagsByName.get(nameKey)
+        : undefined);
+    const mergedTags = mergeTags((a.Chipno ?? []).map(String), preservedTags);
+
     const starter: Starter = {
-      id: a.TaId || a.ID,
+      id: starterId,
       bib: startno > 0 ? startno : undefined,
-      gn: a.FirstName?.trim() || "",
-      fn: a.LastName?.trim() || "",
+      gn,
+      fn,
       club: a.Club?.trim() || "",
       ...(a.Team?.trim() ? { team: a.Team.trim() } : {}),
       ...(a.Region?.trim() ? { region: a.Region.trim() } : {}),
@@ -485,7 +546,7 @@ export const importNsfTimingRace = async ({
       ...(status ? { status } : {}),
       cat: catName,
       group: groupName,
-      tags: (a.Chipno ?? []).map(String),
+      tags: mergedTags,
     };
     starters.push(starter);
     starterByNsfAthleteId.set(a.ID, starter);
@@ -605,7 +666,7 @@ if (import.meta.main) {
       process.exit(0);
     } else if (a === "--sqlite") {
       sqlitePath = argv[++i];
-    } else if (a === "--race-id") {
+    } else if (a === "--race-id" || a === "--race") {
       raceId = argv[++i];
     } else if (/^\d+$/.test(a)) {
       nsfId = Number(a);
