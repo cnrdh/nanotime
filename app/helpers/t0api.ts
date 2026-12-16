@@ -149,8 +149,21 @@ interface RacePrefetchEntry {
   expiresAt: number;
 }
 
+export type SignalChunkBody = Uint8Array | string;
+
+export const readSignalChunkResponse = async (
+  name: string,
+  res: Response,
+): Promise<SignalChunkBody | null> => {
+  if (!res.ok) return null;
+  if (name.endsWith(".nt0")) {
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  return await res.text();
+};
+
 interface SignalChunkPrefetchEntry {
-  chunks: Map<string, Promise<string | null>>;
+  chunks: Map<string, Promise<SignalChunkBody | null>>;
   expiresAt: number;
 }
 
@@ -181,7 +194,7 @@ export const prefetchRaceData = (id: string, includeTimes = false) => {
         chunkEntry.chunks.set(
           chunk.name,
           fetchT0(`/race/${id}/signal/${chunk.name}`)
-            .then((res) => (res.ok ? res.text() : null))
+            .then((res) => readSignalChunkResponse(chunk.name, res))
             .catch(() => null),
         );
       }
@@ -223,7 +236,7 @@ export const consumePrefetchedTimes = <T = unknown>(id: string) =>
 export const consumePrefetchedSignalChunk = (
   id: string,
   name: string,
-): Promise<string | null> | undefined => {
+): Promise<SignalChunkBody | null> | undefined => {
   const entry = signalChunkPrefetch.get(id);
   if (!entry) return undefined;
   if (entry.expiresAt <= Date.now()) {

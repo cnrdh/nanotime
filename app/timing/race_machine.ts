@@ -5,6 +5,7 @@ import {
   reduceRaceState,
   zdtIsoFromNs,
 } from "../../server/timing/reduce_race.ts";
+import { decodeSignalFrame } from "../../server/timing/signal_binary.ts";
 import {
   parseTimeSignal,
   type TimeSignalEvent,
@@ -49,17 +50,25 @@ export interface ChunkManifestResponse {
   chunks: SignalChunk[];
 }
 
+export type SignalChunkPayload = Uint8Array | string;
+
 export interface RaceMachineFetchers {
   fetchChunkManifest: (
     raceId: string,
     afterSeq: number,
     signal?: AbortSignal,
   ) => Promise<ChunkManifestResponse | null>;
-  fetchSignalChunkNdjson: (
+  fetchSignalChunk?: (
     raceId: string,
     name: string,
     signal?: AbortSignal,
-  ) => Promise<string | null>;
+  ) => Promise<SignalChunkPayload | null>;
+  /** @deprecated Alias for `fetchSignalChunk` (still accepts both `.nt0` binary and `.ndjson` text). */
+  fetchSignalChunkNdjson?: (
+    raceId: string,
+    name: string,
+    signal?: AbortSignal,
+  ) => Promise<SignalChunkPayload | null>;
   fetchLegacyLiveSnapshot?: (
     raceId: string,
     signal?: AbortSignal,
@@ -369,6 +378,20 @@ export class RaceStateMachine {
     return this.applySignalEvents(parsed);
   }
 
+  applySignalBinary(bytes: Uint8Array): number {
+    try {
+      return this.applySignalEvents(decodeSignalFrame(bytes));
+    } catch {
+      return 0;
+    }
+  }
+
+  applySignalChunk(payload: SignalChunkPayload): number {
+    return typeof payload === "string"
+      ? this.applySignalNdjson(payload)
+      : this.applySignalBinary(payload);
+  }
+
   /** Fallback for external-import races without signal chunks (e.g. EliteTiming splits). */
   applyLegacyTimesNdjson(text: string): number {
     let loaded = 0;
@@ -449,9 +472,12 @@ export class RaceStateMachine {
     if (pending.length === 0) return { added: 0, hadFailure: false };
 
     this.#hasSignalChunks = true;
+    const fetchChunk = fetchers.fetchSignalChunk ?? fetchers.fetchSignalChunkNdjson;
     const bodies = await Promise.all(
       pending.map((c) =>
-        fetchers.fetchSignalChunkNdjson(this.race.id, c.name, signal)
+        fetchChunk
+          ? fetchChunk(this.race.id, c.name, signal)
+          : Promise.resolve(null)
       ),
     );
 
@@ -459,13 +485,13 @@ export class RaceStateMachine {
     let hadFailure = false;
     for (let i = 0; i < pending.length; i++) {
       const chunk = pending[i];
-      const text = bodies[i];
-      if (text === null) {
+      const payload = bodies[i];
+      if (payload === null) {
         hadFailure = true;
         continue;
       }
       this.#seenChunkNames.add(chunk.name);
-      totalAdded += this.applySignalNdjson(text);
+      totalAdded += this.applySignalChunk(payload);
     }
 
     // Advance lastChunkSeq contiguously across all manifest chunks so a failed earlier

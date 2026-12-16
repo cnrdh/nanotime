@@ -23,6 +23,7 @@ import {
   matchEnvArg,
   sqlNullableString,
   sqlString,
+  toR2UploadBuffer,
 } from "./remote_cf.ts";
 
 export const HELP = `Usage: nt r2 seed [options]
@@ -141,8 +142,8 @@ const createAdapterBucket = (opts: SeedR2Opts, tmpDir: string): R2BucketLike => 
       value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
       putOpts?: R2PutOptions,
     ) {
-      const text = typeof value === "string" ? value : String(value);
-      const bytes = Buffer.byteLength(text, "utf8");
+      const buf = toR2UploadBuffer(value);
+      const bytes = buf.byteLength;
       const cc = putOpts?.httpMetadata?.cacheControl ?? "";
 
       if (opts.dryRun) {
@@ -155,12 +156,12 @@ const createAdapterBucket = (opts: SeedR2Opts, tmpDir: string): R2BucketLike => 
       if (opts.outDir) {
         const dest = resolve(opts.outDir, key);
         mkdirSync(dirname(dest), { recursive: true });
-        writeFileSync(dest, text, "utf8");
+        writeFileSync(dest, buf);
         console.log(`[file]    ${key.padEnd(56)} ${String(bytes).padStart(8)} B`);
       }
 
       if (wranglerBucket) {
-        await wranglerBucket.put(key, text, putOpts);
+        await wranglerBucket.put(key, buf, putOpts);
       }
     },
     async get() {

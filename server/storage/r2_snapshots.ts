@@ -29,6 +29,7 @@ export interface R2ObjectBodyLike {
   etag?: string;
   httpMetadata?: R2HttpMetadata;
   text(): Promise<string>;
+  arrayBuffer?(): Promise<ArrayBuffer>;
 }
 
 export interface R2BucketLike {
@@ -278,6 +279,17 @@ export const serveR2SignalChunk = async (
   if (!bucket || !/^[\w.-]+$/.test(name)) return null;
   const obj = await bucket.get(signalChunkKey(raceId, name));
   if (!obj) return null;
+  if (name.endsWith(".nt0")) {
+    const body = obj.arrayBuffer ? await obj.arrayBuffer() : obj.body;
+    return new Response(body, {
+      status: 200,
+      headers: {
+        "content-type": "application/octet-stream",
+        "cache-control": "public, max-age=31536000, immutable",
+        "x-nanotime-source": "r2",
+      },
+    });
+  }
   const text = await obj.text();
   return new Response(text, {
     status: 200,

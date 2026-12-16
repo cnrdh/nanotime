@@ -268,7 +268,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
 
     const chunks = await buildRaceDualChunks(race, storage);
     const machine = new RaceStateMachine(race, await storage.listRaceAthletes(race.id));
-    for (const c of chunks) machine.applySignalNdjson(c.signalBody);
+    for (const c of chunks) machine.applySignalChunk(c.signalBody);
 
     for (const [id, srv] of serverRows) {
       const cli = machine.getAthleteResult(id);
@@ -838,7 +838,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
     const chunks = await buildRaceDualChunks(race, storage);
     const machine = new RaceStateMachine(race, [{ ...a1, start: start1 }]);
     for (const c of chunks) {
-      machine.applySignalNdjson(c.signalBody);
+      machine.applySignalChunk(c.signalBody);
     }
     const clientRow = machine.getAthleteResult("a1");
     assert.equal(clientRow?.used, "PT28M21.625S");

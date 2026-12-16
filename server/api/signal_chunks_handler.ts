@@ -106,21 +106,31 @@ export const createSignalChunkNdjsonHandler = (storage: StorageBackend) => {
       throw new HTTPException(404, { message: "Signal chunk not found" });
     }
 
-    const built = await buildRaceDualChunks(race, storage);
+    const requestedFormat = name.endsWith(".ndjson") ? "ndjson" : "nt0";
+    const built = await buildRaceDualChunks(
+      race,
+      storage,
+      undefined,
+      requestedFormat,
+    );
     const match = built.find((chunk) => chunk.signalName === name) ??
       (storedMatch ? built.find((chunk) => chunk.seq === storedMatch.seq) : undefined);
     if (!match) {
       throw new HTTPException(404, { message: "Signal chunk not found" });
     }
 
-    c.header("Content-Type", "text/plain; charset=utf-8");
-    c.header(
-      "Cache-Control",
-      match.signalName === name
-        ? "public, max-age=31536000, immutable"
-        : "no-store",
-    );
-    return c.body(match.signalBody);
+    const bodyInit = typeof match.signalBody === "string"
+      ? match.signalBody
+      : new Uint8Array(match.signalBody);
+    return new Response(bodyInit, {
+      status: 200,
+      headers: {
+        "content-type": match.signalContentType,
+        "cache-control": match.signalName === name
+          ? "public, max-age=31536000, immutable"
+          : "no-store",
+      },
+    });
   };
 };
 

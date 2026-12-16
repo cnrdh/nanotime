@@ -139,7 +139,7 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
 
     const machine = new RaceStateMachine(race, starters);
     for (const c of chunks) {
-      machine.applySignalNdjson(c.signalBody);
+      machine.applySignalChunk(c.signalBody);
     }
 
     const clientResults = machine.getResults();
@@ -161,11 +161,14 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
       }
     }
 
-    // All 3 raw signals (including pre-start warmup) are visible in ath-1's audit list with inline raw text
+    // All 3 raw signals (including pre-start warmup) are visible in ath-1's audit list,
+    // and verbatim Emit lines live in the paired cold raw/emit/*.txt chunk
     const ath1Signals = machine.getAthleteResult("ath-1")?.allSignals ?? [];
     assert.equal(ath1Signals.length, 3);
-    assert.match(ath1Signals[0].raw ?? "", /Y876300011\tBM\tE11:02:00\.000\tN4383071/);
-    assert.match(ath1Signals[2].raw ?? "", /Y876200564\tBM\tE11:25:42\.049\tN4383071/);
+    assert.equal(ath1Signals[0].timer, "876300011");
+    assert.equal(ath1Signals[2].timer, "876200564");
+    assert.match(chunks[0].rawBody ?? "", /Y876300011\tBM\tE11:02:00\.000\tN4383071/);
+    assert.match(chunks[0].rawBody ?? "", /Y876200564\tBM\tE11:25:42\.049\tN4383071/);
   });
 
   it("replays both v:0 generic signals and legacy v:1 Emit-shaped signals seamlessly", () => {

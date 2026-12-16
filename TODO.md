@@ -121,39 +121,20 @@
 
 ## Binary Timing Signal Encoding
 
-- [ ] **Compact binary signal codec** (`server/timing/signal_event.ts` v0
-      `TimeSignalEvent` ↔ binary):
-  - **Chunked columnar TypedArray frame (`NT0` SoA — preferred direction):**
-    pack aligned TypedArray columns inside **one atomic frame per chunk/burst**
-    (avoiding 2-stream index-sync issues during live bursts while allowing
-    zero-copy `BigInt64Array` / `Uint32Array` / `Uint8Array` views directly on
-    the fetched `ArrayBuffer`):
-    - Header: magic `"NT0\0"`, version, flags, `count N`, `baseNs (i64)`,
-      device string table, column offsets.
-    - Hot columns (naturally aligned): `ns` (`BigInt64Array(N)` or delta
-      `Int64`/`Uint32`), `subject` (`Uint32Array(N)` — chip/tag #, bib, or `0`
-      for gate/photocell), `device` (`Uint8Array(N)`), `opSrc` (`Uint8Array(N)`
-      — 4-bit op + 4-bit src + subject-kind flags).
-    - Optional sparse tail for rare/audit fields (`op: "tag" | "flag" | "void" |
-      "raw"`, `id`, `at` delta, `by`, `note`, non-numeric tags).
-    - Optional ultra-lean derived spectator stream (`BigInt64Array` `ns` +
-      `Uint16Array` `bib` + `Uint8Array` `station` + `Uint8Array` `kind`).
-  - Compare against row-oriented formats (Avro / CBOR / MessagePack / Protobuf)
-    and standardized columnar **Apache Arrow IPC** (if DuckDB/Python interop is
-    desired). Note: Avro is row-oriented zigzag varint (no zero-copy
-    TypedArray views, heavier JS runtime).
-  - Target smaller wire size and faster browser/Worker decode vs NDJSON
-    (Flyktningerennet 4,671-signal baseline: `1,225 KB` raw / `120 KB` br with
-    inline `raw`; `716 KB` raw / `48 KB` br without inline `raw`).
-- [ ] **Chunk & wire integration** (`server/storage/signal_chunks.ts`, R2,
-      client):
-  - Publish binary signal chunks (`signal/*.bin` / `.ntb`) with automatic
-    backwards-compatible fallback to existing `.ndjson` chunks.
-  - Decide inline `raw` policy (omit `raw` on binary hot path for parsed
-    signals while keeping `op: "raw"` and cold `raw/emit/*.txt`, or
-    flag-controlled optional `raw`).
-  - Add roundtrip + fuzz tests and decode/size benchmark against
-    Flyktningerennet (`79520`).
+- [x] **Compact binary signal codec** (`server/timing/signal_binary.ts` — `NT0\0`
+      chunked columnar TypedArray frames, zero delta-encoding on `ns`, 2-bit
+      `idMode`: `none`/`seq`/`ulid`/`uuid`, sparse JSON tail for rare ops, `at`
+      dropped on wire & kept in DB `race_events.at`).
+- [x] **Chunk & wire integration** (`server/storage/signal_chunks.ts`,
+      `r2_snapshots.ts`, `signal_chunks_handler.ts`, `race_machine.ts`,
+      `t0api.ts`, `t0-race.ts`, `t0-live.ts`, `remote_cf.ts`, `seed_r2.ts`):
+      publishes `signal/*.nt0` (`application/octet-stream`) with automatic
+      `.ndjson` backwards-compatible read fallback, verbatim `raw/emit/*.txt`
+      cold archive, roundtrip tests, and Flyktningerennet benchmark (`83 KB` raw
+      / `32.9 KB` br-11 / `0.26 ms` 0-copy / `0.89 ms` materialize on Node 26).
+- [ ] Optional future follow-up: `NTS0` derived spectator stream (`12 B/pass`
+      `BigInt64Array` `ns` + `Uint16Array` `bib`) for 10,000+ starter marathons,
+      and direct zero-copy `SignalFrameView` consumption inside `reduceRaceState`.
 
 ## Hardware & Training Timing Ideas
 
