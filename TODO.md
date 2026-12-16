@@ -119,6 +119,26 @@
 - [ ] Remove ~30 MB of dead legacy files (`app/_qui/`, `app/_slop/`, unused Deno
       lockfiles/components).
 
+## Binary Timing Signal Encoding
+
+- [ ] **Compact binary signal codec** (`server/timing/signal_event.ts` v0
+      `TimeSignalEvent` ↔ binary):
+  - Evaluate custom zero-dep binary container (magic + version + interned string
+    table for devices/tags/actors/ids + delta-varint `ns`/`at` + packed op/src
+    frames) vs standard framing (CBOR / MessagePack / Protobuf).
+  - Target smaller wire size and faster browser/Worker decode vs NDJSON
+    (Flyktningerennet 4,671-signal baseline: `1,225 KB` raw / `120 KB` br with
+    inline `raw`; `716 KB` raw / `48 KB` br without inline `raw`).
+- [ ] **Chunk & wire integration** (`server/storage/signal_chunks.ts`, R2,
+      client):
+  - Publish binary signal chunks (`signal/*.bin` / `.ntb`) with automatic
+    backwards-compatible fallback to existing `.ndjson` chunks.
+  - Decide inline `raw` policy (omit `raw` on binary hot path for parsed
+    signals while keeping `op: "raw"` and cold `raw/emit/*.txt`, or
+    flag-controlled optional `raw`).
+  - Add roundtrip + fuzz tests and decode/size benchmark against
+    Flyktningerennet (`79520`).
+
 ## Hardware & Training Timing Ideas
 
 - [ ] Web PWA tap-to-time + iPhone camera finish mode (zero extra hardware,
