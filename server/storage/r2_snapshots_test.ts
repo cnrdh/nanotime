@@ -565,7 +565,6 @@ describe("R2 per-race snapshots", () => {
       ns: Temporal.ZonedDateTime.from(
         "2026-12-12T10:00:00.250+01:00[Europe/Oslo]",
       ).epochNanoseconds.toString(),
-      at: events[0].at,
       src: "gate",
       device: "1001",
       gate: "start",
@@ -581,7 +580,6 @@ describe("R2 per-race snapshots", () => {
       ns: Temporal.ZonedDateTime.from(
         "2026-12-12T10:00:00.500+01:00[Europe/Oslo]",
       ).epochNanoseconds.toString(),
-      at: events[1].at,
       src: "gate",
       device: "1001",
       raw: gateTriggerLine,
@@ -595,7 +593,6 @@ describe("R2 per-race snapshots", () => {
       ns: Temporal.ZonedDateTime.from(
         "2026-12-12T10:00:01.000+01:00[Europe/Oslo]",
       ).epochNanoseconds.toString(),
-      at: events[2].at,
       src: "emit",
       device: "2002",
       tag: "555111",

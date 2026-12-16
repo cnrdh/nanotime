@@ -24,18 +24,16 @@ import { SIGNAL_EVENT_VERSION } from "./signal_event.ts";
  *   [0..3]   Magic "NT0\0"
  *   [4]      Version (0)
  *   [5]      Flags bitmask:
- *              bit 0 (1): FLAG_HAS_IDS — Uint32Array emitId column present
- *              bit 1 (2): FLAG_HAS_AT  — Int32Array atDeltaMs column present
- *              bit 2 (4): FLAG_HAS_TAIL — UTF-8 JSON sparse tail present
+ *              bit 0 (1): FLAG_HAS_IDS  — Uint32Array emitId column present
+ *              bit 1 (2): FLAG_HAS_TAIL — UTF-8 JSON sparse tail present
  *   [6..7]   deviceCount (uint16)
  *   [8..11]  count N (uint32)
  *   [12..15] tailByteLength (uint32)
  *   [16..23] baseNs (int64, earliest ns in chunk or 0n if empty)
  *   [24..]   deviceTable: deviceCount × (uint16 byteLen + UTF-8 bytes), padded to 8B
- *   [aligned 8B] ns:        BigInt64Array(N)  (exact Unix epoch nanoseconds)
+ *   [aligned 8B] ns:        BigInt64Array(N)  (exact Unix epoch nanoseconds, no delta)
  *   [aligned 4B] subject:   Uint32Array(N)    (numeric tag/chip #, bib, or 0)
  *   [aligned 4B] emitId?:   Uint32Array(N)    (if FLAG_HAS_IDS; 0 = fallback in tail)
- *   [aligned 4B] atDeltaMs?: Int32Array(N)    (if FLAG_HAS_AT; INT32_MIN = fallback in tail)
  *   [aligned 1B] deviceIdx: Uint8Array(N)     (0..254 = deviceTable[idx], 255 = none)
  *   [aligned 1B] opSrc:     Uint8Array(N)     (bits 0..2 = op, bit 3 = subjectIsBib, bits 4..7 = src)
  *   [tail]       sparse JSON array of `[index, extraObj]` for rare/non-hot fields
@@ -48,11 +46,9 @@ export const NT0_MAGIC_3 = 0x00;
 export const NT0_VERSION = 0;
 
 export const FLAG_HAS_IDS = 1 << 0;
-export const FLAG_HAS_AT = 1 << 1;
-export const FLAG_HAS_TAIL = 1 << 2;
+export const FLAG_HAS_TAIL = 1 << 1;
 
 const HEADER_BYTES = 24;
-const INT32_SENTINEL = -2147483648;
 const DEVICE_NONE = 255;
 
 const textEnc = new TextEncoder();
@@ -105,8 +101,6 @@ export const CODE_TO_SRC: readonly SignalSource[] = [
 export interface EncodeSignalFrameOptions {
   /** Include reconstructible event IDs (`emit:<device>:<num>` + sparse fallback). Default `true`. */
   includeIds?: boolean;
-  /** Include `at` recording timestamp delta (`Int32Array` ms + sparse fallback). Default `true`. */
-  includeAt?: boolean;
   /** Preserve inline `raw` string on non-`op:"raw"` events. Default `false` (omitted on hot path). */
   includeRaw?: boolean;
 }
@@ -127,8 +121,6 @@ export interface SignalFrameView {
   readonly opSrc: Uint8Array;
   /** Zero-copy view of numeric Emit incident ID (`0` = see sparse tail), if `FLAG_HAS_IDS`. */
   readonly emitId: Uint32Array | null;
-  /** Zero-copy view of `(at - ns)` in ms (`-2147483648` = see sparse tail), if `FLAG_HAS_AT`. */
-  readonly atDeltaMs: Int32Array | null;
   /** Raw UTF-8 slice of sparse tail JSON, if `FLAG_HAS_TAIL`. */
   readonly tailBytes: Uint8Array | null;
 }
@@ -168,7 +160,6 @@ export const encodeSignalFrame = (
   opts: EncodeSignalFrameOptions = {},
 ): Uint8Array => {
   const includeIds = opts.includeIds ?? true;
-  const includeAt = opts.includeAt ?? true;
   const includeRaw = opts.includeRaw ?? false;
   const n = events.length;
 
@@ -195,7 +186,6 @@ export const encodeSignalFrame = (
   // 2. Pre-scan sparse extras so we know exact final buffer size upfront (single allocation!)
   const sparseEntries: [number, SparseExtra][] = [];
   const emitIdsTemp = includeIds ? new Uint32Array(n) : null;
-  const atDeltaTemp = includeAt ? new Int32Array(n) : null;
   const subjectTemp = new Uint32Array(n);
   const devIdxTemp = new Uint8Array(n);
   const opSrcTemp = new Uint8Array(n);
@@ -231,22 +221,6 @@ export const encodeSignalFrame = (
       } else {
         emitIdsTemp[i] = 0;
         setExtra("id", ev.id);
-      }
-    }
-
-    if (atDeltaTemp) {
-      const diffNs = ev.at.epochNanoseconds - ev.ns;
-      const remNs = diffNs % 1_000_000n;
-      const diffMsBig = diffNs / 1_000_000n;
-      if (
-        remNs === 0n &&
-        diffMsBig > BigInt(INT32_SENTINEL) &&
-        diffMsBig <= 2147483647n
-      ) {
-        atDeltaTemp[i] = Number(diffMsBig);
-      } else {
-        atDeltaTemp[i] = INT32_SENTINEL;
-        setExtra("at", ev.at.epochNanoseconds.toString());
       }
     }
 
@@ -343,7 +317,6 @@ export const encodeSignalFrame = (
 
   let flags = 0;
   if (includeIds) flags |= FLAG_HAS_IDS;
-  if (includeAt) flags |= FLAG_HAS_AT;
   if (tailBytes && tailBytes.byteLength > 0) flags |= FLAG_HAS_TAIL;
 
   // 3. Compute exact aligned offsets
@@ -352,8 +325,6 @@ export const encodeSignalFrame = (
   let cursor = subjectOffset + n * 4;
   const emitIdOffset = includeIds ? cursor : 0;
   if (includeIds) cursor += n * 4;
-  const atDeltaOffset = includeAt ? cursor : 0;
-  if (includeAt) cursor += n * 4;
   const deviceIdxOffset = cursor;
   cursor += n;
   const opSrcOffset = cursor;
@@ -392,9 +363,6 @@ export const encodeSignalFrame = (
   new Uint32Array(buf, subjectOffset, n).set(subjectTemp);
   if (emitIdsTemp) {
     new Uint32Array(buf, emitIdOffset, n).set(emitIdsTemp);
-  }
-  if (atDeltaTemp) {
-    new Int32Array(buf, atDeltaOffset, n).set(atDeltaTemp);
   }
   u8.set(devIdxTemp, deviceIdxOffset);
   u8.set(opSrcTemp, opSrcOffset);
@@ -457,7 +425,6 @@ export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
   }
 
   const includeIds = (flags & FLAG_HAS_IDS) !== 0;
-  const includeAt = (flags & FLAG_HAS_AT) !== 0;
   const hasTail = (flags & FLAG_HAS_TAIL) !== 0;
 
   const nsOffset = alignUp(devCursor, 8);
@@ -465,8 +432,6 @@ export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
   let cursor = subjectOffset + count * 4;
   const emitIdOffset = includeIds ? cursor : 0;
   if (includeIds) cursor += count * 4;
-  const atDeltaOffset = includeAt ? cursor : 0;
-  if (includeAt) cursor += count * 4;
   const deviceIdxOffset = cursor;
   cursor += count;
   const opSrcOffset = cursor;
@@ -486,7 +451,6 @@ export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
     ns: new BigInt64Array(buf, baseOff + nsOffset, count),
     subject: new Uint32Array(buf, baseOff + subjectOffset, count),
     emitId: includeIds ? new Uint32Array(buf, baseOff + emitIdOffset, count) : null,
-    atDeltaMs: includeAt ? new Int32Array(buf, baseOff + atDeltaOffset, count) : null,
     deviceIdx: aligned.subarray(deviceIdxOffset, deviceIdxOffset + count),
     opSrc: aligned.subarray(opSrcOffset, opSrcOffset + count),
     tailBytes: hasTail && tailByteLength > 0
@@ -498,7 +462,7 @@ export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
 /** Materialize a full `TimeSignalEvent[]` array from an NT0 binary frame. */
 export const decodeSignalFrame = (bytes: Uint8Array): TimeSignalEvent[] => {
   const view = viewSignalFrame(bytes);
-  const { count, devices, ns, subject, emitId, atDeltaMs, deviceIdx, opSrc, tailBytes } = view;
+  const { count, devices, ns, subject, emitId, deviceIdx, opSrc, tailBytes } = view;
 
   let sparseMap: Map<number, SparseExtra> | null = null;
   if (tailBytes) {
@@ -520,15 +484,6 @@ export const decodeSignalFrame = (bytes: Uint8Array): TimeSignalEvent[] => {
       : (typeof extra?.device === "string" ? extra.device : undefined);
 
     const evNs = ns[i];
-    let atNs = evNs;
-    if (extra && typeof extra.at === "string") {
-      atNs = BigInt(extra.at);
-    } else if (atDeltaMs) {
-      const deltaMs = atDeltaMs[i];
-      if (deltaMs !== INT32_SENTINEL) {
-        atNs = evNs + BigInt(deltaMs) * 1_000_000n;
-      }
-    }
 
     let id: string;
     if (extra && typeof extra.id === "string") {
@@ -543,7 +498,6 @@ export const decodeSignalFrame = (bytes: Uint8Array): TimeSignalEvent[] => {
       v: (extra?.v === 1 ? 1 : SIGNAL_EVENT_VERSION) as 0 | 1,
       id,
       ns: evNs,
-      at: Temporal.Instant.fromEpochNanoseconds(atNs),
       src,
       ...(device !== undefined ? { device } : {}),
       ...(typeof extra?.by === "string" ? { by: extra.by } : {}),

@@ -20,7 +20,6 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       op: "pass",
       id: "emit:876200569:29534791",
       ns: baseNs,
-      at: Temporal.Instant.fromEpochNanoseconds(baseNs + 240_000_000n),
       src: "emit",
       device: "876200569",
       tag: "4348504",
@@ -31,7 +30,6 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       op: "start",
       id: "emit:876200569:6933476",
       ns: baseNs + 1_500_000_000n,
-      at: Temporal.Instant.fromEpochNanoseconds(baseNs + 1_500_000_000n),
       src: "gate",
       device: "876200569",
     },
@@ -40,7 +38,6 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       op: "pass",
       id: "emit:876200569:6933999",
       ns: baseNs + 2_123_456_789n, // sub-ms ns precision!
-      at: Temporal.Instant.fromEpochNanoseconds(baseNs + 2_123_456_789n),
       src: "photocell",
       device: "876200569",
       station: "finish",
@@ -50,7 +47,6 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       op: "pass",
       id: "op:cam:01test",
       ns: baseNs + 2_500_000_000n,
-      at: Temporal.Instant.fromEpochNanoseconds(baseNs + 2_800_000_000n),
       src: "camera",
       device: "cam-1",
       bib: 42,
@@ -63,7 +59,6 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       op: "gate",
       id: "emit:876200569:6933477",
       ns: baseNs + 3_000_000_000n,
-      at: Temporal.Instant.fromEpochNanoseconds(baseNs + 2_900_000_000n), // negative at-ns delta
       src: "gate",
       device: "876200569",
       gate: "start",
@@ -74,7 +69,6 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       op: "tag",
       id: "op:tag:01test",
       ns: baseNs + 4_000_000_000n,
-      at: Temporal.Instant.fromEpochNanoseconds(baseNs + 4_000_000_000n),
       src: "operator",
       by: "operator:che@example.com",
       athleteId: "8466964",
@@ -86,7 +80,6 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       op: "flag",
       id: "op:flag:01test",
       ns: baseNs + 5_000_000_000n,
-      at: Temporal.Instant.fromEpochNanoseconds(baseNs + 5_000_000_000n),
       src: "operator",
       by: "operator:che@example.com",
       athleteId: "8466964",
@@ -97,7 +90,6 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       op: "void",
       id: "op:void:01test",
       ns: baseNs + 6_000_000_000n,
-      at: Temporal.Instant.fromEpochNanoseconds(baseNs + 6_000_000_000n),
       src: "operator",
       by: "operator:che@example.com",
       target: "emit:876200569:29534791",
@@ -108,7 +100,6 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       op: "raw",
       id: "emit:876200569:raw:1",
       ns: baseNs + 7_000_000_000n,
-      at: Temporal.Instant.fromEpochNanoseconds(baseNs + 7_000_000_000n),
       src: "emit",
       device: "876200569",
       tag: "BLE-AA:BB:CC",
@@ -130,16 +121,7 @@ test("NT0 encodeSignalFrame / decodeSignalFrame roundtrips all 7 TimeSignalEvent
     if (exp.op !== "raw") delete exp.raw;
     const got = decoded[i];
     assert.strictEqual(got.ns, exp.ns, `ns mismatch at ${i}`);
-    assert.strictEqual(
-      got.at.epochNanoseconds,
-      exp.at.epochNanoseconds,
-      `at mismatch at ${i}`,
-    );
-    assert.deepStrictEqual(
-      { ...got, at: got.at.toString() },
-      { ...exp, at: exp.at.toString() },
-      `event mismatch at ${i}`,
-    );
+    assert.deepStrictEqual(got, exp, `event mismatch at ${i}`);
   }
 });
 
@@ -157,7 +139,6 @@ test("NT0 viewSignalFrame exposes zero-copy BigInt64Array/Uint32Array columns an
   assert.strictEqual(CODE_TO_OP[view.opSrc[0] & 0x07], "pass");
   assert.strictEqual(CODE_TO_SRC[(view.opSrc[0] >>> 4) & 0x0f], "emit");
   assert.strictEqual(view.emitId?.[0], 29534791);
-  assert.strictEqual(view.atDeltaMs?.[0], 240);
 
   // Camera pass encoded bib=42 with subjectIsBib flag
   assert.strictEqual(view.subject[3], 42);
@@ -182,16 +163,14 @@ test("NT0 empty frame and hot-only mode roundtrip cleanly", () => {
       op: "pass",
       id: "emit:876200569:1",
       ns: 1_797_068_090_898_000_000n,
-      at: Temporal.Instant.fromEpochNanoseconds(1_797_068_090_898_000_000n),
       src: "emit",
       device: "876200569",
       tag: "4348504",
     },
   ];
-  const hot = encodeSignalFrame(passes, { includeIds: false, includeAt: false });
+  const hot = encodeSignalFrame(passes, { includeIds: false });
   const v = viewSignalFrame(hot);
   assert.strictEqual(v.emitId, null);
-  assert.strictEqual(v.atDeltaMs, null);
   assert.strictEqual(v.tailBytes, null);
   assert.strictEqual(v.ns[0], passes[0].ns);
   assert.strictEqual(v.subject[0], 4348504);

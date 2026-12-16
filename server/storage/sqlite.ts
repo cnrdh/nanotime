@@ -1034,7 +1034,7 @@ export class SqliteStorage implements StorageBackend {
         raceId,
         event.id,
         event.ns.toString(),
-        event.at.toString(),
+        Temporal.Instant.fromEpochNanoseconds(event.ns).toString(),
         event.op,
         signalActor(event),
         event.src,

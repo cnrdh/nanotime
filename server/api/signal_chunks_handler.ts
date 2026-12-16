@@ -244,7 +244,6 @@ export const createAppendSignalEventHandler = (
       v: SIGNAL_EVENT_VERSION,
       id,
       ns,
-      at: nowInstant,
       by: user.email,
       src,
       ...(note ? { note } : {}),

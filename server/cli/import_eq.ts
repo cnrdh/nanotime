@@ -448,7 +448,9 @@ const buildSingleRaceD1SyncSql = async (
     stmts.push(
       `INSERT OR IGNORE INTO race_events (race_id, id, ns, at, op, by, src, data) VALUES (${rid}, ${
         sqlString(ev.id)
-      }, ${sqlString(ev.ns.toString())}, ${sqlString(ev.at.toString())}, ${
+      }, ${sqlString(ev.ns.toString())}, ${
+        sqlString(Temporal.Instant.fromEpochNanoseconds(ev.ns).toString())
+      }, ${
         sqlString(ev.op)
       }, ${sqlString(signalActor(ev))}, ${sqlString(ev.src)}, ${
         sqlString(stringifyTimeSignal(ev))

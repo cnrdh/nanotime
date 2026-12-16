@@ -423,7 +423,6 @@ export class RaceStateMachine {
           used: (p.used as string | null) ?? null,
           src: "emit",
           by: `emit:${p.UnitId ?? ""}`,
-          at: "",
           station: (p.station as ClientLiveEvent["station"]) ??
             { id: "", name: "", role: "pass" },
           athlete,

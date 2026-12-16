@@ -96,8 +96,6 @@ const encodeAvroStyleRows = (
     const deltaNs = ev.ns - prevNs;
     prevNs = ev.ns;
     writeVarintBig(out, deltaNs);
-    const atDeltaMs = Number((ev.at.epochNanoseconds - ev.ns) / 1_000_000n);
-    writeZigZagI32(out, atDeltaMs);
     const opCode = OP_TO_CODE[ev.op];
     const srcCode = SRC_TO_CODE[ev.src] ?? 8;
     out.push((srcCode << 4) | opCode);
@@ -124,7 +122,6 @@ const decodeAvroStyleRows = (
     const deltaNs = readVarintBig(buf, st);
     const ns = prevNs + deltaNs;
     prevNs = ns;
-    const atDeltaMs = readZigZagI32(buf, st);
     const packed = buf[st.off++];
     const op = CODE_TO_OP[packed & 0x07] ?? "pass";
     const src = CODE_TO_SRC[(packed >>> 4) & 0x0f] ?? "emit";
@@ -137,7 +134,6 @@ const decodeAvroStyleRows = (
       op,
       id: `emit:${device ?? "0"}:${idNum}`,
       ns,
-      at: Temporal.Instant.fromEpochNanoseconds(ns + BigInt(atDeltaMs) * 1_000_000n),
       src,
       ...(device ? { device } : {}),
       ...(tagNum > 0 ? { tag: String(tagNum) } : {}),
@@ -258,7 +254,6 @@ const loadRaceSignals = (
         op: "pass",
         id: `emit:${row.timer}:${idNum}`,
         ns,
-        at: Temporal.Instant.fromEpochNanoseconds(ns),
         src: "emit",
         device: String(row.timer),
         tag: String(row.tag),
@@ -352,14 +347,14 @@ const ndjsonNoRawBufs = chunksNoRaw.map((ch) =>
 // 3. Avro-style row-oriented zigzag varint
 const avroBufs = chunksNoRaw.map((ch) => encodeAvroStyleRows(ch, deviceMap));
 
-// 4. NT0 Columnar (full audit: ns + subject + emitId + atDeltaMs + device + opSrc)
+// 4. NT0 Columnar (full: ns + subject + emitId + device + opSrc — 18 B/ev, zero delta)
 const nt0FullBufs = chunksNoRaw.map((ch) =>
-  encodeSignalFrame(ch, { includeIds: true, includeAt: true, includeRaw: false })
+  encodeSignalFrame(ch, { includeIds: true, includeRaw: false })
 );
 
-// 5. NT0 Columnar (hot: ns + subject + device + opSrc — 14 B/event)
+// 5. NT0 Columnar (hot: ns + subject + device + opSrc — 14 B/ev, zero delta)
 const nt0HotBufs = chunksNoRaw.map((ch) =>
-  encodeSignalFrame(ch, { includeIds: false, includeAt: false, includeRaw: false })
+  encodeSignalFrame(ch, { includeIds: false, includeRaw: false })
 );
 
 // 6. Delta-ms Uint32 columnar (10 B/event, ms precision)
@@ -430,11 +425,11 @@ const rows: Row[] = [
     }),
   },
   {
-    label: "NT0 Columnar (full: ns+sub+id+at)",
+    label: "NT0 Columnar (full: ns+sub+id, 18B)",
     bufs: nt0FullBufs,
     encodeMs: timeMs(() => {
       for (const ch of chunksNoRaw) {
-        encodeSignalFrame(ch, { includeIds: true, includeAt: true, includeRaw: false });
+        encodeSignalFrame(ch, { includeIds: true, includeRaw: false });
       }
     }),
     scanMs: timeMs(() => {
@@ -450,11 +445,11 @@ const rows: Row[] = [
     }),
   },
   {
-    label: "NT0 Columnar (hot: 14B/ev)",
+    label: "NT0 Columnar (hot: ns+sub, 14B)",
     bufs: nt0HotBufs,
     encodeMs: timeMs(() => {
       for (const ch of chunksNoRaw) {
-        encodeSignalFrame(ch, { includeIds: false, includeAt: false, includeRaw: false });
+        encodeSignalFrame(ch, { includeIds: false, includeRaw: false });
       }
     }),
     scanMs: timeMs(() => {

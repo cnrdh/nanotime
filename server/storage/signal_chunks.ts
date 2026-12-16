@@ -70,7 +70,6 @@ interface RawEmitEntry {
   ns: bigint;
   seq: bigint;
   rawLine: string;
-  recordedAt?: string;
   serverTimeStamp?: string;
 }
 
@@ -280,7 +279,6 @@ export const buildRaceDualChunks = async (
 
     for (const entry of slice) {
       const ev = emitLineToSignalEvent(entry.rawLine, timeZone, {
-        recordedAt: entry.recordedAt,
         serverTimeStamp: entry.serverTimeStamp,
         fallbackNs: entry.ns,
         includeRawFallback: true,
@@ -407,11 +405,9 @@ export const appendLiveSignalChunk = async (
     const startDevices = dedicatedStartDevices(race);
     rawBody = cleanedRaw.join("\n") + "\n";
     rawName = await formatChunkName(nextSeq, rawBody, "txt");
-    const recordedAt = Temporal.Now.instant();
-    const fallbackNowNs = recordedAt.epochNanoseconds;
+    const fallbackNowNs = Temporal.Now.instant().epochNanoseconds;
     for (const rawLine of cleanedRaw) {
       const ev = emitLineToSignalEvent(rawLine, timeZone, {
-        recordedAt,
         fallbackNs: fallbackNowNs,
         includeRawFallback: true,
         startDevices,
