@@ -10,10 +10,12 @@ import { parseEmitText } from "./parse.ts";
 import { pollIncidentsFromEmitApi } from "./poll.ts";
 import {
   buildEmitPortGapUrl,
+  buildEmitTagPassGapUrl,
   EmitHttpError,
   type EmitTransport,
   FetchEmitTransport,
   findPortMessageIdGaps,
+  findTagPassMessageIdGaps,
   normalizeNextRequest,
   parseEmitCursorF,
   pollEmitIncidents,
@@ -1021,6 +1023,116 @@ test("poller maxDate skips future-day incidents, stops early past maxDate, and d
   const cp = await storage.getPollCheckpoint(serial);
   assertEquals(cp?.nextRequest, `https://api.emit.se/v1/incidents/${serial}?live=1`);
   assertEquals(cp?.lastIncidentId, 99999999);
+});
+
+const makeTagPassIncident = (
+  id: number,
+  incidentNumber: number,
+  date: string,
+  time: string,
+  tag = 4233292,
+  serial = 876200569,
+): EmitIncident => ({
+  MessageType: "TagPassMessage",
+  OriginalMessage:
+    `!${id}\tY${serial}\tBM\tE${time}\tT00:00:00.000\tD 00-00\tN${tag}\tC248\tO0\tM${incidentNumber}\tz${date} ${time.slice(0, 8)}\t`,
+  Id: id,
+  UnitId: serial,
+  IncidentTimeStamp: time,
+  TransponderNumber: tag,
+  PostCode: 248,
+  IncidentNumber: incidentNumber,
+  ServerTimeStamp: `${date}T${time.slice(0, 8)}`,
+});
+
+test("poller recovers skipped TagPassMessages via idMmin..idMmax when Emit TOP-2500 spans multiple dates", async () => {
+  const mar1 = makeTagPassIncident(28186378, 1, "2026-03-21", "09:31:13.978", 1001);
+  const mar2 = makeTagPassIncident(28212597, 496, "2026-03-21", "13:43:44.765", 1002);
+  const marSkipped1 = makeTagPassIncident(28212600, 497, "2026-03-21", "13:43:50.216", 1003);
+  const marSkipped2 = makeTagPassIncident(28213500, 700, "2026-03-21", "14:40:00.000", 1004);
+  const marSkipped3 = makeTagPassIncident(28215000, 849, "2026-03-21", "15:59:24.613", 1005);
+  const intermediateApr = makeTagPassIncident(28350000, 1, "2026-04-01", "10:00:00.000", 2001);
+  const intermediateApr2 = makeTagPassIncident(28350005, 2, "2026-04-01", "10:00:05.000", 2002);
+  const oct1 = makeTagPassIncident(29237256, 1, "2026-10-03", "11:00:00.000", 3001);
+
+  assertEquals(findTagPassMessageIdGaps([mar1, mar2, oct1], 2500), []);
+  assertEquals(findTagPassMessageIdGaps([mar1, mar2, oct1], 3, "2026-03-21"), [
+    { minId: 28212598, maxId: 29237255 },
+  ]);
+  assertEquals(findTagPassMessageIdGaps([intermediateApr, oct1], 2, "2026-03-21"), []);
+
+  const storage = new InMemoryStorage();
+  const serial = 876200569;
+  const requestedUrls: string[] = [];
+  const seenIds: number[] = [];
+
+  const baseUrl = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-03-21`;
+  const nextSet1 = btoa("idMmin=29237257&idPmin=0&idRmin=0");
+  const nextUrl1 = `${baseUrl}&f=${nextSet1}`;
+  const nextSet2 = btoa("idMmin=29242664&idPmin=0&idRmin=0");
+  const nextUrl2 = `${baseUrl}&f=${nextSet2}`;
+
+  // Initial gap [28212598..29237255] returns only post-maxDate intermediateApr rows at cap=2
+  // -> poller narrows leftward to [28212598..28349999] -> drains multi-page Mar 21 rows!
+  const gapUrl1 = buildEmitTagPassGapUrl(baseUrl, {
+    idMmin: 28212598,
+    idMmax: 29237255,
+    idPmin: 0,
+    idRmin: 0,
+  });
+  const gapUrl2 = buildEmitTagPassGapUrl(baseUrl, {
+    idMmin: 28212598,
+    idMmax: 28349999,
+    idPmin: 0,
+    idRmin: 0,
+  });
+  const gapUrl3 = buildEmitTagPassGapUrl(baseUrl, {
+    idMmin: 28213501,
+    idMmax: 28349999,
+    idPmin: 0,
+    idRmin: 0,
+  });
+
+  const transport: EmitTransport = {
+    async fetchPage(url) {
+      requestedUrls.push(url);
+      if (url === baseUrl) {
+        return makePage([mar1, mar2, oct1], nextUrl1, nextSet1, serial);
+      }
+      if (url === gapUrl1) {
+        return makePage([intermediateApr, intermediateApr2], nextUrl1, nextSet1, serial);
+      }
+      if (url === gapUrl2) {
+        return makePage([marSkipped1, marSkipped2], nextUrl1, nextSet1, serial);
+      }
+      if (url === gapUrl3) {
+        return makePage([marSkipped3], nextUrl1, nextSet1, serial);
+      }
+      if (url === nextUrl1) {
+        return makePage([oct1], nextUrl2, nextSet2, serial);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  };
+
+  const stats = await pollEmitIncidents({
+    serial,
+    storage,
+    transport,
+    from: "2026-03-21",
+    maxDate: "2026-03-21",
+    once: true,
+    tagPassMessagePageSize: 2,
+    onIncident: ({ incident }) => {
+      seenIds.push(incident.Id);
+    },
+  });
+
+  assertEquals(requestedUrls, [baseUrl, gapUrl1, gapUrl2, gapUrl3, nextUrl1]);
+  assertEquals(seenIds, [28186378, 28212597, 28212600, 28213500, 28215000]);
+  assertEquals(stats.incidentsSeen, 5);
+  assertEquals(stats.incidentsInserted, 5);
+  assertEquals(stats.stoppedReason, "once_complete");
 });
 
 test("static check: poller.ts, poll.ts, and to_time_signal.ts have zero Deno.openKv, node:sqlite, or Date.now coupling", async () => {

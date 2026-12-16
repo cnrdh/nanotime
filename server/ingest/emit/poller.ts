@@ -89,6 +89,10 @@ export interface PollEmitOptions {
   portMessagePageSize?: number;
   /** Maximum gap-recovery requests per main page when recovering skipped PortMessages (default: 50). */
   maxPortGapPages?: number;
+  /** Emit API TagPassMessage page size threshold for detecting cross-date TOP-N truncation (default: 2500). */
+  tagPassMessagePageSize?: number;
+  /** Maximum gap-recovery requests per main page when recovering skipped TagPassMessages (default: 50). */
+  maxTagPassGapPages?: number;
   signal?: AbortSignal;
   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
   onIncident?: (event: PollEmitIncidentEvent) => void | Promise<void>;
@@ -149,13 +153,17 @@ export interface EmitCursorF {
   idRmin: number;
 }
 
-export interface PortIdGap {
+export interface IncidentIdGap {
   minId: number;
   maxId: number;
 }
 
+export type PortIdGap = IncidentIdGap;
+
 const DEFAULT_PORT_MESSAGE_PAGE_SIZE = 100;
 const DEFAULT_MAX_PORT_GAP_PAGES = 50;
+const DEFAULT_TAG_PASS_MESSAGE_PAGE_SIZE = 2500;
+const DEFAULT_MAX_TAG_PASS_GAP_PAGES = 50;
 
 export const parseEmitCursorF = (
   rawNextSet: string | undefined | null,
@@ -201,15 +209,28 @@ export const buildEmitPortGapUrl = (
   return u.href;
 };
 
+export const buildEmitTagPassGapUrl = (
+  pageUrl: string,
+  cursor: { idMmin: number; idMmax: number; idPmin: number; idRmin: number },
+): string => {
+  const u = new URL(pageUrl);
+  const f = btoa(
+    `idMmin=${cursor.idMmin}&idMmax=${cursor.idMmax}&idPmin=${cursor.idPmin}&idRmin=${cursor.idRmin}`,
+  );
+  u.searchParams.set("f", f);
+  return u.href;
+};
+
 /**
- * Emit's /v1/incidents/{serial}?MinDate=... API orders its TOP-100 PortMessage
- * query by IncidentNumber (M) across all dates >= MinDate, then sets NextSet's
- * idPmin = MAX(Id) + 1. When a timer has PortMessages on multiple race days,
- * this silently skips all higher-M PortMessages on earlier days.
+ * Emit's /v1/incidents/{serial}?MinDate=... API orders its TOP-N query by
+ * IncidentNumber (M) across all dates >= MinDate (TOP 100 for PortMessage,
+ * TOP 2500 for TagPassMessage), then sets NextSet's idPmin/idMmin = MAX(Id) + 1.
+ * When a timer has incidents on multiple race days, this silently skips all
+ * higher-M incidents on earlier days.
  *
- * When a page hits the PortMessage page cap (`pageSize`, default 100) and
- * spans >= 2 calendar dates, every adjacent date boundary `[lastDayMaxId + 1,
- * nextDayMinId - 1]` is an ID gap that can be drained via `idPmin..idPmax`.
+ * When a page hits the per-type page cap (`pageSize`) and spans >= 2 calendar
+ * dates, every adjacent date boundary `[lastDayMaxId + 1, nextDayMinId - 1]`
+ * is an ID gap that can be drained via `idPmin..idPmax` or `idMmin..idMmax`.
  */
 const extractDayKey = (ts: string | undefined | null): string | null => {
   if (typeof ts !== "string") return null;
@@ -226,24 +247,25 @@ const isIncidentAfterMaxDate = (
   return day !== null && day > maxDate;
 };
 
-export const findPortMessageIdGaps = (
+const findMessageTypeIdGaps = (
   incidents: readonly EmitIncident[],
-  pageSize = DEFAULT_PORT_MESSAGE_PAGE_SIZE,
+  messageType: "PortMessage" | "TagPassMessage",
+  pageSize: number,
   maxDate?: string,
-): PortIdGap[] => {
+): IncidentIdGap[] => {
   const maxDay = extractDayKey(maxDate);
-  const bps = incidents.filter(
+  const rows = incidents.filter(
     (x) =>
-      x.MessageType === "PortMessage" &&
+      x.MessageType === messageType &&
       typeof x.Id === "number" &&
       Number.isSafeInteger(x.Id) &&
       typeof x.ServerTimeStamp === "string" &&
       x.ServerTimeStamp.length >= 10,
   );
-  if (bps.length < pageSize) return [];
+  if (rows.length < pageSize) return [];
 
   const byDay = new Map<string, { day: string; minId: number; maxId: number }>();
-  for (const x of bps) {
+  for (const x of rows) {
     const day = x.ServerTimeStamp.slice(0, 10);
     const cur = byDay.get(day);
     if (!cur) {
@@ -256,7 +278,7 @@ export const findPortMessageIdGaps = (
   if (byDay.size < 2) return [];
 
   const days = [...byDay.values()].sort((a, b) => a.minId - b.minId);
-  const gaps: PortIdGap[] = [];
+  const gaps: IncidentIdGap[] = [];
   for (let i = 0; i < days.length - 1; i++) {
     if (maxDay && days[i].day > maxDay) continue;
     const minId = days[i].maxId + 1;
@@ -267,6 +289,20 @@ export const findPortMessageIdGaps = (
   }
   return gaps;
 };
+
+export const findPortMessageIdGaps = (
+  incidents: readonly EmitIncident[],
+  pageSize = DEFAULT_PORT_MESSAGE_PAGE_SIZE,
+  maxDate?: string,
+): PortIdGap[] =>
+  findMessageTypeIdGaps(incidents, "PortMessage", pageSize, maxDate);
+
+export const findTagPassMessageIdGaps = (
+  incidents: readonly EmitIncident[],
+  pageSize = DEFAULT_TAG_PASS_MESSAGE_PAGE_SIZE,
+  maxDate?: string,
+): IncidentIdGap[] =>
+  findMessageTypeIdGaps(incidents, "TagPassMessage", pageSize, maxDate);
 
 const computeBackoffMs = (
   currentInterval: number,
@@ -312,6 +348,8 @@ export const pollEmitIncidents = async (
     maxPages,
     portMessagePageSize = DEFAULT_PORT_MESSAGE_PAGE_SIZE,
     maxPortGapPages = DEFAULT_MAX_PORT_GAP_PAGES,
+    tagPassMessagePageSize = DEFAULT_TAG_PASS_MESSAGE_PAGE_SIZE,
+    maxTagPassGapPages = DEFAULT_MAX_TAG_PASS_GAP_PAGES,
     signal,
     sleepFn = sleep,
     onIncident,
@@ -419,71 +457,127 @@ export const pollEmitIncidents = async (
       const normalizedNext = normalizeNextRequest(data?.NextRequest, pageUrl);
       urlChanged = Boolean(normalizedNext && normalizedNext !== pageUrl);
 
-      // Recover PortMessages silently skipped by Emit's M-ordered TOP-100 multi-date bug
+      // Recover PortMessages (TOP 100) and TagPassMessages (TOP 2500) silently
+      // skipped by Emit's M-ordered multi-date truncation bug.
       const nextCursor = parseEmitCursorF(data?.NextSet);
-      const initialGaps = nextCursor
-        ? findPortMessageIdGaps(incidents, portMessagePageSize, maxDay ?? undefined)
-        : [];
-      if (nextCursor && initialGaps.length > 0 && maxPortGapPages > 0) {
-        const gapQueue: PortIdGap[] = [...initialGaps];
-        let gapPagesUsed = 0;
-        while (
-          gapQueue.length > 0 &&
-          gapPagesUsed < maxPortGapPages &&
-          !signal?.aborted
-        ) {
-          const range = gapQueue.shift()!;
-          if (range.minId > range.maxId) continue;
-          gapPagesUsed += 1;
-          const gapUrl = buildEmitPortGapUrl(pageUrl, {
-            idMmin: nextCursor.idMmin,
-            idPmin: range.minId,
-            idPmax: range.maxId,
-            idRmin: nextCursor.idRmin,
-          });
-          const gapData = await transport.fetchPage(gapUrl, signal);
-          if (signal?.aborted) break;
-
-          const gapIncidents = Array.isArray(gapData?.Incidents)
-            ? gapData.Incidents
-            : [];
-          const gapBps = gapIncidents.filter(
-            (x) => x.MessageType === "PortMessage",
+      if (nextCursor) {
+        const drainGaps = async (
+          messageType: "PortMessage" | "TagPassMessage",
+          pageSize: number,
+          maxGapPages: number,
+          buildGapUrl: (range: IncidentIdGap) => string,
+        ): Promise<void> => {
+          if (maxGapPages <= 0) return;
+          const initialGaps = findMessageTypeIdGaps(
+            incidents,
+            messageType,
+            pageSize,
+            maxDay ?? undefined,
           );
-          if (gapBps.length === 0) continue;
+          if (initialGaps.length === 0) return;
 
-          let gapInWindow = 0;
-          for (const incident of gapBps) {
-            if (isIncidentAfterMaxDate(incident, maxDay)) continue;
-            gapInWindow += 1;
-            const { inserted } = await storage.saveIncident(incident);
-            incidentsSeen += 1;
-            if (inserted) {
-              incidentsInserted += 1;
-              insertedOnPage += 1;
-            }
-            await onIncident?.({
-              incident,
-              inserted,
-              unitStatus: gapData?.UnitStatus ?? data?.UnitStatus,
-            });
-          }
+          const gapQueue: IncidentIdGap[] = [...initialGaps];
+          let gapPagesUsed = 0;
+          while (
+            gapQueue.length > 0 &&
+            gapPagesUsed < maxGapPages &&
+            !signal?.aborted
+          ) {
+            const range = gapQueue.shift()!;
+            if (range.minId > range.maxId) continue;
+            gapPagesUsed += 1;
+            const gapUrl = buildGapUrl(range);
+            const gapData = await transport.fetchPage(gapUrl, signal);
+            if (signal?.aborted) break;
 
-          if (gapBps.length >= portMessagePageSize && gapInWindow > 0) {
-            const subGaps = findPortMessageIdGaps(
-              gapBps,
-              portMessagePageSize,
-              maxDay ?? undefined,
+            const gapIncidents = Array.isArray(gapData?.Incidents)
+              ? gapData.Incidents
+              : [];
+            const gapRows = gapIncidents.filter(
+              (x) => x.MessageType === messageType,
             );
-            if (subGaps.length > 0) {
-              gapQueue.unshift(...subGaps);
+            if (gapRows.length === 0) continue;
+
+            let gapInWindow = 0;
+            for (const incident of gapRows) {
+              if (isIncidentAfterMaxDate(incident, maxDay)) continue;
+              gapInWindow += 1;
+              const { inserted } = await storage.saveIncident(incident);
+              incidentsSeen += 1;
+              if (inserted) {
+                incidentsInserted += 1;
+                insertedOnPage += 1;
+              }
+              await onIncident?.({
+                incident,
+                inserted,
+                unitStatus: gapData?.UnitStatus ?? data?.UnitStatus,
+              });
             }
-            const maxGapId = Math.max(...gapBps.map((x) => x.Id));
-            if (maxGapId >= range.minId && maxGapId < range.maxId) {
-              gapQueue.push({ minId: maxGapId + 1, maxId: range.maxId });
+
+            if (gapRows.length >= pageSize) {
+              if (gapInWindow > 0) {
+                const subGaps = findMessageTypeIdGaps(
+                  gapRows,
+                  messageType,
+                  pageSize,
+                  maxDay ?? undefined,
+                );
+                if (subGaps.length > 0) {
+                  gapQueue.unshift(...subGaps);
+                }
+                let maxRow = gapRows[0];
+                for (let i = 1; i < gapRows.length; i++) {
+                  if (gapRows[i].Id > maxRow.Id) maxRow = gapRows[i];
+                }
+                if (
+                  !isIncidentAfterMaxDate(maxRow, maxDay) &&
+                  maxRow.Id >= range.minId &&
+                  maxRow.Id < range.maxId
+                ) {
+                  gapQueue.push({ minId: maxRow.Id + 1, maxId: range.maxId });
+                }
+              } else if (maxDay) {
+                let minGapId = gapRows[0].Id;
+                for (let i = 1; i < gapRows.length; i++) {
+                  if (gapRows[i].Id < minGapId) minGapId = gapRows[i].Id;
+                }
+                if (minGapId > range.minId) {
+                  gapQueue.unshift({
+                    minId: range.minId,
+                    maxId: minGapId - 1,
+                  });
+                }
+              }
             }
           }
-        }
+        };
+
+        await drainGaps(
+          "PortMessage",
+          portMessagePageSize,
+          maxPortGapPages,
+          (range) =>
+            buildEmitPortGapUrl(pageUrl, {
+              idMmin: nextCursor.idMmin,
+              idPmin: range.minId,
+              idPmax: range.maxId,
+              idRmin: nextCursor.idRmin,
+            }),
+        );
+
+        await drainGaps(
+          "TagPassMessage",
+          tagPassMessagePageSize,
+          maxTagPassGapPages,
+          (range) =>
+            buildEmitTagPassGapUrl(pageUrl, {
+              idMmin: range.minId,
+              idMmax: range.maxId,
+              idPmin: nextCursor.idPmin,
+              idRmin: nextCursor.idRmin,
+            }),
+        );
       }
 
       if (maxDay && inWindowOnPage === 0 && afterMaxDateOnPage > 0) {
