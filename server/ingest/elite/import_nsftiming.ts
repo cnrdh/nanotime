@@ -86,6 +86,7 @@ interface NsfStartlistEntry {
     LastName?: string;
     Club?: string;
     Team?: string;
+    Region?: string;
     Birth?: string | null;
     Nation?: string;
     Gender?: string;
@@ -178,13 +179,22 @@ const mapNsfStatus = (
   statusNum?: number,
 ): StarterStatusFlag | undefined => {
   const s = (raceStatus ?? "").trim().toUpperCase();
+  if (s === "LAP") return "LPD";
   if (s === "DNS" || s === "DNF" || s === "DSQ" || s === "LPD" || s === "COM") {
     return s;
   }
-  if (statusNum === 1) return "DNS";
-  if (statusNum === 2) return "DNF";
-  if (statusNum === 3) return "DSQ";
-  return undefined;
+  switch (statusNum) {
+    case 51:
+      return "LPD";
+    case 101:
+      return "DNF";
+    case 102:
+      return "DNS";
+    case 103:
+      return "DSQ";
+    default:
+      return undefined;
+  }
 };
 
 const formatDistanceKm = (meters?: number): number | undefined => {
@@ -223,40 +233,59 @@ export const importNsfTimingRace = async ({
   const rawAthletes = await fetchJson<NonNullable<NsfStartlistEntry["Athlete"]>[]>(
     `/api/livePG/GetAthletes/${nsfId}`,
   );
-  // Fetch all startlist pages (NSF Timing paginates GetStartlist at 50/page by default)
+  // Fetch all athlete-level startlist entries (unpaginated via GetAthleteLevels; fall back to GetStartlist)
   const startlistEntries: NsfStartlistEntry[] = [];
   const startlistByAthId = new Map<string, NsfStartlistEntry>();
   try {
-    let page = 1;
-    let totalCount = Infinity;
-    const maxPages = 100;
-    while (startlistEntries.length < totalCount && page <= maxPages) {
-      const sep = page === 1 ? "" : `?page=${page}`;
-      const startlistPage = await fetchJson<{
-        TotalCount?: number;
-        PageSize?: number;
-        Data?: NsfStartlistEntry[];
-      }>(`/api/livePG/GetStartlist/${nsfId}${sep}`);
-      const rows = startlistPage.Data ?? [];
-      if (typeof startlistPage.TotalCount === "number") {
-        totalCount = startlistPage.TotalCount;
-      } else {
-        totalCount = rows.length;
+    const levelsRaw = await fetchJson<
+      NsfStartlistEntry[] | Record<string, NsfStartlistEntry>
+    >(`/api/livePG/GetAthleteLevels/${nsfId}`);
+    const rows = Array.isArray(levelsRaw)
+      ? levelsRaw
+      : Object.values(levelsRaw ?? {});
+    for (const e of rows) {
+      if (e?.AthleteID && !startlistByAthId.has(e.AthleteID)) {
+        startlistByAthId.set(e.AthleteID, e);
+        startlistEntries.push(e);
       }
-      if (rows.length === 0) break;
-      let addedOnPage = 0;
-      for (const e of rows) {
-        if (!startlistByAthId.has(e.AthleteID)) {
-          startlistByAthId.set(e.AthleteID, e);
-          startlistEntries.push(e);
-          addedOnPage++;
-        }
-      }
-      if (addedOnPage === 0) break;
-      page++;
     }
   } catch {
-    // Future race without startlist yet
+    // Fall back to GetStartlist below
+  }
+
+  if (startlistEntries.length === 0) {
+    try {
+      let page = 1;
+      let totalCount = Infinity;
+      const maxPages = 100;
+      while (startlistEntries.length < totalCount && page <= maxPages) {
+        const sep = page === 1 ? "" : `?page=${page}`;
+        const startlistPage = await fetchJson<{
+          TotalCount?: number;
+          PageSize?: number;
+          Data?: NsfStartlistEntry[];
+        }>(`/api/livePG/GetStartlist/${nsfId}${sep}`);
+        const rows = startlistPage.Data ?? [];
+        if (typeof startlistPage.TotalCount === "number") {
+          totalCount = startlistPage.TotalCount;
+        } else {
+          totalCount = rows.length;
+        }
+        if (rows.length === 0) break;
+        let addedOnPage = 0;
+        for (const e of rows) {
+          if (!startlistByAthId.has(e.AthleteID)) {
+            startlistByAthId.set(e.AthleteID, e);
+            startlistEntries.push(e);
+            addedOnPage++;
+          }
+        }
+        if (addedOnPage === 0) break;
+        page++;
+      }
+    } catch {
+      // Future race without startlist yet
+    }
   }
 
   // Fetch all times (best-effort; future races may return empty object)
@@ -447,6 +476,7 @@ export const importNsfTimingRace = async ({
       fn: a.LastName?.trim() || "",
       club: a.Club?.trim() || "",
       ...(a.Team?.trim() ? { team: a.Team.trim() } : {}),
+      ...(a.Region?.trim() ? { region: a.Region.trim() } : {}),
       ...(year && Number.isFinite(year) ? { year } : {}),
       gender,
       country: a.Nation || "NOR",
