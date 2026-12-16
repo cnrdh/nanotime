@@ -8,16 +8,18 @@ import {
 import {
   appendLiveSignalChunk,
   buildRaceDualChunks,
+  type BuiltDualChunk,
   getRaceLifecycleStatus,
+  type SignalChunkFormat,
 } from "../storage/signal_chunks.ts";
 import type { StorageBackend } from "../storage/types.ts";
+import type { Race, StarterStatusFlag } from "../types.ts";
 import {
   serializeTimeSignal,
   SIGNAL_EVENT_VERSION,
   type SignalSource,
   type TimeSignalEvent,
 } from "../timing/signal_event.ts";
-import type { StarterStatusFlag } from "../types.ts";
 import {
   assertSameOriginMutation,
   type AuthConfig,
@@ -27,6 +29,57 @@ import {
   readJsonBodyBounded,
   readSessionUser,
 } from "./auth.ts";
+
+interface CachedDualChunksEntry {
+  cursor: string;
+  expiresAt: number;
+  promise: Promise<BuiltDualChunk[]>;
+}
+
+const DUAL_CHUNK_CACHE_TTL_MS = 30_000;
+const dualChunkCacheByStorage = new WeakMap<
+  StorageBackend,
+  Map<string, CachedDualChunksEntry>
+>();
+
+/**
+ * Coalesced per-storage local-dev cache for `buildRaceDualChunks`.
+ * Prevents N parallel `/signal/:name` requests (and `/chunks` -> `/signal/:name`
+ * waterfalls) from re-reading and re-parsing all raw Emit incidents N+1 times.
+ * Automatically invalidates whenever `race_signal_cursors` advances.
+ */
+const getCachedRaceDualChunks = async (
+  race: Race,
+  storage: StorageBackend,
+  format: SignalChunkFormat = "nte0",
+): Promise<BuiltDualChunk[]> => {
+  let cache = dualChunkCacheByStorage.get(storage);
+  if (!cache) {
+    cache = new Map();
+    dualChunkCacheByStorage.set(storage, cache);
+  }
+  const cursor = await storage.getRaceSignalCursor(race.id);
+  const key = `${race.id}:${format}`;
+  const now = Date.now();
+  const existing = cache.get(key);
+  if (existing && existing.cursor === cursor && existing.expiresAt > now) {
+    return await existing.promise;
+  }
+  const promise = buildRaceDualChunks(race, storage, undefined, format);
+  cache.set(key, {
+    cursor,
+    expiresAt: now + DUAL_CHUNK_CACHE_TTL_MS,
+    promise,
+  });
+  try {
+    return await promise;
+  } catch (err) {
+    if (cache.get(key)?.promise === promise) {
+      cache.delete(key);
+    }
+    throw err;
+  }
+};
 
 /**
  * GET /api/race/:id/chunks?after=<seq>
@@ -56,7 +109,7 @@ export const createSignalChunksHandler = (storage: StorageBackend) => {
     if (chunks.length === 0 && afterSeq === 0) {
       const allStored = await storage.listRaceSignalChunks(raceId, 0);
       if (allStored.length === 0) {
-        const built = await buildRaceDualChunks(race, storage);
+        const built = await getCachedRaceDualChunks(race, storage, "nte0");
         chunks = built.map((b) => ({
           seq: b.seq,
           name: b.signalName,
@@ -106,13 +159,10 @@ export const createSignalChunkNdjsonHandler = (storage: StorageBackend) => {
       throw new HTTPException(404, { message: "Signal chunk not found" });
     }
 
-    const requestedFormat = name.endsWith(".ndjson") ? "ndjson" : "nte0";
-    const built = await buildRaceDualChunks(
-      race,
-      storage,
-      undefined,
-      requestedFormat,
-    );
+    const requestedFormat: SignalChunkFormat = name.endsWith(".ndjson")
+      ? "ndjson"
+      : "nte0";
+    const built = await getCachedRaceDualChunks(race, storage, requestedFormat);
     const match = built.find((chunk) => chunk.signalName === name) ??
       (storedMatch ? built.find((chunk) => chunk.seq === storedMatch.seq) : undefined);
     if (!match) {
@@ -156,7 +206,7 @@ export const createRawEmitChunkTextHandler = (storage: StorageBackend) => {
       throw new HTTPException(404, { message: "Raw Emit chunk not found" });
     }
 
-    const built = await buildRaceDualChunks(race, storage);
+    const built = await getCachedRaceDualChunks(race, storage, "nte0");
     const match = built.find((chunk) => chunk.rawName === name) ??
       (storedMatch ? built.find((chunk) => chunk.seq === storedMatch.seq) : undefined);
     if (!match?.rawBody) {
