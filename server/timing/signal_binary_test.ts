@@ -138,7 +138,8 @@ test("NT0 viewSignalFrame exposes zero-copy BigInt64Array/Uint32Array columns an
   assert.strictEqual(view.devices[view.deviceIdx[0]], "876200569");
   assert.strictEqual(CODE_TO_OP[view.opSrc[0] & 0x07], "pass");
   assert.strictEqual(CODE_TO_SRC[(view.opSrc[0] >>> 4) & 0x0f], "emit");
-  assert.strictEqual(view.emitId?.[0], 29534791);
+  assert.strictEqual(view.idMode, "seq");
+  assert.strictEqual(view.seq?.[0], 29534791);
 
   // Camera pass encoded bib=42 with subjectIsBib flag
   assert.strictEqual(view.subject[3], 42);
@@ -170,10 +171,76 @@ test("NT0 empty frame and hot-only mode roundtrip cleanly", () => {
   ];
   const hot = encodeSignalFrame(passes, { includeIds: false });
   const v = viewSignalFrame(hot);
-  assert.strictEqual(v.emitId, null);
+  assert.strictEqual(v.idMode, "none");
+  assert.strictEqual(v.seq, null);
+  assert.strictEqual(v.id128, null);
   assert.strictEqual(v.tailBytes, null);
   assert.strictEqual(v.ns[0], passes[0].ns);
   assert.strictEqual(v.subject[0], 4348504);
+});
+
+test("NT0 supports native 16-byte binary ULID and UUIDv7 ID columns losslessly", () => {
+  const baseNs = 1_797_068_090_898_000_000n;
+  const ulidEvents: TimeSignalEvent[] = [
+    {
+      v: 0,
+      op: "pass",
+      id: "01m9vcnt552sxg1jm4hz6r5hbp",
+      ns: baseNs,
+      src: "ble",
+      device: "esp32-1",
+      tag: "4348504",
+    },
+    {
+      v: 0,
+      op: "pass",
+      id: "01m9zqa0b2t4059d5ynjw670w1",
+      ns: baseNs + 500_000_000n,
+      src: "ble",
+      device: "esp32-1",
+      tag: "4493458",
+    },
+    // Mixed custom ID in the same chunk gracefully falls back to sparse tail
+    {
+      v: 0,
+      op: "void",
+      id: "custom-op-id-1",
+      ns: baseNs + 900_000_000n,
+      src: "operator",
+      target: "01m9vcnt552sxg1jm4hz6r5hbp",
+    },
+  ];
+  const ulidBuf = encodeSignalFrame(ulidEvents);
+  const ulidView = viewSignalFrame(ulidBuf);
+  assert.strictEqual(ulidView.idMode, "ulid");
+  assert.strictEqual(ulidView.id128?.byteLength, ulidEvents.length * 16);
+  assert.deepStrictEqual(decodeSignalFrame(ulidBuf), ulidEvents);
+
+  const uuidEvents: TimeSignalEvent[] = [
+    {
+      v: 0,
+      op: "pass",
+      id: "01945f2c-8a1b-7c3d-9e4f-123456789abc",
+      ns: baseNs,
+      src: "rfid",
+      device: "gate-a",
+      tag: "1001",
+    },
+    {
+      v: 0,
+      op: "pass",
+      id: "01945f2c-8a20-7000-8000-fedcba987654",
+      ns: baseNs + 250_000_000n,
+      src: "rfid",
+      device: "gate-a",
+      tag: "1002",
+    },
+  ];
+  const uuidBuf = encodeSignalFrame(uuidEvents);
+  const uuidView = viewSignalFrame(uuidBuf);
+  assert.strictEqual(uuidView.idMode, "uuid");
+  assert.strictEqual(uuidView.tailBytes, null); // zero sparse tail!
+  assert.deepStrictEqual(decodeSignalFrame(uuidBuf), uuidEvents);
 });
 
 test("NTS0 spectator frame encodes 12 B/pass zero-copy TypedArrays", () => {

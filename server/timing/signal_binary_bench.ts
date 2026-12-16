@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { brotliCompressSync, constants as zlibConst, gzipSync } from "node:zlib";
+import { ulid } from "ulid";
 import {
   CODE_TO_OP,
   CODE_TO_SRC,
@@ -347,14 +348,24 @@ const ndjsonNoRawBufs = chunksNoRaw.map((ch) =>
 // 3. Avro-style row-oriented zigzag varint
 const avroBufs = chunksNoRaw.map((ch) => encodeAvroStyleRows(ch, deviceMap));
 
-// 4. NT0 Columnar (full: ns + subject + emitId + device + opSrc — 18 B/ev, zero delta)
+// 4. NT0 Columnar (full: ns + subject + seq + device + opSrc — 18 B/ev, zero delta)
 const nt0FullBufs = chunksNoRaw.map((ch) =>
-  encodeSignalFrame(ch, { includeIds: true, includeRaw: false })
+  encodeSignalFrame(ch, { idMode: "seq", includeRaw: false })
+);
+
+// 4b. NT0 Columnar with 16-byte ULID per event (30 B/ev raw — shows 10B/ev random entropy cost)
+const ulidEvents: TimeSignalEvent[] = eventsNoRaw.map((ev) => ({
+  ...ev,
+  id: ulid(Number(ev.ns / 1_000_000n)).toLowerCase(),
+}));
+const ulidChunks = chunkArray(ulidEvents, CHUNK_SIZE);
+const nt0UlidBufs = ulidChunks.map((ch) =>
+  encodeSignalFrame(ch, { idMode: "ulid", includeRaw: false })
 );
 
 // 5. NT0 Columnar (hot: ns + subject + device + opSrc — 14 B/ev, zero delta)
 const nt0HotBufs = chunksNoRaw.map((ch) =>
-  encodeSignalFrame(ch, { includeIds: false, includeRaw: false })
+  encodeSignalFrame(ch, { idMode: "none", includeRaw: false })
 );
 
 // 6. Delta-ms Uint32 columnar (10 B/event, ms precision)
@@ -425,11 +436,11 @@ const rows: Row[] = [
     }),
   },
   {
-    label: "NT0 Columnar (full: ns+sub+id, 18B)",
+    label: "NT0 Columnar (seq: ns+sub+seq, 18B)",
     bufs: nt0FullBufs,
     encodeMs: timeMs(() => {
       for (const ch of chunksNoRaw) {
-        encodeSignalFrame(ch, { includeIds: true, includeRaw: false });
+        encodeSignalFrame(ch, { idMode: "seq", includeRaw: false });
       }
     }),
     scanMs: timeMs(() => {
@@ -445,11 +456,31 @@ const rows: Row[] = [
     }),
   },
   {
+    label: "NT0 Columnar (ulid128, 30B)",
+    bufs: nt0UlidBufs,
+    encodeMs: timeMs(() => {
+      for (const ch of ulidChunks) {
+        encodeSignalFrame(ch, { idMode: "ulid", includeRaw: false });
+      }
+    }),
+    scanMs: timeMs(() => {
+      let sum = 0n;
+      for (const b of nt0UlidBufs) {
+        const v = viewSignalFrame(b);
+        for (let i = 0; i < v.count; i++) sum += v.ns[i] + BigInt(v.subject[i]);
+      }
+      if (sum === 0n) throw new Error("unreachable");
+    }),
+    decodeMs: timeMs(() => {
+      for (const b of nt0UlidBufs) decodeSignalFrame(b);
+    }),
+  },
+  {
     label: "NT0 Columnar (hot: ns+sub, 14B)",
     bufs: nt0HotBufs,
     encodeMs: timeMs(() => {
       for (const ch of chunksNoRaw) {
-        encodeSignalFrame(ch, { includeIds: false, includeRaw: false });
+        encodeSignalFrame(ch, { idMode: "none", includeRaw: false });
       }
     }),
     scanMs: timeMs(() => {

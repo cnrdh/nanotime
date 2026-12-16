@@ -923,7 +923,7 @@ export class D1Storage implements StorageBackend {
         raceId,
         event.id,
         event.ns.toString(),
-        Temporal.Instant.fromEpochNanoseconds(event.ns).toString(),
+        Temporal.Now.instant().toString(),
         event.op,
         signalActor(event),
         event.src,

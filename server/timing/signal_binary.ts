@@ -24,8 +24,12 @@ import { SIGNAL_EVENT_VERSION } from "./signal_event.ts";
  *   [0..3]   Magic "NT0\0"
  *   [4]      Version (0)
  *   [5]      Flags bitmask:
- *              bit 0 (1): FLAG_HAS_IDS  — Uint32Array emitId column present
- *              bit 1 (2): FLAG_HAS_TAIL — UTF-8 JSON sparse tail present
+ *              bits 0..1 (0x03): ID mode:
+ *                0 = ID_MODE_NONE (no ID column — 14 B/ev hot path)
+ *                1 = ID_MODE_SEQ  (Uint32Array(N) hardware seq — 18 B/ev)
+ *                2 = ID_MODE_ULID (Uint8Array(16*N) 128-bit binary ULID — 30 B/ev)
+ *                3 = ID_MODE_UUID (Uint8Array(16*N) 128-bit binary UUIDv7 — 30 B/ev)
+ *              bit 2 (0x04): FLAG_HAS_TAIL — UTF-8 JSON sparse tail present
  *   [6..7]   deviceCount (uint16)
  *   [8..11]  count N (uint32)
  *   [12..15] tailByteLength (uint32)
@@ -33,7 +37,8 @@ import { SIGNAL_EVENT_VERSION } from "./signal_event.ts";
  *   [24..]   deviceTable: deviceCount × (uint16 byteLen + UTF-8 bytes), padded to 8B
  *   [aligned 8B] ns:        BigInt64Array(N)  (exact Unix epoch nanoseconds, no delta)
  *   [aligned 4B] subject:   Uint32Array(N)    (numeric tag/chip #, bib, or 0)
- *   [aligned 4B] emitId?:   Uint32Array(N)    (if FLAG_HAS_IDS; 0 = fallback in tail)
+ *   [aligned 4B] seq?:      Uint32Array(N)    (if ID_MODE_SEQ; 0 = fallback in tail)
+ *   [aligned 1B] id128?:    Uint8Array(16*N)  (if ID_MODE_ULID or ID_MODE_UUID; all-0 = fallback in tail)
  *   [aligned 1B] deviceIdx: Uint8Array(N)     (0..254 = deviceTable[idx], 255 = none)
  *   [aligned 1B] opSrc:     Uint8Array(N)     (bits 0..2 = op, bit 3 = subjectIsBib, bits 4..7 = src)
  *   [tail]       sparse JSON array of `[index, extraObj]` for rare/non-hot fields
@@ -45,8 +50,14 @@ export const NT0_MAGIC_2 = 0x30; // '0'
 export const NT0_MAGIC_3 = 0x00;
 export const NT0_VERSION = 0;
 
-export const FLAG_HAS_IDS = 1 << 0;
-export const FLAG_HAS_TAIL = 1 << 1;
+export const ID_MODE_MASK = 0x03;
+export const ID_MODE_NONE = 0;
+export const ID_MODE_SEQ = 1;
+export const ID_MODE_ULID = 2;
+export const ID_MODE_UUID = 3;
+export const FLAG_HAS_TAIL = 1 << 2;
+
+export type SignalIdMode = "none" | "seq" | "ulid" | "uuid";
 
 const HEADER_BYTES = 24;
 const DEVICE_NONE = 255;
@@ -98,9 +109,133 @@ export const CODE_TO_SRC: readonly SignalSource[] = [
   "system",
 ];
 
+// --- 128-bit binary ULID (lowercase Crockford Base32) & UUIDv7 codecs ---
+
+const CROCKFORD_LOWER = "0123456789abcdefghjkmnpqrstvwxyz";
+const CROCKFORD_DECODE = new Int8Array(128).fill(-1);
+for (let i = 0; i < CROCKFORD_LOWER.length; i++) {
+  CROCKFORD_DECODE[CROCKFORD_LOWER.charCodeAt(i)] = i;
+}
+
+const encodeUlid16 = (id: string, dst: Uint8Array, offset: number): boolean => {
+  if (id.length !== 26) return false;
+  // First char must be 0..7 (top 2 bits of 130-bit Base32 must be 0 to fit 128 bits)
+  const c0 = id.charCodeAt(0);
+  if (c0 >= 128) return false;
+  const v0 = CROCKFORD_DECODE[c0];
+  if (v0 < 0 || v0 > 7) return false;
+
+  let hi = BigInt(v0);
+  for (let i = 1; i < 13; i++) {
+    const code = id.charCodeAt(i);
+    if (code >= 128) return false;
+    const v = CROCKFORD_DECODE[code];
+    if (v < 0) return false;
+    hi = (hi << 5n) | BigInt(v);
+  }
+  // hi has 63 bits so far; take top 1 bit of char 13 for bit 0 of hi, bottom 4 bits start lo
+  const c13 = id.charCodeAt(13);
+  if (c13 >= 128) return false;
+  const v13 = CROCKFORD_DECODE[c13];
+  if (v13 < 0) return false;
+  hi = (hi << 1n) | BigInt(v13 >>> 4);
+  let lo = BigInt(v13 & 0x0f);
+  for (let i = 14; i < 26; i++) {
+    const code = id.charCodeAt(i);
+    if (code >= 128) return false;
+    const v = CROCKFORD_DECODE[code];
+    if (v < 0) return false;
+    lo = (lo << 5n) | BigInt(v);
+  }
+  if (hi === 0n && lo === 0n) return false; // reserve all-zero as sparse sentinel
+  for (let b = 7; b >= 0; b--) {
+    dst[offset + b] = Number(hi & 0xffn);
+    hi >>= 8n;
+  }
+  for (let b = 15; b >= 8; b--) {
+    dst[offset + b] = Number(lo & 0xffn);
+    lo >>= 8n;
+  }
+  return true;
+};
+
+const decodeUlid16 = (src: Uint8Array, offset: number): string | null => {
+  let hi = 0n;
+  let lo = 0n;
+  for (let b = 0; b < 8; b++) hi = (hi << 8n) | BigInt(src[offset + b]);
+  for (let b = 8; b < 16; b++) lo = (lo << 8n) | BigInt(src[offset + b]);
+  if (hi === 0n && lo === 0n) return null;
+
+  const chars = new Array<string>(26);
+  for (let i = 25; i >= 14; i--) {
+    chars[i] = CROCKFORD_LOWER[Number(lo & 31n)];
+    lo >>= 5n;
+  }
+  // lo now holds bottom 4 bits of char 13; top 1 bit is bit 0 of hi
+  const v13 = (Number(hi & 1n) << 4) | Number(lo & 0x0fn);
+  chars[13] = CROCKFORD_LOWER[v13];
+  hi >>= 1n;
+  for (let i = 12; i >= 0; i--) {
+    chars[i] = CROCKFORD_LOWER[Number(hi & 31n)];
+    hi >>= 5n;
+  }
+  return chars.join("");
+};
+
+const HEX_LOWER = "0123456789abcdef";
+const HEX_DECODE = new Int8Array(128).fill(-1);
+for (let i = 0; i < 16; i++) HEX_DECODE[HEX_LOWER.charCodeAt(i)] = i;
+
+const encodeUuid16 = (id: string, dst: Uint8Array, offset: number): boolean => {
+  if (
+    id.length !== 36 ||
+    id.charCodeAt(8) !== 45 ||
+    id.charCodeAt(13) !== 45 ||
+    id.charCodeAt(18) !== 45 ||
+    id.charCodeAt(23) !== 45
+  ) {
+    return false;
+  }
+  let bi = 0;
+  let nonZero = 0;
+  for (let i = 0; i < 36; ) {
+    if (i === 8 || i === 13 || i === 18 || i === 23) {
+      i++;
+      continue;
+    }
+    const c1 = id.charCodeAt(i);
+    const c2 = id.charCodeAt(i + 1);
+    if (c1 >= 128 || c2 >= 128) return false;
+    const h1 = HEX_DECODE[c1];
+    const h2 = HEX_DECODE[c2];
+    if (h1 < 0 || h2 < 0) return false;
+    const byte = (h1 << 4) | h2;
+    dst[offset + bi++] = byte;
+    nonZero |= byte;
+    i += 2;
+  }
+  if (nonZero === 0) return false; // reserve all-zero as sparse sentinel
+  return true;
+};
+
+const decodeUuid16 = (src: Uint8Array, offset: number): string | null => {
+  let nonZero = 0;
+  for (let b = 0; b < 16; b++) nonZero |= src[offset + b];
+  if (nonZero === 0) return null;
+  let out = "";
+  for (let b = 0; b < 16; b++) {
+    if (b === 4 || b === 6 || b === 8 || b === 10) out += "-";
+    const v = src[offset + b];
+    out += HEX_LOWER[v >>> 4] + HEX_LOWER[v & 0x0f];
+  }
+  return out;
+};
+
 export interface EncodeSignalFrameOptions {
-  /** Include reconstructible event IDs (`emit:<device>:<num>` + sparse fallback). Default `true`. */
+  /** Include event IDs (default `true`). Equivalent to `idMode: "none"` when `false`. */
   includeIds?: boolean;
+  /** Override ID column encoding (`"none" | "seq" | "ulid" | "uuid"`). Auto-detects when omitted. */
+  idMode?: SignalIdMode;
   /** Preserve inline `raw` string on non-`op:"raw"` events. Default `false` (omitted on hot path). */
   includeRaw?: boolean;
 }
@@ -108,6 +243,7 @@ export interface EncodeSignalFrameOptions {
 export interface SignalFrameView {
   readonly version: number;
   readonly flags: number;
+  readonly idMode: SignalIdMode;
   readonly count: number;
   readonly baseNs: bigint;
   readonly devices: readonly string[];
@@ -119,8 +255,10 @@ export interface SignalFrameView {
   readonly deviceIdx: Uint8Array;
   /** Zero-copy view of packed `(src << 4) | (subjectIsBib << 3) | op`. */
   readonly opSrc: Uint8Array;
-  /** Zero-copy view of numeric Emit incident ID (`0` = see sparse tail), if `FLAG_HAS_IDS`. */
-  readonly emitId: Uint32Array | null;
+  /** Zero-copy view of numeric station sequence/incident ID (`0` = see sparse tail), if `idMode === "seq"`. */
+  readonly seq: Uint32Array | null;
+  /** Zero-copy view of packed 16-byte ULIDs or UUIDs (`16 * count` bytes), if `idMode === "ulid" | "uuid"`. */
+  readonly id128: Uint8Array | null;
   /** Raw UTF-8 slice of sparse tail JSON, if `FLAG_HAS_TAIL`. */
   readonly tailBytes: Uint8Array | null;
 }
@@ -136,21 +274,67 @@ const parseUint32Strict = (val: string | undefined): number | null => {
   }
   const n = Number(val);
   if (!Number.isSafeInteger(n) || n <= 0 || n > 0xffff_ffff) return null;
-  // Reject leading-zero strings like "0123" so roundtrip is exact
   if (val.charCodeAt(0) === 48) return null;
   return n;
 };
 
-const extractEmitNumericId = (
+const seqPrefixForSrc = (src: SignalSource): string =>
+  src === "gate" || src === "photocell" ? "emit" : src;
+
+const extractSeqNumericId = (
   id: string,
   src: SignalSource,
   device: string | undefined,
 ): number | null => {
   if (!device) return null;
-  if (src !== "emit" && src !== "gate" && src !== "photocell") return null;
-  const prefix = `emit:${device}:`;
+  const prefix = `${seqPrefixForSrc(src)}:${device}:`;
   if (!id.startsWith(prefix)) return null;
   return parseUint32Strict(id.slice(prefix.length));
+};
+
+const detectIdMode = (events: readonly TimeSignalEvent[]): number => {
+  if (events.length === 0) return ID_MODE_SEQ;
+  const probe = new Uint8Array(16);
+  let seqHits = 0;
+  let ulidHits = 0;
+  let uuidHits = 0;
+  const sample = Math.min(events.length, 32);
+  for (let i = 0; i < sample; i++) {
+    const ev = events[i];
+    const dev = ev.device ?? ("timer" in ev ? ev.timer : undefined);
+    if (extractSeqNumericId(ev.id, ev.src, dev) !== null) seqHits++;
+    else if (encodeUlid16(ev.id, probe, 0)) ulidHits++;
+    else if (encodeUuid16(ev.id, probe, 0)) uuidHits++;
+  }
+  if (ulidHits > seqHits && ulidHits >= uuidHits) return ID_MODE_ULID;
+  if (uuidHits > seqHits && uuidHits > ulidHits) return ID_MODE_UUID;
+  return ID_MODE_SEQ;
+};
+
+const idModeCodeFromName = (mode: SignalIdMode): number => {
+  switch (mode) {
+    case "none":
+      return ID_MODE_NONE;
+    case "seq":
+      return ID_MODE_SEQ;
+    case "ulid":
+      return ID_MODE_ULID;
+    case "uuid":
+      return ID_MODE_UUID;
+  }
+};
+
+const idModeNameFromCode = (code: number): SignalIdMode => {
+  switch (code) {
+    case ID_MODE_SEQ:
+      return "seq";
+    case ID_MODE_ULID:
+      return "ulid";
+    case ID_MODE_UUID:
+      return "uuid";
+    default:
+      return "none";
+  }
 };
 
 type SparseExtra = Record<string, unknown>;
@@ -159,7 +343,11 @@ export const encodeSignalFrame = (
   events: readonly TimeSignalEvent[],
   opts: EncodeSignalFrameOptions = {},
 ): Uint8Array => {
-  const includeIds = opts.includeIds ?? true;
+  const idModeCode = opts.idMode !== undefined
+    ? idModeCodeFromName(opts.idMode)
+    : opts.includeIds === false
+    ? ID_MODE_NONE
+    : detectIdMode(events);
   const includeRaw = opts.includeRaw ?? false;
   const n = events.length;
 
@@ -183,9 +371,12 @@ export const encodeSignalFrame = (
     }
   }
 
-  // 2. Pre-scan sparse extras so we know exact final buffer size upfront (single allocation!)
+  // 2. Pre-scan columns & sparse extras so we allocate one exact-sized ArrayBuffer
   const sparseEntries: [number, SparseExtra][] = [];
-  const emitIdsTemp = includeIds ? new Uint32Array(n) : null;
+  const seqTemp = idModeCode === ID_MODE_SEQ ? new Uint32Array(n) : null;
+  const id128Temp = idModeCode === ID_MODE_ULID || idModeCode === ID_MODE_UUID
+    ? new Uint8Array(n * 16)
+    : null;
   const subjectTemp = new Uint32Array(n);
   const devIdxTemp = new Uint8Array(n);
   const opSrcTemp = new Uint8Array(n);
@@ -214,14 +405,33 @@ export const encodeSignalFrame = (
       setExtra("raw", ev.raw);
     }
 
-    if (emitIdsTemp) {
-      const numericId = extractEmitNumericId(ev.id, ev.src, dev);
-      if (numericId !== null && devIdx !== DEVICE_NONE) {
-        emitIdsTemp[i] = numericId;
-      } else {
-        emitIdsTemp[i] = 0;
-        setExtra("id", ev.id);
+    switch (idModeCode) {
+      case ID_MODE_SEQ: {
+        const num = extractSeqNumericId(ev.id, ev.src, dev);
+        if (num !== null && devIdx !== DEVICE_NONE) {
+          seqTemp![i] = num;
+        } else {
+          seqTemp![i] = 0;
+          setExtra("id", ev.id);
+        }
+        break;
       }
+      case ID_MODE_ULID: {
+        if (!encodeUlid16(ev.id, id128Temp!, i * 16)) {
+          id128Temp!.fill(0, i * 16, i * 16 + 16);
+          setExtra("id", ev.id);
+        }
+        break;
+      }
+      case ID_MODE_UUID: {
+        if (!encodeUuid16(ev.id, id128Temp!, i * 16)) {
+          id128Temp!.fill(0, i * 16, i * 16 + 16);
+          setExtra("id", ev.id);
+        }
+        break;
+      }
+      default:
+        break;
     }
 
     let subjectVal = 0;
@@ -315,16 +525,17 @@ export const encodeSignalFrame = (
     ? textEnc.encode(JSON.stringify(sparseEntries))
     : null;
 
-  let flags = 0;
-  if (includeIds) flags |= FLAG_HAS_IDS;
+  let flags = idModeCode & ID_MODE_MASK;
   if (tailBytes && tailBytes.byteLength > 0) flags |= FLAG_HAS_TAIL;
 
   // 3. Compute exact aligned offsets
   const nsOffset = alignUp(HEADER_BYTES + deviceTableBytes, 8);
   const subjectOffset = nsOffset + n * 8;
   let cursor = subjectOffset + n * 4;
-  const emitIdOffset = includeIds ? cursor : 0;
-  if (includeIds) cursor += n * 4;
+  const seqOffset = seqTemp ? cursor : 0;
+  if (seqTemp) cursor += n * 4;
+  const id128Offset = id128Temp ? cursor : 0;
+  if (id128Temp) cursor += n * 16;
   const deviceIdxOffset = cursor;
   cursor += n;
   const opSrcOffset = cursor;
@@ -361,8 +572,11 @@ export const encodeSignalFrame = (
     nsView[i] = events[i].ns;
   }
   new Uint32Array(buf, subjectOffset, n).set(subjectTemp);
-  if (emitIdsTemp) {
-    new Uint32Array(buf, emitIdOffset, n).set(emitIdsTemp);
+  if (seqTemp) {
+    new Uint32Array(buf, seqOffset, n).set(seqTemp);
+  }
+  if (id128Temp) {
+    u8.set(id128Temp, id128Offset);
   }
   u8.set(devIdxTemp, deviceIdxOffset);
   u8.set(opSrcTemp, opSrcOffset);
@@ -376,7 +590,6 @@ export const encodeSignalFrame = (
 /**
  * Zero-copy view over an NT0 binary frame.
  * Throws if magic/version/bounds are invalid.
- * Note: if `bytes.byteOffset` is not 8-byte aligned, copies once into an aligned ArrayBuffer.
  */
 export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
   if (bytes.byteLength < HEADER_BYTES) {
@@ -395,15 +608,14 @@ export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
     throw new Error(`Unsupported NT0 version: ${version}`);
   }
 
-  // Ensure 8-byte alignment for zero-copy BigInt64Array / Uint32Array views
-  const aligned = (bytes.byteOffset & 7) === 0
-    ? bytes
-    : bytes.slice();
+  const aligned = (bytes.byteOffset & 7) === 0 ? bytes : bytes.slice();
   const buf = aligned.buffer;
   const baseOff = aligned.byteOffset;
   const dv = new DataView(buf, baseOff, aligned.byteLength);
 
   const flags = aligned[5];
+  const idModeCode = flags & ID_MODE_MASK;
+  const hasTail = (flags & FLAG_HAS_TAIL) !== 0;
   const deviceCount = dv.getUint16(6, true);
   const count = dv.getUint32(8, true);
   const tailByteLength = dv.getUint32(12, true);
@@ -424,14 +636,15 @@ export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
     devCursor += len;
   }
 
-  const includeIds = (flags & FLAG_HAS_IDS) !== 0;
-  const hasTail = (flags & FLAG_HAS_TAIL) !== 0;
-
   const nsOffset = alignUp(devCursor, 8);
   const subjectOffset = nsOffset + count * 8;
   let cursor = subjectOffset + count * 4;
-  const emitIdOffset = includeIds ? cursor : 0;
-  if (includeIds) cursor += count * 4;
+  const hasSeq = idModeCode === ID_MODE_SEQ;
+  const hasId128 = idModeCode === ID_MODE_ULID || idModeCode === ID_MODE_UUID;
+  const seqOffset = hasSeq ? cursor : 0;
+  if (hasSeq) cursor += count * 4;
+  const id128Offset = hasId128 ? cursor : 0;
+  if (hasId128) cursor += count * 16;
   const deviceIdxOffset = cursor;
   cursor += count;
   const opSrcOffset = cursor;
@@ -445,12 +658,14 @@ export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
   return {
     version,
     flags,
+    idMode: idModeNameFromCode(idModeCode),
     count,
     baseNs,
     devices,
     ns: new BigInt64Array(buf, baseOff + nsOffset, count),
     subject: new Uint32Array(buf, baseOff + subjectOffset, count),
-    emitId: includeIds ? new Uint32Array(buf, baseOff + emitIdOffset, count) : null,
+    seq: hasSeq ? new Uint32Array(buf, baseOff + seqOffset, count) : null,
+    id128: hasId128 ? aligned.subarray(id128Offset, id128Offset + count * 16) : null,
     deviceIdx: aligned.subarray(deviceIdxOffset, deviceIdxOffset + count),
     opSrc: aligned.subarray(opSrcOffset, opSrcOffset + count),
     tailBytes: hasTail && tailByteLength > 0
@@ -462,7 +677,7 @@ export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
 /** Materialize a full `TimeSignalEvent[]` array from an NT0 binary frame. */
 export const decodeSignalFrame = (bytes: Uint8Array): TimeSignalEvent[] => {
   const view = viewSignalFrame(bytes);
-  const { count, devices, ns, subject, emitId, deviceIdx, opSrc, tailBytes } = view;
+  const { count, idMode, devices, ns, subject, seq, id128, deviceIdx, opSrc, tailBytes } = view;
 
   let sparseMap: Map<number, SparseExtra> | null = null;
   if (tailBytes) {
@@ -488,10 +703,23 @@ export const decodeSignalFrame = (bytes: Uint8Array): TimeSignalEvent[] => {
     let id: string;
     if (extra && typeof extra.id === "string") {
       id = extra.id;
-    } else if (emitId && emitId[i] !== 0 && device) {
-      id = `emit:${device}:${emitId[i]}`;
     } else {
-      id = `${src}:${device ?? "0"}:${i}:${evNs}`;
+      switch (idMode) {
+        case "seq":
+          id = seq && seq[i] !== 0 && device
+            ? `${seqPrefixForSrc(src)}:${device}:${seq[i]}`
+            : `${src}:${device ?? "0"}:${i}:${evNs}`;
+          break;
+        case "ulid":
+          id = (id128 && decodeUlid16(id128, i * 16)) ?? `${src}:${device ?? "0"}:${i}:${evNs}`;
+          break;
+        case "uuid":
+          id = (id128 && decodeUuid16(id128, i * 16)) ?? `${src}:${device ?? "0"}:${i}:${evNs}`;
+          break;
+        default:
+          id = `${src}:${device ?? "0"}:${i}:${evNs}`;
+          break;
+      }
     }
 
     const base = {
