@@ -27,8 +27,6 @@ export interface TimeSignalBase {
   id: string;
   /** Event effective timestamp in Unix epoch nanoseconds. */
   ns: bigint;
-  /** UTC instant when this event was recorded/entered. */
-  at: Temporal.Instant;
   /** Signal source category. */
   src: SignalSource;
   /** Hardware device / timer serial (e.g. `"876200564"`, `"camera-1"`). */
@@ -131,7 +129,7 @@ export type TimeSignalEvent =
 /** Wire / JSON representation stored in NDJSON chunks, R2, and DB JSON columns. */
 export type TimeSignalJson<T extends TimeSignalEvent = TimeSignalEvent> =
   T extends TimeSignalEvent
-    ? Omit<T, "ns" | "at"> & { ns: string; at: string }
+    ? Omit<T, "ns"> & { ns: string }
     : never;
 
 export const serializeTimeSignal = <T extends TimeSignalEvent>(
@@ -140,7 +138,6 @@ export const serializeTimeSignal = <T extends TimeSignalEvent>(
   ({
     ...ev,
     ns: ev.ns.toString(),
-    at: ev.at.toString(),
   }) as unknown as TimeSignalJson<T>;
 
 export const stringifyTimeSignal = (ev: TimeSignalEvent): string =>
@@ -150,13 +147,11 @@ export const parseTimeSignal = (
   raw: TimeSignalJson | TimeSignalEvent | Record<string, unknown>,
 ): TimeSignalEvent => {
   const ns = typeof raw.ns === "bigint" ? raw.ns : BigInt(String(raw.ns));
-  const at = raw.at instanceof Temporal.Instant
-    ? raw.at
-    : Temporal.Instant.from(String(raw.at));
+  // Strip deprecated legacy `at` field from older v0/v1 chunks
+  const { at: _legacyAt, ...rest } = raw as Record<string, unknown>;
   return {
-    ...(raw as Record<string, unknown>),
+    ...rest,
     ns,
-    at,
   } as TimeSignalEvent;
 };
 
@@ -210,13 +205,11 @@ export const isLegacyRawChunkRef = (raw: string | undefined): boolean =>
   Boolean(raw && /^raw\/emit\/[\w.-]+#L\d+$/.test(raw));
 
 export const compareSignalEvents = (
-  a: Pick<TimeSignalEvent, "ns" | "id" | "at">,
-  b: Pick<TimeSignalEvent, "ns" | "id" | "at">,
+  a: Pick<TimeSignalEvent, "ns" | "id">,
+  b: Pick<TimeSignalEvent, "ns" | "id">,
 ): number => {
   if (a.ns < b.ns) return -1;
   if (a.ns > b.ns) return 1;
-  const atCmp = Temporal.Instant.compare(a.at, b.at);
-  if (atCmp !== 0) return atCmp;
   return a.id.localeCompare(b.id);
 };
 
@@ -257,24 +250,6 @@ export const synthesizeEmitGateLine = (
   const { clock, serverTs } = formatClockAndServerTs(sig.ns, timeZone);
   const id = syntheticEmitBangId(sig.id, sig.seq);
   return `!${id}\tY${sig.timer}\tBP\tF${sig.prefix[0]}-${sig.prefix[1]} ${clock}\tC${sig.code}\tM${sig.seq}\tz${serverTs}`;
-};
-
-const instantFromNs = (ns: bigint): Temporal.Instant =>
-  Temporal.Instant.fromEpochNanoseconds(ns);
-
-const coerceInstant = (
-  val: Temporal.Instant | string | undefined,
-  fallbackNs: bigint,
-): Temporal.Instant => {
-  if (val instanceof Temporal.Instant) return val;
-  if (typeof val === "string" && val.trim()) {
-    try {
-      return Temporal.Instant.from(val.trim());
-    } catch {
-      // fall back to ns
-    }
-  }
-  return instantFromNs(fallbackNs);
 };
 
 const parseTimestampStringToNs = (
@@ -325,7 +300,6 @@ export const emitLineToSignalEvent = (
   opts: {
     /** Inline verbatim raw string override; defaults to `rawLine.trim()`. Pass `false` to omit. */
     raw?: string | false;
-    recordedAt?: Temporal.Instant | string;
     serverTimeStamp?: string;
     fallbackNs?: bigint;
     includeRawFallback?: boolean;
@@ -352,7 +326,6 @@ export const emitLineToSignalEvent = (
       fallbackNsFromRawEmit(trimmed, timeZone, opts.serverTimeStamp) ??
       opts.fallbackNs ??
       0n;
-    const at = coerceInstant(opts.recordedAt, ns);
     const numField = (k: string): number | undefined => {
       const v = parsedObj?.[k];
       return typeof v === "number" && Number.isSafeInteger(v) ? v : undefined;
@@ -384,7 +357,6 @@ export const emitLineToSignalEvent = (
       op: "raw",
       id,
       ns,
-      at,
       src: "emit",
       ...(device ? { device } : {}),
       ...(tagNum !== undefined && tagNum > 0 ? { tag: String(tagNum) } : {}),
@@ -393,7 +365,6 @@ export const emitLineToSignalEvent = (
     };
   }
 
-  const at = coerceInstant(opts.recordedAt, sig.ns);
   const cleanId = canonicalEmitId(sig.id);
   if ("tag" in sig) {
     const id = cleanId
@@ -405,7 +376,6 @@ export const emitLineToSignalEvent = (
         op: "start",
         id,
         ns: sig.ns,
-        at,
         src: "emit",
         device: sig.timer,
         tag: String(sig.tag),
@@ -417,7 +387,6 @@ export const emitLineToSignalEvent = (
       op: "pass",
       id,
       ns: sig.ns,
-      at,
       src: "emit",
       device: sig.timer,
       tag: String(sig.tag),
@@ -436,7 +405,6 @@ export const emitLineToSignalEvent = (
       op: "start",
       id,
       ns: sig.ns,
-      at,
       src: "gate",
       device: sig.timer,
       ...(rawField ? { raw: rawField } : {}),
@@ -449,7 +417,6 @@ export const emitLineToSignalEvent = (
       op: "pass",
       id,
       ns: sig.ns,
-      at,
       src: "photocell",
       device: sig.timer,
       station: "finish",
@@ -462,7 +429,6 @@ export const emitLineToSignalEvent = (
     op: "gate",
     id,
     ns: sig.ns,
-    at,
     src: "gate",
     device: sig.timer,
     gate: ch.gate,

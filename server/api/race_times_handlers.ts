@@ -103,7 +103,6 @@ export const createTimesHandler = (storage: StorageBackend) => {
             time: s.z,
             src: s.src,
             by: s.by,
-            at: s.at,
             ...(s.note ? { note: s.note } : {}),
             ...(s.raw ? { raw: s.raw } : {}),
             ...(s.voided ? { voided: true } : {}),

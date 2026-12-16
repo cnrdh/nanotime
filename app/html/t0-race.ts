@@ -6,6 +6,7 @@ import {
   fetchT0,
   getStartlist,
   getX,
+  readSignalChunkResponse,
 } from "../helpers/t0api.ts";
 import {
   type ChunkManifestResponse,
@@ -382,14 +383,13 @@ export class T0Race extends LitElement {
               if (!res.ok) return null;
               return (await res.json()) as ChunkManifestResponse;
             },
-            fetchSignalChunkNdjson: async (raceId, name, signal) => {
+            fetchSignalChunk: async (raceId, name, signal) => {
               const prefetched = consumePrefetchedSignalChunk(raceId, name);
               if (prefetched) return await prefetched;
               const res = await fetchT0(`/race/${raceId}/signal/${name}`, {
                 signal,
               });
-              if (!res.ok) return null;
-              return await res.text();
+              return await readSignalChunkResponse(name, res);
             },
             fetchLegacyLiveSnapshot: async (raceId, signal) => {
               const res = await fetchT0(`/live/${raceId}/snapshot`, { signal });

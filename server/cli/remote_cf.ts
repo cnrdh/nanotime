@@ -156,6 +156,17 @@ export const queryRemoteD1 = <T = Record<string, unknown>>(
   }
 };
 
+export const toR2UploadBuffer = (
+  value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
+): Buffer => {
+  if (typeof value === "string") return Buffer.from(value, "utf8");
+  if (value instanceof ArrayBuffer) return Buffer.from(new Uint8Array(value));
+  if (ArrayBuffer.isView(value)) {
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  }
+  return Buffer.from(String(value), "utf8");
+};
+
 export const createWranglerR2Bucket = (opts: {
   bucket: string;
   jurisdiction: string;
@@ -168,13 +179,13 @@ export const createWranglerR2Bucket = (opts: {
     value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
     putOpts?: R2PutOptions,
   ) {
-    const text = typeof value === "string" ? value : String(value);
-    const bytes = Buffer.byteLength(text, "utf8");
+    const buf = toR2UploadBuffer(value);
+    const bytes = buf.byteLength;
     const ct = putOpts?.httpMetadata?.contentType ?? "application/octet-stream";
     const cc = putOpts?.httpMetadata?.cacheControl ?? "";
 
     const tmpFile = join(opts.tmpDir, key.replace(/[^\w.-]/g, "_"));
-    writeFileSync(tmpFile, text, "utf8");
+    writeFileSync(tmpFile, buf);
     const args = [
       "wrangler",
       "r2",

@@ -2,6 +2,9 @@
 
 Live cross-country ski timing and results built on Emit timing hardware, SQLite, Cloudflare Workers/R2, and Lit.
 
+## Nanoseconds: extreme precision and performance
+Nanotime sends time signals a dedicated binary encoding of nanoseconds.
+
 ## Timing
 
 ### Rounding & Precision (FIS ICR 317.1)

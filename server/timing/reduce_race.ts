@@ -42,7 +42,6 @@ export interface ReducedLiveEvent {
   used: string | null;
   src: TimeSignalEvent["src"];
   by: string;
-  at: string;
   note?: string;
   raw?: string;
   station: ReducedStationInfo;
@@ -58,7 +57,6 @@ export interface ReducedAthleteSignal {
   seq?: string;
   src: TimeSignalEvent["src"];
   by: string;
-  at: string;
   note?: string;
   raw?: string;
   voided?: boolean;
@@ -566,7 +564,6 @@ export const reduceRaceState = ({
 
     const nsBig = ev.ns;
     const nsStr = nsBig.toString();
-    const atStr = ev.at.toString();
     const z = zdtIsoFromNs(nsBig, timeZone);
     const dev = signalDevice(ev);
     const actor = signalActor(ev);
@@ -587,7 +584,6 @@ export const reduceRaceState = ({
         ...(ev.seq !== undefined ? { seq: ev.seq } : {}),
         src: ev.src,
         by: actor,
-        at: atStr,
         ...(ev.note ? { note: ev.note } : {}),
         ...(ev.raw ? { raw: ev.raw } : {}),
         ...(isVoided ? { voided: true } : {}),
@@ -799,7 +795,6 @@ export const reduceRaceState = ({
           ...(primary.ev.seq !== undefined ? { seq: primary.ev.seq } : {}),
           src: "photocell",
           by: signalActor(primary.ev),
-          at: primary.ev.at.toString(),
           ...(primary.ev.note ? { note: primary.ev.note } : {}),
           ...(primary.ev.raw ? { raw: primary.ev.raw } : {}),
         });
@@ -862,7 +857,6 @@ export const reduceRaceState = ({
           used: passRec.elapsedIso ?? null,
           src: ev.src,
           by: actor,
-          at: ev.at.toString(),
           ...(ev.note ? { note: ev.note } : {}),
           ...(ev.raw ? { raw: ev.raw } : {}),
           station: {
@@ -902,7 +896,6 @@ export const reduceRaceState = ({
           used,
           src: ev.src,
           by: actor,
-          at: ev.at.toString(),
           ...(ev.note ? { note: ev.note } : {}),
           ...(ev.raw ? { raw: ev.raw } : {}),
           station,
@@ -940,9 +933,6 @@ export const reduceRaceState = ({
   };
 };
 
-const instantFromNs = (ns: bigint): Temporal.Instant =>
-  Temporal.Instant.fromEpochNanoseconds(ns);
-
 export const timeSignalToPassEvent = (sig: TimeSignal): TimeSignalPass => {
   const cleanId = canonicalEmitId(sig.id);
   const id = cleanId
@@ -953,7 +943,6 @@ export const timeSignalToPassEvent = (sig: TimeSignal): TimeSignalPass => {
     op: "pass",
     id,
     ns: sig.ns,
-    at: instantFromNs(sig.ns),
     src: "emit",
     device: sig.timer,
     tag: String(sig.tag),
@@ -974,7 +963,6 @@ export const gateSignalToGateEvent = (
       op: "start",
       id,
       ns: sig.ns,
-      at: instantFromNs(sig.ns),
       src: "gate",
       device: sig.timer,
     };
@@ -985,7 +973,6 @@ export const gateSignalToGateEvent = (
       op: "pass",
       id,
       ns: sig.ns,
-      at: instantFromNs(sig.ns),
       src: "photocell",
       device: sig.timer,
       station: "finish",
@@ -996,7 +983,6 @@ export const gateSignalToGateEvent = (
     op: "gate",
     id,
     ns: sig.ns,
-    at: instantFromNs(sig.ns),
     src: "gate",
     device: sig.timer,
     gate: ch.gate,

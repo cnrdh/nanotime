@@ -1,7 +1,7 @@
 import { html, LitElement, type PropertyValueMap } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { customElement, state } from "lit/decorators.js";
-import { apiUrl, byCat, byGroup, fetchT0 } from "../helpers/t0api.ts";
+import { apiUrl, byCat, byGroup, fetchT0, readSignalChunkResponse } from "../helpers/t0api.ts";
 import { countryName } from "../helpers/country.ts";
 import { flagIcon, medalIcon } from "./badge_svg.ts";
 import {
@@ -318,9 +318,9 @@ export class T0Live extends LitElement {
         if (!res.ok) return null;
         return (await res.json()) as ChunkManifestResponse;
       },
-      fetchSignalChunkNdjson: async (raceId, name, signal) => {
+      fetchSignalChunk: async (raceId, name, signal) => {
         const res = await fetchT0(`/race/${raceId}/signal/${name}`, { signal });
-        return res.ok ? await res.text() : null;
+        return await readSignalChunkResponse(name, res);
       },
       fetchLegacyLiveSnapshot: async (raceId, signal) => {
         const res = await fetchT0(`/live/${raceId}/snapshot`, { signal });

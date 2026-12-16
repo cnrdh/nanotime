@@ -121,23 +121,20 @@
 
 ## Binary Timing Signal Encoding
 
-- [ ] **Compact binary signal codec** (`server/timing/signal_event.ts` v0
-      `TimeSignalEvent` ↔ binary):
-  - Evaluate custom zero-dep binary container (magic + version + interned string
-    table for devices/tags/actors/ids + delta-varint `ns`/`at` + packed op/src
-    frames) vs standard framing (CBOR / MessagePack / Protobuf).
-  - Target smaller wire size and faster browser/Worker decode vs NDJSON
-    (Flyktningerennet 4,671-signal baseline: `1,225 KB` raw / `120 KB` br with
-    inline `raw`; `716 KB` raw / `48 KB` br without inline `raw`).
-- [ ] **Chunk & wire integration** (`server/storage/signal_chunks.ts`, R2,
-      client):
-  - Publish binary signal chunks (`signal/*.bin` / `.ntb`) with automatic
-    backwards-compatible fallback to existing `.ndjson` chunks.
-  - Decide inline `raw` policy (omit `raw` on binary hot path for parsed
-    signals while keeping `op: "raw"` and cold `raw/emit/*.txt`, or
-    flag-controlled optional `raw`).
-  - Add roundtrip + fuzz tests and decode/size benchmark against
-    Flyktningerennet (`79520`).
+- [x] **Compact binary signal codec** (`server/timing/signal_binary.ts` — `NTE0`
+      chunked columnar TypedArray event frames (`NT<X><V>` family: `NTE0`
+      events, `NTS0` spectator), zero delta-encoding on `ns`, 2-bit `idMode`:
+      `none`/`seq`/`ulid`/`uuid`, sparse JSON tail for rare ops, `at` dropped
+      on wire & kept in DB `race_events.at`).
+- [x] **Chunk & wire integration** (`server/storage/signal_chunks.ts`,
+      `r2_snapshots.ts`, `signal_chunks_handler.ts`, `race_machine.ts`,
+      `t0api.ts`, `t0-race.ts`, `t0-live.ts`, `remote_cf.ts`, `seed_r2.ts`):
+      publishes `signal/*.nte0` (`application/octet-stream`, 1,000 events/chunk)
+      with automatic `.ndjson` backwards-compatible read fallback and verbatim
+      `raw/emit/*.txt` cold archive.
+- [ ] Optional future follow-up: `NTS0` derived spectator stream (`12 B/pass`
+      `BigInt64Array` `ns` + `Uint16Array` `bib`) for 10,000+ starter marathons,
+      and direct zero-copy `SignalFrameView` consumption inside `reduceRaceState`.
 
 ## Hardware & Training Timing Ideas
 

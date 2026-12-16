@@ -14,7 +14,6 @@ import { RaceStateMachine } from "./race_machine.ts";
 
 const zdtNs = (iso: string): bigint =>
   Temporal.ZonedDateTime.from(iso).epochNanoseconds;
-const inst = (iso: string): Temporal.Instant => Temporal.Instant.from(iso);
 
 const makeRace = (): Race => ({
   id: "race-c2-test",
@@ -140,7 +139,7 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
 
     const machine = new RaceStateMachine(race, starters);
     for (const c of chunks) {
-      machine.applySignalNdjson(c.signalBody);
+      machine.applySignalChunk(c.signalBody);
     }
 
     const clientResults = machine.getResults();
@@ -162,11 +161,14 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
       }
     }
 
-    // All 3 raw signals (including pre-start warmup) are visible in ath-1's audit list with inline raw text
+    // All 3 raw signals (including pre-start warmup) are visible in ath-1's audit list,
+    // and verbatim Emit lines live in the paired cold raw/emit/*.txt chunk
     const ath1Signals = machine.getAthleteResult("ath-1")?.allSignals ?? [];
     assert.equal(ath1Signals.length, 3);
-    assert.match(ath1Signals[0].raw ?? "", /Y876300011\tBM\tE11:02:00\.000\tN4383071/);
-    assert.match(ath1Signals[2].raw ?? "", /Y876200564\tBM\tE11:25:42\.049\tN4383071/);
+    assert.equal(ath1Signals[0].timer, "876300011");
+    assert.equal(ath1Signals[2].timer, "876200564");
+    assert.match(chunks[0].rawBody ?? "", /Y876300011\tBM\tE11:02:00\.000\tN4383071/);
+    assert.match(chunks[0].rawBody ?? "", /Y876200564\tBM\tE11:25:42\.049\tN4383071/);
   });
 
   it("replays both v:0 generic signals and legacy v:1 Emit-shaped signals seamlessly", () => {
@@ -224,7 +226,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "start",
         id: "emit:2002:99",
         ns: chipStartNs,
-        at: inst("2026-12-12T10:08:02Z"),
         src: "emit",
         device: "2002",
         tag: "4000002",
@@ -239,7 +240,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "start",
         id: "op-start-override",
         ns: opStartNs,
-        at: inst("2026-12-12T10:09:00Z"),
         src: "operator",
         by: "che@nanotime.app",
         athleteId: "ath-2",
@@ -260,7 +260,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         v: 1,
         id: "emit:876200564:99",
         ns: chipPassNs,
-        at: inst("2026-12-12T10:28:30Z"),
         by: "emit:876200564",
         src: "emit",
         op: "pass",
@@ -277,7 +276,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         v: 1,
         id: "op-tag-1",
         ns: zdtNs("2026-12-12T11:30:00.000+01:00[Europe/Oslo]"),
-        at: inst("2026-12-12T10:30:00Z"),
         by: "admin@nanotime.app",
         src: "manual",
         op: "tag",
@@ -298,7 +296,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         v: 1,
         id: "cam-fin-2",
         ns: zdtNs("2026-12-12T11:23:00.250+01:00[Europe/Oslo]"),
-        at: inst("2026-12-12T10:23:05Z"),
         by: "camera@nanotime.app",
         src: "camera",
         op: "pass",
@@ -315,7 +312,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         v: 1,
         id: "op-start-2",
         ns: zdtNs("2026-12-12T11:08:05.000+01:00[Europe/Oslo]"),
-        at: inst("2026-12-12T10:24:00Z"),
         by: "admin@nanotime.app",
         src: "manual",
         op: "start",
@@ -330,7 +326,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         v: 1,
         id: "op-void-2",
         ns: zdtNs("2026-12-12T11:25:00.000+01:00[Europe/Oslo]"),
-        at: inst("2026-12-12T10:25:00Z"),
         by: "admin@nanotime.app",
         src: "manual",
         op: "void",
@@ -349,7 +344,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         v: 1,
         id: "op-flag-2",
         ns: zdtNs("2026-12-12T11:26:00.000+01:00[Europe/Oslo]"),
-        at: inst("2026-12-12T10:26:00Z"),
         by: "admin@nanotime.app",
         src: "manual",
         op: "flag",
@@ -395,7 +389,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "start",
         id: "g-pre",
         ns: preGateNs,
-        at: inst("2026-12-12T09:45:00Z"),
         src: "gate",
         device: "876300011",
       },
@@ -418,7 +411,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "gate",
         id: "g-post",
         ns: postGateNs,
-        at: inst("2026-12-12T14:10:00Z"),
         src: "gate",
         device: "876300011",
         gate: "start",
@@ -443,7 +435,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "gate",
         id: "g-rel",
         ns: inRaceNs,
-        at: inst("2026-12-12T10:10:00Z"),
         src: "gate",
         device: "876300011",
         gate: "start",
@@ -465,7 +456,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "start",
         id: "s-unmatched",
         ns: inRaceNs,
-        at: inst("2026-12-12T10:10:00Z"),
         src: "gate",
         device: "876300011",
       },
@@ -485,7 +475,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "start",
         id: "s-match",
         ns: athStartNs,
-        at: inst("2026-12-12T10:07:30Z"),
         src: "gate",
         device: "876300011",
       },
@@ -505,7 +494,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "start",
         id: "s-op",
         ns: athStartNs,
-        at: inst("2026-12-12T10:08:00Z"),
         src: "operator",
         by: "che@nanotime.app",
         athleteId: starter.id,
@@ -527,7 +515,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "pass",
         id: "p-pre-unk",
         ns: preGateNs,
-        at: inst("2026-12-12T09:45:00Z"),
         src: "emit",
         device: "876200564",
         tag: "99999",
@@ -548,7 +535,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "pass",
         id: "p-in-unk",
         ns: inRaceNs,
-        at: inst("2026-12-12T10:10:00Z"),
         src: "emit",
         device: "876200564",
         tag: "99999",
@@ -571,7 +557,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "pass",
         id: "p-warm",
         ns: warmupNs,
-        at: inst("2026-12-12T10:02:00Z"),
         src: "emit",
         device: "876300011",
         tag: "4383071",
@@ -593,7 +578,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "pass",
         id: "p-post-fin",
         ns: postFinishNs,
-        at: inst("2026-12-12T10:30:00Z"),
         src: "emit",
         device: "876200564",
         tag: "4383071",
@@ -614,7 +598,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "pass",
         id: "p-fin",
         ns: athFinishNs,
-        at: inst("2026-12-12T10:25:42Z"),
         src: "emit",
         device: "876200564",
         tag: "4383071",
@@ -636,7 +619,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "raw",
         id: "r-in",
         ns: inRaceNs,
-        at: inst("2026-12-12T10:10:00Z"),
         src: "emit",
         reason: "missing-timestamp",
       },
@@ -682,7 +664,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "pass",
         id: "emit:876200564:1",
         ns: zdtNs("2026-12-12T11:05:00.000+01:00[Europe/Oslo]"),
-        at: inst("2026-12-12T10:05:00Z"),
         src: "emit",
         device: "876200564",
         tag: "4383071",
@@ -692,7 +673,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "pass",
         id: "emit:876200564:2",
         ns: zdtNs("2026-12-12T11:16:00.000+01:00[Europe/Oslo]"),
-        at: inst("2026-12-12T10:16:00Z"),
         src: "emit",
         device: "876200564",
         tag: "4383071",
@@ -702,7 +682,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "pass",
         id: "emit:876200564:3",
         ns: zdtNs("2026-12-12T11:25:00.000+01:00[Europe/Oslo]"),
-        at: inst("2026-12-12T10:25:00Z"),
         src: "emit",
         device: "876200564",
         tag: "4383071",
@@ -712,7 +691,6 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         op: "pass",
         id: "emit:876200564:4",
         ns: zdtNs("2026-12-12T11:28:30.000+01:00[Europe/Oslo]"),
-        at: inst("2026-12-12T10:28:30Z"),
         src: "emit",
         device: "876200564",
         tag: "4383071",

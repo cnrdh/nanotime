@@ -22,13 +22,13 @@ import {
 } from "./signal_chunks.ts";
 import { processIncidentIntoSignals } from "../timing/engine.ts";
 import { reduceRaceState } from "../timing/reduce_race.ts";
-import { parseTimeSignal } from "../timing/signal_event.ts";
+import { decodeSignalFrame } from "../timing/signal_binary.ts";
 import type { Race, Starter } from "../types.ts";
 
 class MockR2Bucket implements R2BucketLike {
   store = new Map<
     string,
-    { body: string; httpMetadata?: R2HttpMetadata; etag: string }
+    { body: string; bytes: Uint8Array; httpMetadata?: R2HttpMetadata; etag: string }
   >();
   #seq = 0;
 
@@ -37,9 +37,23 @@ class MockR2Bucket implements R2BucketLike {
     value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
     options?: { httpMetadata?: R2HttpMetadata },
   ) {
-    const body = typeof value === "string" ? value : String(value);
+    let bytes: Uint8Array;
+    let body: string;
+    if (typeof value === "string") {
+      body = value;
+      bytes = new TextEncoder().encode(value);
+    } else if (value instanceof ArrayBuffer) {
+      bytes = new Uint8Array(value.slice(0));
+      body = new TextDecoder().decode(bytes);
+    } else if (ArrayBuffer.isView(value)) {
+      bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
+      body = new TextDecoder().decode(bytes);
+    } else {
+      body = String(value);
+      bytes = new TextEncoder().encode(body);
+    }
     const etag = `"v${++this.#seq}"`;
-    this.store.set(key, { body, httpMetadata: options?.httpMetadata, etag });
+    this.store.set(key, { body, bytes, httpMetadata: options?.httpMetadata, etag });
   }
 
   async get(key: string) {
@@ -51,6 +65,12 @@ class MockR2Bucket implements R2BucketLike {
       httpMetadata: entry.httpMetadata,
       async text() {
         return entry.body;
+      },
+      async arrayBuffer() {
+        return entry.bytes.buffer.slice(
+          entry.bytes.byteOffset,
+          entry.bytes.byteOffset + entry.bytes.byteLength,
+        );
       },
     };
   }
@@ -115,7 +135,7 @@ describe("R2 per-race snapshots", () => {
     const res = await publishRaceSnapshots(sampleRace, storage, bucket);
     assert.equal(res.signalChunks?.length, 1);
     const sigChunk = res.signalChunks![0];
-    assert.match(sigChunk.name, /^000001-[0-9a-f]{12}\.ndjson$/);
+    assert.match(sigChunk.name, /^000001-[0-9a-f]{12}\.nte0$/);
     assert.match(sigChunk.raw ?? "", /^000001-[0-9a-f]{12}\.txt$/);
     assert.deepEqual(res.written.sort(), [
       rawEmitChunkKey(sampleRace.id, sigChunk.raw!),
@@ -143,25 +163,27 @@ describe("R2 per-race snapshots", () => {
     const rawBody = await rawRes!.text();
     assert.match(rawBody, /Y1001\tBM\tE10:15:00\.000\tN555111/);
 
-    // Interpreted signal chunk is generic v:0 with inline verbatim raw (no #L pointer, no Emit-only top-level fields)
+    // Interpreted signal chunk is compact binary NT0 (raw lives in cold raw/emit/*.txt)
     const sigRes = await serveR2SignalChunk(
       bucket,
       sampleRace.id,
       sigChunk.name,
     );
     assert.equal(sigRes?.status, 200);
+    assert.equal(sigRes?.headers.get("content-type"), "application/octet-stream");
     assert.match(sigRes?.headers.get("cache-control") ?? "", /immutable/);
-    const sigEvent = JSON.parse((await sigRes!.text()).trim());
+    const sigBytes = new Uint8Array(await sigRes!.arrayBuffer());
+    const [sigEvent] = decodeSignalFrame(sigBytes);
     assert.equal(sigEvent.v, 0);
     assert.equal(sigEvent.op, "pass");
     assert.equal(sigEvent.src, "emit");
     assert.equal(sigEvent.device, "1001");
     assert.equal(sigEvent.by, undefined);
-    assert.equal(sigEvent.timer, undefined);
-    assert.equal(sigEvent.code, undefined);
-    assert.equal(sigEvent.seq, undefined);
-    assert.equal(sigEvent.tag, "555111");
-    assert.equal(sigEvent.raw, rawBody.trim());
+    assert.equal("timer" in sigEvent ? sigEvent.timer : undefined, undefined);
+    assert.equal("code" in sigEvent ? sigEvent.code : undefined, undefined);
+    assert.equal("seq" in sigEvent ? sigEvent.seq : undefined, undefined);
+    assert.equal("tag" in sigEvent ? sigEvent.tag : undefined, "555111");
+    assert.equal(sigEvent.raw, undefined);
 
     const app = new Hono();
     app.get("/times/:id", async (c) => {
@@ -468,29 +490,36 @@ describe("R2 per-race snapshots", () => {
     const rawLines = (built[0].rawBody ?? "").trim().split("\n");
     assert.deepEqual(rawLines, [validLine, missingELine, futureTypeLine]);
 
-    const signalEvents = built[0].signalBody
-      .trim()
-      .split("\n")
-      .map((l) => JSON.parse(l));
+    assert.ok(built[0].signalBody instanceof Uint8Array);
+    const signalEvents = decodeSignalFrame(built[0].signalBody);
     assert.equal(signalEvents.length, 3);
     assert.equal(signalEvents[0].v, 0);
     assert.equal(signalEvents[0].op, "pass");
-    assert.equal(signalEvents[0].raw, validLine);
+    assert.equal(signalEvents[0].raw, undefined);
     assert.equal(signalEvents[1].v, 0);
     assert.equal(signalEvents[1].op, "raw");
-    assert.equal(signalEvents[1].reason, "missing-timestamp");
-    assert.equal(signalEvents[1].tag, "61");
+    assert.equal(
+      signalEvents[1].op === "raw" ? signalEvents[1].reason : undefined,
+      "missing-timestamp",
+    );
+    assert.equal(
+      signalEvents[1].op === "raw" ? signalEvents[1].tag : undefined,
+      "61",
+    );
     assert.equal(signalEvents[1].raw, missingELine);
     assert.equal(signalEvents[2].v, 0);
     assert.equal(signalEvents[2].op, "raw");
-    assert.equal(signalEvents[2].reason, "unknown-type:X");
+    assert.equal(
+      signalEvents[2].op === "raw" ? signalEvents[2].reason : undefined,
+      "unknown-type:X",
+    );
     assert.equal(signalEvents[2].raw, futureTypeLine);
 
     // reduceRaceState preserves op:raw in signalLog without affecting timing results
     const reduced = reduceRaceState({
       race: sampleRace,
       initialStarters: [sampleStarter],
-      events: signalEvents.map((e) => parseTimeSignal(e)),
+      events: signalEvents,
     });
     assert.equal(reduced.signalLog.length, 3);
     assert.equal(
@@ -515,8 +544,9 @@ describe("R2 per-race snapshots", () => {
     const storedSig = bucket.store.get(
       signalChunkKey(sampleRace.id, liveChunk.name),
     );
-    const liveEvent = JSON.parse(storedSig!.body.trim());
+    const [liveEvent] = decodeSignalFrame(storedSig!.bytes);
     assert.equal(liveEvent.v, 0);
+    assert.equal(liveEvent.op, "raw");
     assert.equal(liveEvent.raw, futureTypeLine);
   });
 
@@ -551,10 +581,7 @@ describe("R2 per-race snapshots", () => {
     const storedSig = bucket.store.get(
       signalChunkKey(raceWithStartMat.id, liveChunk.name),
     );
-    const events = storedSig!.body
-      .trim()
-      .split("\n")
-      .map((l) => JSON.parse(l));
+    const events = decodeSignalFrame(storedSig!.bytes);
     assert.equal(events.length, 3);
 
     // F0-0 -> hardware release telemetry (debug only, not a start pulse)
@@ -564,13 +591,11 @@ describe("R2 per-race snapshots", () => {
       id: "emit:1001:6933476",
       ns: Temporal.ZonedDateTime.from(
         "2026-12-12T10:00:00.250+01:00[Europe/Oslo]",
-      ).epochNanoseconds.toString(),
-      at: events[0].at,
+      ).epochNanoseconds,
       src: "gate",
       device: "1001",
       gate: "start",
       state: "release",
-      raw: gateReleaseLine,
     });
 
     // F0-1 -> generic start signal from gate
@@ -580,11 +605,9 @@ describe("R2 per-race snapshots", () => {
       id: "emit:1001:6933477",
       ns: Temporal.ZonedDateTime.from(
         "2026-12-12T10:00:00.500+01:00[Europe/Oslo]",
-      ).epochNanoseconds.toString(),
-      at: events[1].at,
+      ).epochNanoseconds,
       src: "gate",
       device: "1001",
-      raw: gateTriggerLine,
     });
 
     // Dedicated start-only chip mat -> generic start signal from emit with tag
@@ -594,12 +617,10 @@ describe("R2 per-race snapshots", () => {
       id: "emit:2002:6933478",
       ns: Temporal.ZonedDateTime.from(
         "2026-12-12T10:00:01.000+01:00[Europe/Oslo]",
-      ).epochNanoseconds.toString(),
-      at: events[2].at,
+      ).epochNanoseconds,
       src: "emit",
       device: "2002",
       tag: "555111",
-      raw: startMatChipLine,
     });
   });
 });

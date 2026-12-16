@@ -1,6 +1,7 @@
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import { timeSignalFromEmit } from "../ingest/emit/to_time_signal.ts";
 import { emitTimerSerials, raceCalendarDates } from "../timing/engine.ts";
+import { encodeSignalFrame } from "../timing/signal_binary.ts";
 import {
   compareSignalEvents,
   emitLineToSignalEvent,
@@ -14,7 +15,7 @@ import type { Race, SignalChunk } from "../types.ts";
 import type { R2BucketLike } from "./r2_snapshots.ts";
 import type { StorageBackend } from "./types.ts";
 
-export const DEFAULT_CHUNK_LINES = 500;
+export const DEFAULT_CHUNK_LINES = 1000;
 
 export const rawEmitChunkKey = (raceId: string, name: string): string =>
   `v0/race/${raceId}/raw/emit/${name}`;
@@ -43,11 +44,17 @@ export const getRaceLifecycleStatus = (
 };
 
 /**
- * First 12 hex characters of SHA-256 over UTF-8 text via standard Web Crypto
+ * First 12 hex characters of SHA-256 over UTF-8 text or raw bytes via standard Web Crypto
  * (runtime-agnostic across Cloudflare Workers, Node 24+, browsers, and Go).
  */
-export const sha256Short = async (text: string): Promise<string> => {
-  const bytes = new TextEncoder().encode(text);
+export const sha256Short = async (
+  input: string | Uint8Array,
+): Promise<string> => {
+  const raw = typeof input === "string"
+    ? new TextEncoder().encode(input)
+    : input;
+  const bytes = new Uint8Array(raw.byteLength);
+  bytes.set(raw);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const arr = new Uint8Array(digest);
   let hex = "";
@@ -57,10 +64,12 @@ export const sha256Short = async (text: string): Promise<string> => {
   return hex;
 };
 
+export type SignalChunkFormat = "nte0" | "ndjson";
+
 export const formatChunkName = async (
   seq: number,
-  body: string,
-  ext: "txt" | "ndjson",
+  body: string | Uint8Array,
+  ext: "txt" | SignalChunkFormat,
 ): Promise<string> => {
   const hash = await sha256Short(body);
   return `${String(seq).padStart(6, "0")}-${hash}.${ext}`;
@@ -70,7 +79,6 @@ interface RawEmitEntry {
   ns: bigint;
   seq: bigint;
   rawLine: string;
-  recordedAt?: string;
   serverTimeStamp?: string;
 }
 
@@ -205,7 +213,8 @@ export interface BuiltDualChunk {
   rawName?: string;
   rawBody?: string;
   signalName: string;
-  signalBody: string;
+  signalBody: Uint8Array | string;
+  signalContentType: string;
   lines: number;
   fromNs?: string;
   untilNs?: string;
@@ -248,13 +257,14 @@ const dedicatedStartDevices = (race: Race): Set<string> => {
 };
 
 /**
- * Build paired immutable `raw/emit/*.txt` and nanotime-sorted `signal/*.ndjson`
- * chunks from raw Emit entries + any non-Emit operator/manual events.
+ * Build paired immutable `raw/emit/*.txt` and nanotime-sorted `signal/*.nt0`
+ * (or legacy `.ndjson`) chunks from raw Emit entries + any non-Emit operator/manual events.
  */
 export const buildRaceDualChunks = async (
   race: Race,
   storage: StorageBackend,
   maxLinesPerChunk = DEFAULT_CHUNK_LINES,
+  format: SignalChunkFormat = "nte0",
 ): Promise<BuiltDualChunk[]> => {
   const timeZone = race.active.timeZone || "Europe/Oslo";
   const startDevices = dedicatedStartDevices(race);
@@ -280,7 +290,6 @@ export const buildRaceDualChunks = async (
 
     for (const entry of slice) {
       const ev = emitLineToSignalEvent(entry.rawLine, timeZone, {
-        recordedAt: entry.recordedAt,
         serverTimeStamp: entry.serverTimeStamp,
         fallbackNs: entry.ns,
         includeRawFallback: true,
@@ -296,13 +305,18 @@ export const buildRaceDualChunks = async (
   }
   allEvents.sort(compareSignalEvents);
 
-  // 3. Slice nanotime-sorted interpreted signal events into immutable signal/*.ndjson chunks
+  // 3. Slice nanotime-sorted interpreted signal events into immutable signal/*.nt0 (or .ndjson) chunks
   const out: BuiltDualChunk[] = [];
   for (let i = 0; i < allEvents.length; i += size) {
     const seq = out.length + 1;
     const slice = allEvents.slice(i, i + size);
-    const signalBody = slice.map(stringifyTimeSignal).join("\n") + "\n";
-    const signalName = await formatChunkName(seq, signalBody, "ndjson");
+    const signalBody: Uint8Array | string = format === "nte0"
+      ? encodeSignalFrame(slice, { includeRaw: false })
+      : slice.map(stringifyTimeSignal).join("\n") + "\n";
+    const signalContentType = format === "nte0"
+      ? "application/octet-stream"
+      : "text/plain; charset=utf-8";
+    const signalName = await formatChunkName(seq, signalBody, format);
     const pairedRaw = rawChunks[seq - 1];
     out.push({
       seq,
@@ -311,6 +325,7 @@ export const buildRaceDualChunks = async (
         : {}),
       signalName,
       signalBody,
+      signalContentType,
       lines: slice.length,
       fromNs: slice[0]?.ns.toString(),
       untilNs: slice[slice.length - 1]?.ns.toString(),
@@ -321,16 +336,25 @@ export const buildRaceDualChunks = async (
 };
 
 /**
- * Publish BOTH immutable `raw/emit/*.txt` and `signal/*.ndjson` chunks to R2
+ * Publish BOTH immutable `raw/emit/*.txt` and `signal/*.nt0` chunks to R2
  * and persist the `signal` chunk manifest in `race_signal_chunks`.
  */
 export const publishRaceSignalChunks = async (
   race: Race,
   storage: StorageBackend,
   bucket: R2BucketLike,
-  opts: { maxLinesPerChunk?: number; persistManifest?: boolean } = {},
+  opts: {
+    maxLinesPerChunk?: number;
+    persistManifest?: boolean;
+    format?: SignalChunkFormat;
+  } = {},
 ): Promise<{ chunks: SignalChunk[]; written: string[] }> => {
-  const built = await buildRaceDualChunks(race, storage, opts.maxLinesPerChunk);
+  const built = await buildRaceDualChunks(
+    race,
+    storage,
+    opts.maxLinesPerChunk,
+    opts.format ?? "nte0",
+  );
   const createdAt = new Date().toISOString();
   const written: string[] = [];
 
@@ -349,8 +373,7 @@ export const publishRaceSignalChunks = async (
     const sKey = signalChunkKey(race.id, chunk.signalName);
     await bucket.put(sKey, chunk.signalBody, {
       httpMetadata: {
-        // text/plain enables Cloudflare edge Brotli compression on R2 custom domains
-        contentType: "text/plain; charset=utf-8",
+        contentType: chunk.signalContentType,
         cacheControl: "public, max-age=31536000, immutable",
       },
     });
@@ -407,11 +430,9 @@ export const appendLiveSignalChunk = async (
     const startDevices = dedicatedStartDevices(race);
     rawBody = cleanedRaw.join("\n") + "\n";
     rawName = await formatChunkName(nextSeq, rawBody, "txt");
-    const recordedAt = Temporal.Now.instant();
-    const fallbackNowNs = recordedAt.epochNanoseconds;
+    const fallbackNowNs = Temporal.Now.instant().epochNanoseconds;
     for (const rawLine of cleanedRaw) {
       const ev = emitLineToSignalEvent(rawLine, timeZone, {
-        recordedAt,
         fallbackNs: fallbackNowNs,
         includeRawFallback: true,
         startDevices,
@@ -433,12 +454,12 @@ export const appendLiveSignalChunk = async (
     });
   }
 
-  const signalBody = interpreted.map(stringifyTimeSignal).join("\n") + "\n";
-  const signalName = await formatChunkName(nextSeq, signalBody, "ndjson");
+  const signalBody = encodeSignalFrame(interpreted, { includeRaw: false });
+  const signalName = await formatChunkName(nextSeq, signalBody, "nte0");
 
   await bucket.put(signalChunkKey(race.id, signalName), signalBody, {
     httpMetadata: {
-      contentType: "text/plain; charset=utf-8",
+      contentType: "application/octet-stream",
       cacheControl: "public, max-age=31536000, immutable",
     },
   });
