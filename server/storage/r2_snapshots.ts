@@ -279,7 +279,7 @@ export const serveR2SignalChunk = async (
   if (!bucket || !/^[\w.-]+$/.test(name)) return null;
   const obj = await bucket.get(signalChunkKey(raceId, name));
   if (!obj) return null;
-  if (name.endsWith(".nt0")) {
+  if (/\.nt[a-z]\d$/.test(name)) {
     const body = obj.arrayBuffer ? await obj.arrayBuffer() : obj.body;
     return new Response(body, {
       status: 200,

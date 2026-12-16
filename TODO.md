@@ -121,17 +121,17 @@
 
 ## Binary Timing Signal Encoding
 
-- [x] **Compact binary signal codec** (`server/timing/signal_binary.ts` — `NT0\0`
-      chunked columnar TypedArray frames, zero delta-encoding on `ns`, 2-bit
-      `idMode`: `none`/`seq`/`ulid`/`uuid`, sparse JSON tail for rare ops, `at`
-      dropped on wire & kept in DB `race_events.at`).
+- [x] **Compact binary signal codec** (`server/timing/signal_binary.ts` — `NTE0`
+      chunked columnar TypedArray event frames (`NT<X><V>` family: `NTE0`
+      events, `NTS0` spectator), zero delta-encoding on `ns`, 2-bit `idMode`:
+      `none`/`seq`/`ulid`/`uuid`, sparse JSON tail for rare ops, `at` dropped
+      on wire & kept in DB `race_events.at`).
 - [x] **Chunk & wire integration** (`server/storage/signal_chunks.ts`,
       `r2_snapshots.ts`, `signal_chunks_handler.ts`, `race_machine.ts`,
       `t0api.ts`, `t0-race.ts`, `t0-live.ts`, `remote_cf.ts`, `seed_r2.ts`):
-      publishes `signal/*.nt0` (`application/octet-stream`) with automatic
-      `.ndjson` backwards-compatible read fallback, verbatim `raw/emit/*.txt`
-      cold archive, roundtrip tests, and Flyktningerennet benchmark (`83 KB` raw
-      / `32.9 KB` br-11 / `0.26 ms` 0-copy / `0.89 ms` materialize on Node 26).
+      publishes `signal/*.nte0` (`application/octet-stream`, 1,000 events/chunk)
+      with automatic `.ndjson` backwards-compatible read fallback and verbatim
+      `raw/emit/*.txt` cold archive.
 - [ ] Optional future follow-up: `NTS0` derived spectator stream (`12 B/pass`
       `BigInt64Array` `ns` + `Uint16Array` `bib`) for 10,000+ starter marathons,
       and direct zero-copy `SignalFrameView` consumption inside `reduceRaceState`.

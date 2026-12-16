@@ -14,14 +14,18 @@ import type {
 import { SIGNAL_EVENT_VERSION } from "./signal_event.ts";
 
 /**
- * NT0 — Nanotime Chunked Columnar TypedArray Binary Frame (prototype v0).
+ * NTE0 — Nanotime Chunked Columnar TypedArray Event Frame (variant `E`, v0).
+ *
+ * Magic naming convention: 4 printable ASCII bytes `NT<X><V>`:
+ *   - `NTE0` (`.nte0`) = authoritative TimeSignalEvent frame (v0)
+ *   - `NTS0` (`.nts0`) = derived Spectator pass frame (v0)
  *
  * One atomic `ArrayBuffer` per chunk or live burst so all TypedArray columns
  * share index `i` with zero cross-stream synchronization bugs and zero-copy
  * views (`new BigInt64Array(buf, off, N)`, `new Uint32Array(...)`, etc.).
  *
  * Layout (all multi-byte columns little-endian & naturally aligned):
- *   [0..3]   Magic "NT0\0"
+ *   [0..3]   Magic "NTE0"
  *   [4]      Version (0)
  *   [5]      Flags bitmask:
  *              bits 0..1 (0x03): ID mode:
@@ -44,11 +48,11 @@ import { SIGNAL_EVENT_VERSION } from "./signal_event.ts";
  *   [tail]       sparse JSON array of `[index, extraObj]` for rare/non-hot fields
  */
 
-export const NT0_MAGIC_0 = 0x4e; // 'N'
-export const NT0_MAGIC_1 = 0x54; // 'T'
-export const NT0_MAGIC_2 = 0x30; // '0'
-export const NT0_MAGIC_3 = 0x00;
-export const NT0_VERSION = 0;
+export const NTE0_MAGIC_0 = 0x4e; // 'N'
+export const NTE0_MAGIC_1 = 0x54; // 'T'
+export const NTE0_MAGIC_2 = 0x45; // 'E'
+export const NTE0_MAGIC_3 = 0x30; // '0'
+export const NTE0_VERSION = 0;
 
 export const ID_MODE_MASK = 0x03;
 export const ID_MODE_NONE = 0;
@@ -548,11 +552,11 @@ export const encodeSignalFrame = (
   const u8 = new Uint8Array(buf);
   const dv = new DataView(buf);
 
-  u8[0] = NT0_MAGIC_0;
-  u8[1] = NT0_MAGIC_1;
-  u8[2] = NT0_MAGIC_2;
-  u8[3] = NT0_MAGIC_3;
-  u8[4] = NT0_VERSION;
+  u8[0] = NTE0_MAGIC_0;
+  u8[1] = NTE0_MAGIC_1;
+  u8[2] = NTE0_MAGIC_2;
+  u8[3] = NTE0_MAGIC_3;
+  u8[4] = NTE0_VERSION;
   u8[5] = flags;
   dv.setUint16(6, devices.length, true);
   dv.setUint32(8, n, true);
@@ -593,19 +597,19 @@ export const encodeSignalFrame = (
  */
 export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
   if (bytes.byteLength < HEADER_BYTES) {
-    throw new Error(`NT0 frame too short: ${bytes.byteLength} bytes`);
+    throw new Error(`NTE0 frame too short: ${bytes.byteLength} bytes`);
   }
   if (
-    bytes[0] !== NT0_MAGIC_0 ||
-    bytes[1] !== NT0_MAGIC_1 ||
-    bytes[2] !== NT0_MAGIC_2 ||
-    bytes[3] !== NT0_MAGIC_3
+    bytes[0] !== NTE0_MAGIC_0 ||
+    bytes[1] !== NTE0_MAGIC_1 ||
+    bytes[2] !== NTE0_MAGIC_2 ||
+    bytes[3] !== NTE0_MAGIC_3
   ) {
-    throw new Error("Invalid NT0 magic header");
+    throw new Error("Invalid NTE0 magic header");
   }
   const version = bytes[4];
-  if (version !== NT0_VERSION) {
-    throw new Error(`Unsupported NT0 version: ${version}`);
+  if (version !== NTE0_VERSION) {
+    throw new Error(`Unsupported NTE0 version: ${version}`);
   }
 
   const aligned = (bytes.byteOffset & 7) === 0 ? bytes : bytes.slice();

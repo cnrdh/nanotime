@@ -15,7 +15,7 @@ import type { Race, SignalChunk } from "../types.ts";
 import type { R2BucketLike } from "./r2_snapshots.ts";
 import type { StorageBackend } from "./types.ts";
 
-export const DEFAULT_CHUNK_LINES = 500;
+export const DEFAULT_CHUNK_LINES = 1000;
 
 export const rawEmitChunkKey = (raceId: string, name: string): string =>
   `v0/race/${raceId}/raw/emit/${name}`;
@@ -64,7 +64,7 @@ export const sha256Short = async (
   return hex;
 };
 
-export type SignalChunkFormat = "nt0" | "ndjson";
+export type SignalChunkFormat = "nte0" | "ndjson";
 
 export const formatChunkName = async (
   seq: number,
@@ -264,7 +264,7 @@ export const buildRaceDualChunks = async (
   race: Race,
   storage: StorageBackend,
   maxLinesPerChunk = DEFAULT_CHUNK_LINES,
-  format: SignalChunkFormat = "nt0",
+  format: SignalChunkFormat = "nte0",
 ): Promise<BuiltDualChunk[]> => {
   const timeZone = race.active.timeZone || "Europe/Oslo";
   const startDevices = dedicatedStartDevices(race);
@@ -310,10 +310,10 @@ export const buildRaceDualChunks = async (
   for (let i = 0; i < allEvents.length; i += size) {
     const seq = out.length + 1;
     const slice = allEvents.slice(i, i + size);
-    const signalBody: Uint8Array | string = format === "nt0"
+    const signalBody: Uint8Array | string = format === "nte0"
       ? encodeSignalFrame(slice, { includeRaw: false })
       : slice.map(stringifyTimeSignal).join("\n") + "\n";
-    const signalContentType = format === "nt0"
+    const signalContentType = format === "nte0"
       ? "application/octet-stream"
       : "text/plain; charset=utf-8";
     const signalName = await formatChunkName(seq, signalBody, format);
@@ -353,7 +353,7 @@ export const publishRaceSignalChunks = async (
     race,
     storage,
     opts.maxLinesPerChunk,
-    opts.format ?? "nt0",
+    opts.format ?? "nte0",
   );
   const createdAt = new Date().toISOString();
   const written: string[] = [];
@@ -455,7 +455,7 @@ export const appendLiveSignalChunk = async (
   }
 
   const signalBody = encodeSignalFrame(interpreted, { includeRaw: false });
-  const signalName = await formatChunkName(nextSeq, signalBody, "nt0");
+  const signalName = await formatChunkName(nextSeq, signalBody, "nte0");
 
   await bucket.put(signalChunkKey(race.id, signalName), signalBody, {
     httpMetadata: {

@@ -27,7 +27,7 @@ import {
 
 const DEFAULT_RACE_ID = "01m9vcnt552sxg1jm4hz6r5hbp"; // Flyktningerennet-2026 (4,671 signals)
 const DEFAULT_DB = resolve(import.meta.dirname ?? ".", "../t0.db");
-const CHUNK_SIZE = 500;
+const CHUNK_SIZE = 1000;
 const ITERATIONS = 30;
 
 // --- Avro-style row-oriented zigzag varint encoder/decoder (for apples-to-apples comparison) ---
@@ -436,7 +436,7 @@ const rows: Row[] = [
     }),
   },
   {
-    label: "NT0 Columnar (seq: ns+sub+seq, 18B)",
+    label: "NTE0 Columnar (seq: ns+sub+seq, 18B)",
     bufs: nt0FullBufs,
     encodeMs: timeMs(() => {
       for (const ch of chunksNoRaw) {
@@ -456,7 +456,7 @@ const rows: Row[] = [
     }),
   },
   {
-    label: "NT0 Columnar (ulid128, 30B)",
+    label: "NTE0 Columnar (ulid128, 30B)",
     bufs: nt0UlidBufs,
     encodeMs: timeMs(() => {
       for (const ch of ulidChunks) {
@@ -476,7 +476,7 @@ const rows: Row[] = [
     }),
   },
   {
-    label: "NT0 Columnar (hot: ns+sub, 14B)",
+    label: "NTE0 Columnar (hot: ns+sub, 14B)",
     bufs: nt0HotBufs,
     encodeMs: timeMs(() => {
       for (const ch of chunksNoRaw) {

@@ -135,7 +135,7 @@ describe("R2 per-race snapshots", () => {
     const res = await publishRaceSnapshots(sampleRace, storage, bucket);
     assert.equal(res.signalChunks?.length, 1);
     const sigChunk = res.signalChunks![0];
-    assert.match(sigChunk.name, /^000001-[0-9a-f]{12}\.nt0$/);
+    assert.match(sigChunk.name, /^000001-[0-9a-f]{12}\.nte0$/);
     assert.match(sigChunk.raw ?? "", /^000001-[0-9a-f]{12}\.txt$/);
     assert.deepEqual(res.written.sort(), [
       rawEmitChunkKey(sampleRace.id, sigChunk.raw!),

@@ -77,7 +77,7 @@ export const isValidRaceId = (id: string | undefined): id is string =>
 export const isValidSignalChunkName = (
   name: string | undefined,
 ): name is string =>
-  typeof name === "string" && /^\d{6}-[0-9a-f]{12}\.(nt0|ndjson)$/.test(name);
+  typeof name === "string" && /^\d{6}-[0-9a-f]{12}\.(nt[a-z]\d|ndjson)$/.test(name);
 
 export const isValidRawEmitChunkName = (
   name: string | undefined,

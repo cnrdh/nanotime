@@ -156,7 +156,7 @@ export const readSignalChunkResponse = async (
   res: Response,
 ): Promise<SignalChunkBody | null> => {
   if (!res.ok) return null;
-  if (name.endsWith(".nt0")) {
+  if (/\.nt[a-z]\d$/.test(name)) {
     return new Uint8Array(await res.arrayBuffer());
   }
   return await res.text();

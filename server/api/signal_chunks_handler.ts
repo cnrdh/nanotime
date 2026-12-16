@@ -106,7 +106,7 @@ export const createSignalChunkNdjsonHandler = (storage: StorageBackend) => {
       throw new HTTPException(404, { message: "Signal chunk not found" });
     }
 
-    const requestedFormat = name.endsWith(".ndjson") ? "ndjson" : "nt0";
+    const requestedFormat = name.endsWith(".ndjson") ? "ndjson" : "nte0";
     const built = await buildRaceDualChunks(
       race,
       storage,
