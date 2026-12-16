@@ -123,9 +123,25 @@
 
 - [ ] **Compact binary signal codec** (`server/timing/signal_event.ts` v0
       `TimeSignalEvent` ↔ binary):
-  - Evaluate custom zero-dep binary container (magic + version + interned string
-    table for devices/tags/actors/ids + delta-varint `ns`/`at` + packed op/src
-    frames) vs standard framing (CBOR / MessagePack / Protobuf).
+  - **Chunked columnar TypedArray frame (`NT0` SoA — preferred direction):**
+    pack aligned TypedArray columns inside **one atomic frame per chunk/burst**
+    (avoiding 2-stream index-sync issues during live bursts while allowing
+    zero-copy `BigInt64Array` / `Uint32Array` / `Uint8Array` views directly on
+    the fetched `ArrayBuffer`):
+    - Header: magic `"NT0\0"`, version, flags, `count N`, `baseNs (i64)`,
+      device string table, column offsets.
+    - Hot columns (naturally aligned): `ns` (`BigInt64Array(N)` or delta
+      `Int64`/`Uint32`), `subject` (`Uint32Array(N)` — chip/tag #, bib, or `0`
+      for gate/photocell), `device` (`Uint8Array(N)`), `opSrc` (`Uint8Array(N)`
+      — 4-bit op + 4-bit src + subject-kind flags).
+    - Optional sparse tail for rare/audit fields (`op: "tag" | "flag" | "void" |
+      "raw"`, `id`, `at` delta, `by`, `note`, non-numeric tags).
+    - Optional ultra-lean derived spectator stream (`BigInt64Array` `ns` +
+      `Uint16Array` `bib` + `Uint8Array` `station` + `Uint8Array` `kind`).
+  - Compare against row-oriented formats (Avro / CBOR / MessagePack / Protobuf)
+    and standardized columnar **Apache Arrow IPC** (if DuckDB/Python interop is
+    desired). Note: Avro is row-oriented zigzag varint (no zero-copy
+    TypedArray views, heavier JS runtime).
   - Target smaller wire size and faster browser/Worker decode vs NDJSON
     (Flyktningerennet 4,671-signal baseline: `1,225 KB` raw / `120 KB` br with
     inline `raw`; `716 KB` raw / `48 KB` br without inline `raw`).
