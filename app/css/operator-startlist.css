@@ -311,6 +311,92 @@ t0-startlist-editor {
   font-size: 0.84rem;
 }
 
+.t0-op-dropzone {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 0.45rem;
+  width: 100%;
+  min-height: 6.75rem;
+  padding: 1.15rem 1rem;
+  border-radius: var(--radius);
+  border: 1.5px dashed var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  text-align: center;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.t0-op-dropzone:hover,
+.t0-op-dropzone:focus-within {
+  border-color: var(--ring);
+  background: var(--secondary);
+}
+
+.t0-op-dropzone-dragging {
+  border-color: var(--color-live);
+  background: oklch(0.72 0.14 162 / 10%);
+}
+
+.t0-op-dropzone-loaded {
+  grid-template-columns: auto minmax(0, 1fr);
+  justify-items: start;
+  align-items: center;
+  min-height: 3.4rem;
+  padding: 0.65rem 0.9rem;
+  text-align: left;
+  border-style: solid;
+}
+
+.t0-op-file-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.t0-op-dropzone-icon {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: calc(var(--radius) - 1px);
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 1.05rem;
+}
+
+.t0-op-dropzone:hover .t0-op-dropzone-icon,
+.t0-op-dropzone-dragging .t0-op-dropzone-icon {
+  border-color: var(--ring);
+  color: var(--foreground);
+}
+
+.t0-op-dropzone-meta {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+  font-size: 0.88rem;
+}
+
+.t0-op-dropzone-meta > strong {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .t0-op-report {
   display: grid;
   gap: 0.5rem;

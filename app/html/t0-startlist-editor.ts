@@ -17,6 +17,7 @@ import {
 } from "t0/server/helpers/startlist_import.ts";
 import { apiUrl } from "../helpers/t0api.ts";
 import type { T0RaceContext } from "./context.ts";
+import { t0Icon } from "./icon.ts";
 
 type EditorTab = "add" | "import";
 type ImportFormatMode = "auto" | "csv" | "json";
@@ -187,6 +188,9 @@ export class T0StartlistEditor extends LitElement {
 
   @state()
   accessor #bulkFileName = "";
+
+  @state()
+  accessor #draggingFile = false;
 
   @state()
   accessor #showRawText = false;
@@ -373,10 +377,7 @@ export class T0StartlistEditor extends LitElement {
     };
   }
 
-  async #onFileSelected(e: Event) {
-    const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
+  async #loadFile(file: File) {
     this.#clearMessages();
     this.#bulkFileName = file.name;
     this.#showRawText = false;
@@ -390,8 +391,35 @@ export class T0StartlistEditor extends LitElement {
     } else {
       this.#bulkFormat = "auto";
     }
+  }
+
+  async #onFileSelected(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    await this.#loadFile(file);
     input.value = "";
   }
+
+  #onDragOver = (e: DragEvent) => {
+    e.preventDefault();
+    if (!this.#draggingFile) this.#draggingFile = true;
+  };
+
+  #onDragLeave = (e: DragEvent) => {
+    const current = e.currentTarget as HTMLElement | null;
+    const related = e.relatedTarget as Node | null;
+    if (current && related && current.contains(related)) return;
+    this.#draggingFile = false;
+  };
+
+  #onFileDrop = async (e: DragEvent) => {
+    e.preventDefault();
+    this.#draggingFile = false;
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    await this.#loadFile(file);
+  };
 
   #onDeleteStarter = async () => {
     const raceId = this.race?.id;
@@ -846,34 +874,42 @@ export class T0StartlistEditor extends LitElement {
 
     return html`
       <form class="t0-op-form" @submit="${this.#onSubmitBulk}">
-        <div class="t0-op-fields-grid">
-          <div class="t0-op-field">
-            <label class="t0-op-label">${nb ? "Velg fil (.csv, .json)" : "Choose file (.csv, .json)"}</label>
-            <input
-              type="file"
-              accept=".csv,.json,.txt,text/csv,application/json,text/plain"
-              class="t0-op-file-input"
-              @change="${(e: Event) => void this.#onFileSelected(e)}"
-            />
-          </div>
-
-          <div class="t0-op-field">
-            <label class="t0-op-label">${nb ? "Format" : "Format"}</label>
-            <select
-              name="format"
-              class="t0-op-select"
-              .value="${this.#bulkFormat}"
-              @change="${(e: Event) => {
-                this.#bulkFormat = (e.target as HTMLSelectElement)
-                  .value as ImportFormatMode;
-              }}"
-            >
-              <option value="auto">${nb ? "Auto (CSV / JSON)" : "Auto-detect"}</option>
-              <option value="csv">CSV (, ; tab)</option>
-              <option value="json">JSON</option>
-            </select>
-          </div>
-        </div>
+        <label
+          class="t0-op-dropzone${this.#draggingFile ? " t0-op-dropzone-dragging" : ""}${this.#bulkFileName ? " t0-op-dropzone-loaded" : ""}"
+          @dragenter="${this.#onDragOver}"
+          @dragover="${this.#onDragOver}"
+          @dragleave="${this.#onDragLeave}"
+          @drop="${(e: DragEvent) => void this.#onFileDrop(e)}"
+        >
+          <input
+            type="file"
+            accept=".csv,.json,.txt,text/csv,application/json,text/plain"
+            class="t0-op-file-hidden"
+            @change="${(e: Event) => void this.#onFileSelected(e)}"
+          />
+          <span class="t0-op-dropzone-icon">
+            ${t0Icon(this.#bulkFileName ? "table" : "plus")}
+          </span>
+          ${this.#bulkFileName
+            ? html`
+              <span class="t0-op-dropzone-meta">
+                <strong class="mono">${this.#bulkFileName}</strong>
+                <span class="text-xs text-muted-foreground">
+                  ${nb ? "Slipp ny fil eller klikk for å bytte" : "Drop a new file or click to replace"}
+                </span>
+              </span>
+            `
+            : html`
+              <span class="t0-op-dropzone-meta">
+                <strong>
+                  ${nb
+                    ? "Slipp CSV- eller JSON-fil her, eller klikk for å velge"
+                    : "Drop a CSV or JSON file here, or click to choose"}
+                </strong>
+                <span class="mono text-xs text-muted-foreground">.csv · .json · .txt</span>
+              </span>
+            `}
+        </label>
 
         ${hasInput
           ? html`
