@@ -640,12 +640,19 @@ export const importNsfTimingRace = async ({
     savedResults++;
   }
 
+  const withBib = starters.filter((s) => s.bib !== undefined).length;
+  const withStart = starters.filter((s) => Boolean(s.startplanned)).length;
+  const withTags = starters.filter((s) => s.tags.length > 0).length;
+
   return {
     raceId: race.id,
     name: race.name,
     classes: categories.length,
     groups: groups.length,
     starters: starters.length,
+    withBib,
+    withStart,
+    withTags,
     results: savedResults,
     passes: savedPasses,
   };
