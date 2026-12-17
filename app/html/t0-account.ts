@@ -149,8 +149,8 @@ export class T0Account extends LitElement {
               ? html`<span class="t0-account-org-id mono">${org.id}</span>`
               : null}
           </div>
-          <a href="${href}" class="t0-btn-secondary t0-btn-sm">
-            ${t0Icon("plus", { style: "font-size: 0.85rem;" })}
+          <a href="${href}" class="t0-btn-secondary">
+            ${t0Icon("plus", { style: "font-size: 0.95rem;" })}
             <span>${t("account.createRace", lang)}</span>
           </a>
         </div>

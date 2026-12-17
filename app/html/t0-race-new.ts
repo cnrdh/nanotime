@@ -311,7 +311,7 @@ export class T0RaceNew extends LitElement {
           <t0-topbar-actions class="t0-topbar-right"></t0-topbar-actions>
         </header>
 
-        <main class="t0-page-main t0-page-main-narrow">
+        <main class="t0-page-main">
           <div class="t0-page-nav">
             <a href="/" class="t0-back-link">
               ${t0Icon("arrow-left", { style: "font-size: 0.95rem;" })}
