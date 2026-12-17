@@ -39,6 +39,7 @@ export interface R2BucketLike {
     options?: R2PutOptions,
   ): Promise<unknown>;
   get(key: string): Promise<R2ObjectBodyLike | null>;
+  delete?(keys: string | string[]): Promise<unknown>;
 }
 
 export type RaceSnapshotKind =
@@ -234,6 +235,21 @@ export const publishRaceSnapshots = async (
     written,
     ...(publishedChunks ? { signalChunks: publishedChunks } : {}),
   };
+};
+
+export const deleteRaceSnapshots = async (
+  raceId: string,
+  bucket: R2BucketLike | undefined,
+): Promise<string[]> => {
+  if (!bucket?.delete) return [];
+  const keys: string[] = [
+    raceSnapshotKey(raceId, "meta"),
+    raceSnapshotKey(raceId, "startlist"),
+    raceSnapshotKey(raceId, "times"),
+    raceSnapshotKey(raceId, "live"),
+  ];
+  await bucket.delete(keys);
+  return keys;
 };
 
 export const serveR2Snapshot = async (

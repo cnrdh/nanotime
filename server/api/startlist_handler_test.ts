@@ -739,4 +739,84 @@ describe("Startlist API & Client Integration", () => {
     assert.equal(canEditRace(makeUser("operator", ["org_a"]), race), true);
     assert.equal(canEditRace(makeUser("admin", []), race), true);
   });
+
+  it("accepts identical re-uploads as no-conflict (unchanged) while still flagging differing bibs as 409", async () => {
+    const { storage, race, cookies, req } = await createTestHarness("upcoming");
+    const url = `/api/race/${race.id}/athletes`;
+
+    const csv1 = [
+      "bib,gn,fn,startplanned,cat,club,emiTag",
+      "101,Ada,Lovelace,10:00:00,K Senior,Tromsø SK,4383071",
+      "102,Grace,Hopper,10:00:30,K Senior,Kvaløysletta,4383072",
+    ].join("\n");
+
+    // 1. Initial upload -> 201 (added: 2, unchanged: 0)
+    const first = await req("POST", url, {
+      cookie: cookies.opA,
+      body: { format: "csv", text: csv1 },
+    });
+    assert.equal(first.status, 201);
+    const firstJson = (await first.json()) as {
+      ok: boolean;
+      added: number;
+      unchanged: number;
+      athletes: Starter[];
+    };
+    assert.equal(firstJson.added, 2);
+    assert.equal(firstJson.unchanged, 0);
+
+    // 2. Exact re-upload of identical file -> 200 (added: 0, unchanged: 2, no duplicate rows)
+    const replay = await req("POST", url, {
+      cookie: cookies.opA,
+      body: { format: "csv", text: csv1 },
+    });
+    assert.equal(replay.status, 200);
+    const replayJson = (await replay.json()) as {
+      ok: boolean;
+      added: number;
+      unchanged: number;
+      athletes: Starter[];
+    };
+    assert.equal(replayJson.ok, true);
+    assert.equal(replayJson.added, 0);
+    assert.equal(replayJson.unchanged, 2);
+    assert.equal(replayJson.athletes.length, 0);
+    assert.equal((await storage.listRaceAthletes(race.id)).length, 2);
+
+    // 3. Re-upload with identical existing + 1 brand-new + 1 intra-batch identical duplicate -> 201 (added: 1, unchanged: 3)
+    const csv2 = [
+      csv1,
+      "103,Margaret,Hamilton,10:01:00,K Senior,Tromsø SK,4383073",
+      "103,Margaret,Hamilton,10:01:00,K Senior,Tromsø SK,4383073",
+    ].join("\n");
+    const mixed = await req("POST", url, {
+      cookie: cookies.opA,
+      body: { format: "csv", text: csv2 },
+    });
+    assert.equal(mixed.status, 201);
+    const mixedJson = (await mixed.json()) as {
+      ok: boolean;
+      added: number;
+      unchanged: number;
+      athletes: Starter[];
+    };
+    assert.equal(mixedJson.added, 1);
+    assert.equal(mixedJson.unchanged, 3);
+    assert.equal(mixedJson.athletes[0].bib, 103);
+    assert.equal((await storage.listRaceAthletes(race.id)).length, 3);
+
+    // 4. Re-upload where bib 101 has a changed club -> STILL 409 DUPLICATE_BIB
+    const csvChanged = [
+      "bib,gn,fn,startplanned,cat,club,emiTag",
+      "101,Ada,Lovelace,10:00:00,K Senior,Changed Club,4383071",
+      "104,Katherine,Johnson,10:01:30,K Senior,Tromsø SK,4383074",
+    ].join("\n");
+    const conflict = await req("POST", url, {
+      cookie: cookies.opA,
+      body: { format: "csv", text: csvChanged },
+    });
+    assert.equal(conflict.status, 409);
+    // Atomic: bib 104 must NOT have been persisted
+    assert.equal((await storage.listRaceAthletes(race.id)).length, 3);
+  });
 });

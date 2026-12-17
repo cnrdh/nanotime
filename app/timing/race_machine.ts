@@ -139,6 +139,7 @@ export class RaceStateMachine {
   #timer: ReturnType<typeof setTimeout> | null = null;
   #abort: AbortController | null = null;
   #inFlight = false;
+  #inFlightPromise: Promise<number> | null = null;
   #stopped = false;
   #quietTicks = 0;
   #fetchers: RaceMachineFetchers | null = null;
@@ -595,62 +596,143 @@ export class RaceStateMachine {
     const ac = new AbortController();
     this.#abort = ac;
 
-    try {
-      let added = 0;
+    const run = async (): Promise<number> => {
+      try {
+        let added = 0;
 
-      // Completed races hydrate directly from meta.json's immutable chunk manifest
-      // (0 Worker invocations, 0 D1 reads, 0 polling!)
-      if (
-        !this.hydrated &&
-        this.phase === "completed" &&
-        Array.isArray(this.race.signalChunks) &&
-        this.race.signalChunks.length > 0
-      ) {
-        const { added: chunkAdded, hadFailure } = await this.#loadChunks(
-          this.race.signalChunks,
-          fetchers,
-          ac.signal,
-        );
-        added += chunkAdded;
-        if (!hadFailure) {
-          this.hydrated = true;
-          this.connected = true;
-        } else {
-          this.connected = false;
-        }
-        this.#notify();
-        return added;
-      }
-
-      const manifest = await fetchers.fetchChunkManifest(
-        this.race.id,
-        this.lastChunkSeq,
-        ac.signal,
-      );
-
-      if (manifest) {
-        this.phase = manifest.status;
-        let hadFailure = false;
-        if (manifest.chunks.length > 0) {
-          const res = await this.#loadChunks(
-            manifest.chunks,
+        // Completed races hydrate directly from meta.json's immutable chunk manifest
+        // (0 Worker invocations, 0 D1 reads, 0 polling!)
+        if (
+          !this.hydrated &&
+          this.phase === "completed" &&
+          Array.isArray(this.race.signalChunks) &&
+          this.race.signalChunks.length > 0
+        ) {
+          const { added: chunkAdded, hadFailure } = await this.#loadChunks(
+            this.race.signalChunks,
             fetchers,
             ac.signal,
           );
-          added += res.added;
-          hadFailure = res.hadFailure;
-        } else if (!this.hydrated && this.lastChunkSeq === 0) {
-          added += await this.#loadLegacyFallbacks(fetchers, ac.signal);
+          added += chunkAdded;
+          if (!hadFailure) {
+            this.hydrated = true;
+            this.connected = true;
+          } else {
+            this.connected = false;
+          }
+          this.#notify();
+          return added;
         }
-        this.connected = !hadFailure;
-        if (!hadFailure) {
-          this.hydrated = true;
-        }
-        this.#notify();
-        return added;
-      }
 
-      if (!this.hydrated) {
+        const manifest = await fetchers.fetchChunkManifest(
+          this.race.id,
+          this.lastChunkSeq,
+          ac.signal,
+        );
+
+        if (manifest) {
+          this.phase = manifest.status;
+          let hadFailure = false;
+          if (manifest.chunks.length > 0) {
+            const res = await this.#loadChunks(
+              manifest.chunks,
+              fetchers,
+              ac.signal,
+            );
+            added += res.added;
+            hadFailure = res.hadFailure;
+          } else if (!this.hydrated && this.lastChunkSeq === 0) {
+            added += await this.#loadLegacyFallbacks(fetchers, ac.signal);
+          }
+          this.connected = !hadFailure;
+          if (!hadFailure) {
+            this.hydrated = true;
+          }
+          this.#notify();
+          return added;
+        }
+
+        if (!this.hydrated) {
+          const legacyAdded = await this.#loadLegacyFallbacks(fetchers, ac.signal);
+          if (legacyAdded > 0) {
+            this.connected = true;
+            this.hydrated = true;
+            this.#notify();
+            return legacyAdded;
+          }
+        }
+
+        this.connected = false;
+        this.#notify();
+        return 0;
+      } catch (err) {
+        if ((err as { name?: string })?.name !== "AbortError") {
+          this.connected = false;
+          this.#notify();
+        }
+        return 0;
+      } finally {
+        this.#inFlight = false;
+        this.#inFlightPromise = null;
+        if (this.#abort === ac) this.#abort = null;
+      }
+    };
+
+    this.#inFlightPromise = run();
+    return this.#inFlightPromise;
+  }
+
+  /**
+   * Forces a fresh manifest fetch from seq 0 regardless of race phase
+   * (`upcoming`, `live`, or already-hydrated `completed`). Used after an
+   * explicit operator sync (`POST /api/race/:id/sync`) so newly ingested Emit
+   * passes or rebuilt chunks appear immediately without a page reload.
+   */
+  async refreshFromServer(): Promise<number> {
+    if (this.#stopped || !this.#fetchers) return 0;
+    if (this.#inFlight && this.#inFlightPromise) {
+      await this.#inFlightPromise.catch(() => 0);
+      if (this.#stopped || !this.#fetchers) return 0;
+    }
+    if (this.#inFlight) return 0;
+
+    const fetchers = this.#fetchers;
+    this.#inFlight = true;
+    const ac = new AbortController();
+    this.#abort = ac;
+
+    const run = async (): Promise<number> => {
+      try {
+        let added = 0;
+        const manifest = await fetchers.fetchChunkManifest(
+          this.race.id,
+          0,
+          ac.signal,
+        );
+        if (manifest) {
+          this.phase = manifest.status;
+          let hadFailure = false;
+          if (manifest.chunks.length > 0) {
+            const res = await this.#loadChunks(
+              manifest.chunks,
+              fetchers,
+              ac.signal,
+            );
+            added += res.added;
+            hadFailure = res.hadFailure;
+          } else {
+            added += await this.#loadLegacyFallbacks(fetchers, ac.signal);
+          }
+          this.connected = !hadFailure;
+          if (!hadFailure) {
+            this.hydrated = true;
+          }
+          if (added > 0) {
+            this.#quietTicks = 0;
+          }
+          this.#notify();
+          return added;
+        }
         const legacyAdded = await this.#loadLegacyFallbacks(fetchers, ac.signal);
         if (legacyAdded > 0) {
           this.connected = true;
@@ -658,21 +740,22 @@ export class RaceStateMachine {
           this.#notify();
           return legacyAdded;
         }
+        return 0;
+      } catch (err) {
+        if ((err as { name?: string })?.name !== "AbortError") {
+          this.connected = false;
+          this.#notify();
+        }
+        return 0;
+      } finally {
+        this.#inFlight = false;
+        this.#inFlightPromise = null;
+        if (this.#abort === ac) this.#abort = null;
       }
+    };
 
-      this.connected = false;
-      this.#notify();
-      return 0;
-    } catch (err) {
-      if ((err as { name?: string })?.name !== "AbortError") {
-        this.connected = false;
-        this.#notify();
-      }
-      return 0;
-    } finally {
-      this.#inFlight = false;
-      if (this.#abort === ac) this.#abort = null;
-    }
+    this.#inFlightPromise = run();
+    return this.#inFlightPromise;
   }
 
   #nextPollDelayMs(): number {
@@ -735,6 +818,7 @@ export class RaceStateMachine {
     this.#abort?.abort();
     this.#abort = null;
     this.#inFlight = false;
+    this.#inFlightPromise = null;
     if (this.#onVisibilityChange && typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", this.#onVisibilityChange);
       this.#onVisibilityChange = null;

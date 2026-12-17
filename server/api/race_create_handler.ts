@@ -1,9 +1,6 @@
 import type { Context } from "hono";
 import { genId } from "../helpers/id.ts";
-import {
-  publishRaceSnapshots,
-  type R2BucketLike,
-} from "../storage/r2_snapshots.ts";
+import type { R2BucketLike } from "../storage/r2_snapshots.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import type { Org, Race } from "../types.ts";
 import {
@@ -153,7 +150,7 @@ const findRaceEmbeddedOrgById = async (
 export const createRaceCreateHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
-  r2?: R2BucketLike,
+  _r2?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     assertSameOriginMutation(c, { requireJson: true });
@@ -257,6 +254,7 @@ export const createRaceCreateHandler = (
     const raceOrg = publicOrg(targetOrg);
     const race: Race = {
       id: genId(),
+      public: false,
       name,
       where: {
         venue: targetOrg.venues?.[0] ?? { name: "" },
@@ -273,13 +271,8 @@ export const createRaceCreateHandler = (
 
     await storage.saveRace(race);
 
-    if (r2) {
-      await publishRaceSnapshots(race, storage, r2, {
-        only: ["meta", "startlist"],
-        persistManifest: false,
-      });
-    }
-
+    // Newly created races start offline (public: false) and are NOT published
+    // to public R2 until an operator explicitly publishes them.
     return c.json({ ok: true, race }, 201);
   };
 };

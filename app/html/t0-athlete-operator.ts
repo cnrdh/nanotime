@@ -5,14 +5,16 @@ import type { Starter, StarterStatusFlag } from "t0/server/types.ts";
 import type { TimeSignalEvent } from "t0/server/timing/signal_event.ts";
 import type { T0RaceContext } from "./context.ts";
 import type { AthleteAuditEntry } from "../timing/race_machine.ts";
+import { t0Icon, type IconName } from "./icon.ts";
 import {
   clockStringToEpochNs,
   collectRaceStations,
   formatNsClock,
-  normalizeStatusFlagInput,
   nowClockString,
   postRaceSignal,
 } from "../helpers/operator_signal.ts";
+
+type AthleteOpTask = "flag" | "chips" | "pass" | "start" | "audit";
 
 const STATUS_FLAGS: readonly StarterStatusFlag[] = [
   "DNS",
@@ -21,6 +23,83 @@ const STATUS_FLAGS: readonly StarterStatusFlag[] = [
   "LPD",
   "FIN",
 ];
+
+const copy = (lang: string) => {
+  const isNo = lang === "nb" || lang === "nn" || lang === "no";
+  return isNo
+    ? {
+      panelTitle: "Operatørhandlinger",
+      badge: "Operatør",
+      flagTitle: "Sett statusflagg",
+      flagNone: "Ingen",
+      clear: "Fjern",
+      chipsTitle: "Administrer brikker (emiTag)",
+      noChips: "Ingen brikker koblet",
+      linkChipLabel: "Koble brikke-ID",
+      linkChipPlaceholder: "f.eks. 4100007",
+      link: "Koble",
+      remove: "Fjern",
+      passTitle: "Registrer manuell / kameratid",
+      passSummary: "Mål eller mellomtid",
+      station: "Stasjon",
+      source: "Kilde",
+      clock: "Klokkeslett (TT:MM:SS.sss)",
+      nowPlaceholder: "Nå hvis tom",
+      now: "Nå",
+      noteOptional: "Merknad (valgfri)",
+      notePassPlaceholder: "Målfoto…",
+      recordPass: "Registrer tid",
+      startTitle: "Overstyr starttid",
+      startPlanned: "Planlagt",
+      noteStartPlaceholder: "Årsak…",
+      setStart: "Sett starttid",
+      auditTitle: "Signalhistorikk og annullering",
+      auditCount: (n: number) =>
+        n === 0 ? "Ingen hendelser" : n === 1 ? "1 hendelse" : `${n} hendelser`,
+      noAudit: "Ingen registrerte signaler ennå.",
+      voidBtn: "Annuller",
+      voided: "annullert",
+      errTagRequired: "Skriv inn brikke-ID for å koble.",
+      errStartClock: "Ugyldig starttid (forventet TT:MM:SS eller TT:MM:SS.sss).",
+      errPassClock: "Ugyldig klokkeslett (forventet TT:MM:SS eller TT:MM:SS.sss).",
+    }
+    : {
+      panelTitle: "Operator actions",
+      badge: "Operator",
+      flagTitle: "Set status flag",
+      flagNone: "None",
+      clear: "Clear",
+      chipsTitle: "Manage chips (emiTag)",
+      noChips: "No chips linked",
+      linkChipLabel: "Link chip / tag ID",
+      linkChipPlaceholder: "e.g. 4100007",
+      link: "Link",
+      remove: "Remove",
+      passTitle: "Record manual / camera time",
+      passSummary: "Finish or split",
+      station: "Station",
+      source: "Source",
+      clock: "Clock (HH:MM:SS.sss)",
+      nowPlaceholder: "Now if blank",
+      now: "Now",
+      noteOptional: "Note (optional)",
+      notePassPlaceholder: "Photo finish…",
+      recordPass: "Record time",
+      startTitle: "Override start time",
+      startPlanned: "Planned",
+      noteStartPlaceholder: "Reason…",
+      setStart: "Set start",
+      auditTitle: "Signal history & void",
+      auditCount: (n: number) =>
+        n === 0 ? "No events" : n === 1 ? "1 event" : `${n} events`,
+      noAudit: "No audit signals recorded yet.",
+      voidBtn: "Void",
+      voided: "voided",
+      errTagRequired: "Enter a chip / tag ID to link.",
+      errStartClock: "Invalid start time (expected HH:MM:SS or HH:MM:SS.sss).",
+      errPassClock: "Invalid pass time (expected HH:MM:SS or HH:MM:SS.sss).",
+    };
+};
 
 const formatAuditSummary = (ev: TimeSignalEvent): string => {
   switch (ev.op) {
@@ -59,13 +138,13 @@ export class T0AthleteOperator extends LitElement {
   accessor lang = "nb";
 
   @state()
+  accessor #activeTask: AthleteOpTask | null = null;
+
+  @state()
   accessor #busy = false;
 
   @state()
   accessor #error = "";
-
-  @state()
-  accessor #flagAlias = "";
 
   @state()
   accessor #tagInput = "";
@@ -98,8 +177,8 @@ export class T0AthleteOperator extends LitElement {
     const athId = this.athlete?.id ?? "";
     if (athId !== this.#lastAthleteId) {
       this.#lastAthleteId = athId;
+      this.#activeTask = null;
       this.#error = "";
-      this.#flagAlias = "";
       this.#tagInput = "";
       this.#startNote = "";
       this.#passNote = "";
@@ -114,6 +193,11 @@ export class T0AthleteOperator extends LitElement {
         ? "finish"
         : (stations[0]?.value ?? "finish");
     }
+  }
+
+  #toggleTask(task: AthleteOpTask) {
+    this.#error = "";
+    this.#activeTask = this.#activeTask === task ? null : task;
   }
 
   async #sendSignal(body: Record<string, unknown>): Promise<boolean> {
@@ -145,42 +229,13 @@ export class T0AthleteOperator extends LitElement {
     });
   }
 
-  async #submitFlagAlias(e: SubmitEvent) {
-    e.preventDefault();
-    if (!this.athlete?.id) return;
-    const raw = this.#flagAlias.trim();
-    if (!raw) return;
-    const upper = raw.toUpperCase();
-    if (upper === "CLEAR" || upper === "NULL") {
-      const ok = await this.#sendSignal({
-        op: "flag",
-        athleteId: this.athlete.id,
-        status: null,
-        src: "operator",
-      });
-      if (ok) this.#flagAlias = "";
-      return;
-    }
-    const normalized = normalizeStatusFlagInput(raw);
-    if (!normalized) {
-      this.#error = "Flag must be DNS, DNF, DSQ, LPD, FIN (or COM)";
-      return;
-    }
-    const ok = await this.#sendSignal({
-      op: "flag",
-      athleteId: this.athlete.id,
-      status: normalized,
-      src: "operator",
-    });
-    if (ok) this.#flagAlias = "";
-  }
-
   async #addTag(e: SubmitEvent) {
     e.preventDefault();
     if (!this.athlete?.id) return;
+    const msg = copy(this.lang);
     const tag = this.#tagInput.trim();
     if (!tag) {
-      this.#error = "Enter a chip / tag ID to link";
+      this.#error = msg.errTagRequired;
       return;
     }
     const ok = await this.#sendSignal({
@@ -205,9 +260,10 @@ export class T0AthleteOperator extends LitElement {
   async #submitStartOverride(e: SubmitEvent) {
     e.preventDefault();
     if (!this.athlete?.id || !this.race) return;
+    const msg = copy(this.lang);
     const ns = clockStringToEpochNs(this.#startClock, this.race);
     if (!ns) {
-      this.#error = "Invalid start time (expected HH:MM:SS or HH:MM:SS.sss)";
+      this.#error = msg.errStartClock;
       return;
     }
     const note = this.#startNote.trim();
@@ -225,11 +281,12 @@ export class T0AthleteOperator extends LitElement {
   async #submitPass(e: SubmitEvent) {
     e.preventDefault();
     if (!this.athlete?.id || !this.race) return;
+    const msg = copy(this.lang);
     const tz = this.race.active?.timeZone || "Europe/Oslo";
     const clock = this.#passClock.trim() || nowClockString(tz);
     const ns = clockStringToEpochNs(clock, this.race);
     if (!ns) {
-      this.#error = "Invalid pass time (expected HH:MM:SS or HH:MM:SS.sss)";
+      this.#error = msg.errPassClock;
       return;
     }
     const note = this.#passNote.trim();
@@ -257,11 +314,46 @@ export class T0AthleteOperator extends LitElement {
     });
   }
 
+  #renderTaskCard(opts: {
+    task: AthleteOpTask;
+    icon: IconName;
+    title: string;
+    summary: string;
+    body: () => unknown;
+  }) {
+    const isOpen = this.#activeTask === opts.task;
+    return html`
+      <div class="t0-oplive-task${isOpen ? " t0-oplive-task-open" : ""}">
+        <button
+          type="button"
+          class="t0-oplive-task-trigger"
+          aria-expanded="${isOpen}"
+          @click="${() => this.#toggleTask(opts.task)}"
+        >
+          <span class="t0-oplive-task-icon">${t0Icon(opts.icon)}</span>
+          <span class="t0-oplive-task-meta">
+            <span class="t0-oplive-task-title">${opts.title}</span>
+            ${opts.summary
+              ? html`<span class="t0-oplive-task-summary mono">${opts.summary}</span>`
+              : null}
+          </span>
+          <span class="t0-oplive-task-chevron" aria-hidden="true">
+            ${t0Icon("chevron-down")}
+          </span>
+        </button>
+        ${isOpen
+          ? html`<div class="t0-oplive-task-body">${opts.body()}</div>`
+          : null}
+      </div>
+    `;
+  }
+
   override render() {
     const ath = this.athlete;
     const race = this.race;
     if (!ath || !race?.id) return null;
 
+    const msg = copy(this.lang);
     const tz = race.active?.timeZone || "Europe/Oslo";
     const machine = race.machine;
     const liveAth = machine?.getAthlete(ath.id) ?? ath;
@@ -271,329 +363,350 @@ export class T0AthleteOperator extends LitElement {
     const auditEntries: AthleteAuditEntry[] =
       machine?.getAthleteAuditEntries(ath.id) ?? [];
 
+    const chipsSummary = tags.length > 0
+      ? tags.map((tag) => `#${tag}`).join(" · ")
+      : "";
+    const startSummary = liveAth.start !== undefined && liveAth.start !== null
+      ? formatNsClock(liveAth.start, tz)
+      : (liveAth.startplanned || "");
+    const latestPass = auditEntries.find((e) => !e.voided && e.event.op === "pass");
+    const passSummary = liveAth.finish !== undefined && liveAth.finish !== null
+      ? formatNsClock(liveAth.finish, tz)
+      : latestPass
+      ? formatNsClock(latestPass.event.ns, tz)
+      : "";
+    const auditSummary = auditEntries.length > 0
+      ? `${msg.auditCount(auditEntries.length)} · ${formatNsClock(auditEntries[0].event.ns, tz)}`
+      : "";
+
     return html`
-      <section class="t0-oplive-panel" aria-label="Operator actions">
+      <section class="t0-oplive-panel" aria-label="${msg.panelTitle}">
         <div class="t0-oplive-header">
-          <h3 class="t0-oplive-title">Operator Actions</h3>
-          <span class="t0-oplive-badge">Operator</span>
+          <h3 class="t0-oplive-title">${msg.panelTitle}</h3>
+          <span class="t0-oplive-badge">${msg.badge}</span>
         </div>
 
         ${this.#error
           ? html`<p class="t0-oplive-error" role="alert">${this.#error}</p>`
           : null}
 
-        <!-- 1. Status Flags -->
-        <div class="t0-oplive-section">
-          <span class="t0-oplive-label">Status Flag</span>
-          <div class="t0-oplive-flags-grid">
-            ${STATUS_FLAGS.map((flag) =>
-              html`
-                <button
-                  type="button"
-                  class="t0-oplive-btn"
-                  aria-pressed="${currentStatus === flag}"
-                  ?disabled="${this.#busy}"
-                  @click="${() => this.#setFlag(flag)}"
-                >
-                  ${flag}
-                </button>
-              `
-            )}
-            <button
-              type="button"
-              class="t0-oplive-btn"
-              ?disabled="${this.#busy}"
-              @click="${() => this.#setFlag(null)}"
-            >
-              Clear
-            </button>
-          </div>
-          <form class="t0-oplive-alias-row" @submit="${this.#submitFlagAlias}">
-            <div class="t0-oplive-field">
-              <label class="t0-oplive-field-label" for="t0-op-flag-alias">
-                Flag / alias (COM → FIN)
-              </label>
-              <input
-                id="t0-op-flag-alias"
-                type="text"
-                class="t0-oplive-input t0-oplive-input-mono"
-                placeholder="DNS / DNF / DSQ / LPD / FIN / COM"
-                .value="${this.#flagAlias}"
-                @input="${(e: InputEvent) => {
-                  this.#flagAlias = (e.target as HTMLInputElement).value;
-                }}"
-              />
-            </div>
-            <button
-              type="submit"
-              class="t0-oplive-btn"
-              ?disabled="${this.#busy}"
-            >
-              Apply
-            </button>
-          </form>
-        </div>
-
-        <!-- 2. Chip / Tag Link & Remove -->
-        <div class="t0-oplive-section">
-          <span class="t0-oplive-label">Chips / Tags</span>
-          ${tags.length > 0
-            ? html`
-              <div class="t0-oplive-tag-list">
-                ${tags.map((tag) =>
+        <div class="t0-oplive-tasks">
+          <!-- 1. Set status flag -->
+          ${this.#renderTaskCard({
+            task: "flag",
+            icon: "flag",
+            title: msg.flagTitle,
+            summary: currentStatus ?? "",
+            body: () => html`
+              <div class="t0-oplive-flags-grid">
+                ${STATUS_FLAGS.map((flag) =>
                   html`
-                    <div class="t0-oplive-tag-row">
-                      <span class="t0-oplive-tag-pill mono" title="${tag}">
-                        #${tag}
-                      </span>
-                      <button
-                        type="button"
-                        class="t0-oplive-btn-danger"
-                        ?disabled="${this.#busy}"
-                        @click="${() => this.#removeTag(tag)}"
-                      >
-                        Remove
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      class="t0-oplive-btn"
+                      aria-pressed="${currentStatus === flag}"
+                      ?disabled="${this.#busy}"
+                      @click="${() => this.#setFlag(flag)}"
+                    >
+                      ${flag}
+                    </button>
                   `
                 )}
-              </div>
-            `
-            : html`
-              <span class="text-xs text-muted-foreground">No chips linked</span>
-            `}
-          <form class="t0-oplive-inline-2" @submit="${this.#addTag}">
-            <div class="t0-oplive-field">
-              <label class="t0-oplive-field-label" for="t0-op-tag-add">
-                Link chip / tag
-              </label>
-              <input
-                id="t0-op-tag-add"
-                type="text"
-                class="t0-oplive-input t0-oplive-input-mono"
-                placeholder="e.g. 4100007"
-                .value="${this.#tagInput}"
-                @input="${(e: InputEvent) => {
-                  this.#tagInput = (e.target as HTMLInputElement).value;
-                }}"
-              />
-            </div>
-            <button
-              type="submit"
-              class="t0-oplive-btn-primary"
-              ?disabled="${this.#busy}"
-            >
-              Link
-            </button>
-          </form>
-        </div>
-
-        <!-- 3. Override Start Time -->
-        <form class="t0-oplive-section" @submit="${this.#submitStartOverride}">
-          <span class="t0-oplive-label">Override Start Time</span>
-          <div class="t0-oplive-start-grid">
-            <div class="t0-oplive-field">
-              <label class="t0-oplive-field-label" for="t0-op-start-clock">
-                Clock (HH:MM:SS.sss)
-              </label>
-              <div class="t0-oplive-clock-group">
-                <input
-                  id="t0-op-start-clock"
-                  type="text"
-                  class="t0-oplive-input t0-oplive-input-mono"
-                  placeholder="HH:MM:SS.sss"
-                  .value="${this.#startClock}"
-                  @input="${(e: InputEvent) => {
-                    this.#startClock = (e.target as HTMLInputElement).value;
-                  }}"
-                />
                 <button
                   type="button"
                   class="t0-oplive-btn"
-                  ?disabled="${this.#busy}"
-                  @click="${() => {
-                    this.#startClock = nowClockString(tz);
-                  }}"
+                  ?disabled="${this.#busy || currentStatus === null}"
+                  @click="${() => this.#setFlag(null)}"
                 >
-                  Now
+                  ${msg.clear}
                 </button>
               </div>
-            </div>
-            <div class="t0-oplive-field">
-              <label class="t0-oplive-field-label" for="t0-op-start-note">
-                Note (optional)
-              </label>
-              <input
-                id="t0-op-start-note"
-                type="text"
-                class="t0-oplive-input"
-                placeholder="Reason…"
-                .value="${this.#startNote}"
-                @input="${(e: InputEvent) => {
-                  this.#startNote = (e.target as HTMLInputElement).value;
-                }}"
-              />
-            </div>
-            <button
-              type="submit"
-              class="t0-oplive-btn-primary"
-              ?disabled="${this.#busy}"
-            >
-              Set Start
-            </button>
-          </div>
-        </form>
+            `,
+          })}
 
-        <!-- 4. Manual / Camera Finish or Split -->
-        <form class="t0-oplive-section" @submit="${this.#submitPass}">
-          <span class="t0-oplive-label">Manual / Camera Finish or Split</span>
-          <div class="t0-oplive-pass-grid">
-            <div class="t0-oplive-field">
-              <label class="t0-oplive-field-label" for="t0-op-pass-station">
-                Station
-              </label>
-              <select
-                id="t0-op-pass-station"
-                class="t0-oplive-select"
-                .value="${this.#passStation}"
-                @change="${(e: Event) => {
-                  this.#passStation = (e.target as HTMLSelectElement).value;
-                }}"
-              >
-                ${stations.map((s) =>
-                  html`<option value="${s.value}">${s.label}</option>`
-                )}
-              </select>
-            </div>
-            <div class="t0-oplive-field">
-              <label class="t0-oplive-field-label" for="t0-op-pass-src">
-                Source
-              </label>
-              <select
-                id="t0-op-pass-src"
-                class="t0-oplive-select"
-                .value="${this.#passSrc}"
-                @change="${(e: Event) => {
-                  const val = (e.target as HTMLSelectElement).value;
-                  this.#passSrc = val === "camera" ? "camera" : "manual";
-                }}"
-              >
-                <option value="manual">manual</option>
-                <option value="camera">camera</option>
-              </select>
-            </div>
-            <div class="t0-oplive-field">
-              <label class="t0-oplive-field-label" for="t0-op-pass-clock">
-                Clock (HH:MM:SS.sss)
-              </label>
-              <div class="t0-oplive-clock-group">
-                <input
-                  id="t0-op-pass-clock"
-                  type="text"
-                  class="t0-oplive-input t0-oplive-input-mono"
-                  placeholder="Now if blank"
-                  .value="${this.#passClock}"
-                  @input="${(e: InputEvent) => {
-                    this.#passClock = (e.target as HTMLInputElement).value;
-                  }}"
-                />
-                <button
-                  type="button"
-                  class="t0-oplive-btn"
-                  ?disabled="${this.#busy}"
-                  @click="${() => {
-                    this.#passClock = nowClockString(tz);
-                  }}"
-                >
-                  Now
-                </button>
-              </div>
-            </div>
-            <div class="t0-oplive-field">
-              <label class="t0-oplive-field-label" for="t0-op-pass-note">
-                Note (optional)
-              </label>
-              <input
-                id="t0-op-pass-note"
-                type="text"
-                class="t0-oplive-input"
-                placeholder="Photo finish…"
-                .value="${this.#passNote}"
-                @input="${(e: InputEvent) => {
-                  this.#passNote = (e.target as HTMLInputElement).value;
-                }}"
-              />
-            </div>
-            <button
-              type="submit"
-              class="t0-oplive-btn-primary"
-              ?disabled="${this.#busy}"
-            >
-              Record Pass
-            </button>
-          </div>
-        </form>
-
-        <!-- 5. Audit Log & Void -->
-        <div class="t0-oplive-section">
-          <span class="t0-oplive-label">
-            Signal Audit (${auditEntries.length})
-          </span>
-          ${auditEntries.length === 0
-            ? html`
-              <span class="text-xs text-muted-foreground">
-                No audit signals recorded yet
-              </span>
-            `
-            : html`
-              <div class="t0-oplive-audit-list">
-                ${auditEntries.map(({ event, voided }) => {
-                  const canVoid = !voided &&
-                    (event.op === "pass" ||
-                      event.op === "start" ||
-                      event.op === "tag" ||
-                      event.op === "flag");
-                  return html`
-                    <div
-                      class="t0-oplive-audit-row mono ${voided
-                        ? "t0-oplive-audit-row-voided"
-                        : ""}"
-                      title="${[event.src, event.by, event.note, event.id]
-                        .filter(Boolean)
-                        .join(" · ")}"
-                    >
-                      <span>${formatNsClock(event.ns, tz)}</span>
-                      <span class="t0-oplive-op-pill">${event.op}</span>
-                      <span
-                        class="text-muted-foreground"
-                        style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
-                      >
-                        ${formatAuditSummary(event)}
-                      </span>
-                      <span class="text-xs text-muted-foreground">
-                        ${event.by ?? event.src}
-                      </span>
-                      ${canVoid
-                        ? html`
+          <!-- 2. Manage chips (emiTag) -->
+          ${this.#renderTaskCard({
+            task: "chips",
+            icon: "building-broadcast-tower",
+            title: msg.chipsTitle,
+            summary: chipsSummary,
+            body: () => html`
+              ${tags.length > 0
+                ? html`
+                  <div class="t0-oplive-tag-list">
+                    ${tags.map((tag) =>
+                      html`
+                        <div class="t0-oplive-tag-row">
+                          <span class="t0-oplive-tag-pill mono" title="${tag}">
+                            #${tag}
+                          </span>
                           <button
                             type="button"
                             class="t0-oplive-btn-danger"
                             ?disabled="${this.#busy}"
-                            @click="${() => this.#voidEntry(event.id)}"
+                            @click="${() => this.#removeTag(tag)}"
                           >
-                            Void
+                            ${msg.remove}
                           </button>
-                        `
-                        : html`
-                          <span class="text-xs text-muted-foreground">
-                            ${voided ? "voided" : ""}
-                          </span>
-                        `}
+                        </div>
+                      `
+                    )}
+                  </div>
+                `
+                : html`
+                  <span class="text-xs text-muted-foreground">${msg.noChips}</span>
+                `}
+              <form class="t0-oplive-inline-2" @submit="${this.#addTag}">
+                <div class="t0-oplive-field">
+                  <label class="t0-oplive-field-label" for="t0-op-tag-add">
+                    ${msg.linkChipLabel}
+                  </label>
+                  <input
+                    id="t0-op-tag-add"
+                    type="text"
+                    class="t0-oplive-input t0-oplive-input-mono"
+                    placeholder="${msg.linkChipPlaceholder}"
+                    .value="${this.#tagInput}"
+                    @input="${(e: InputEvent) => {
+                      this.#tagInput = (e.target as HTMLInputElement).value;
+                    }}"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  class="t0-oplive-btn-primary"
+                  ?disabled="${this.#busy}"
+                >
+                  ${msg.link}
+                </button>
+              </form>
+            `,
+          })}
+
+          <!-- 3. Record manual / camera time -->
+          ${this.#renderTaskCard({
+            task: "pass",
+            icon: "activity",
+            title: msg.passTitle,
+            summary: passSummary,
+            body: () => html`
+              <form class="t0-oplive-task-form" @submit="${this.#submitPass}">
+                <div class="t0-oplive-form-grid-2">
+                  <div class="t0-oplive-field">
+                    <label class="t0-oplive-field-label" for="t0-op-pass-station">
+                      ${msg.station}
+                    </label>
+                    <select
+                      id="t0-op-pass-station"
+                      class="t0-oplive-select"
+                      .value="${this.#passStation}"
+                      @change="${(e: Event) => {
+                        this.#passStation = (e.target as HTMLSelectElement).value;
+                      }}"
+                    >
+                      ${stations.map((s) =>
+                        html`<option value="${s.value}">${s.label}</option>`
+                      )}
+                    </select>
+                  </div>
+                  <div class="t0-oplive-field">
+                    <label class="t0-oplive-field-label" for="t0-op-pass-src">
+                      ${msg.source}
+                    </label>
+                    <select
+                      id="t0-op-pass-src"
+                      class="t0-oplive-select"
+                      .value="${this.#passSrc}"
+                      @change="${(e: Event) => {
+                        const val = (e.target as HTMLSelectElement).value;
+                        this.#passSrc = val === "camera" ? "camera" : "manual";
+                      }}"
+                    >
+                      <option value="manual">manual</option>
+                      <option value="camera">camera</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="t0-oplive-form-grid-2">
+                  <div class="t0-oplive-field">
+                    <label class="t0-oplive-field-label" for="t0-op-pass-clock">
+                      ${msg.clock}
+                    </label>
+                    <div class="t0-oplive-clock-group">
+                      <input
+                        id="t0-op-pass-clock"
+                        type="text"
+                        class="t0-oplive-input t0-oplive-input-mono"
+                        placeholder="${msg.nowPlaceholder}"
+                        .value="${this.#passClock}"
+                        @input="${(e: InputEvent) => {
+                          this.#passClock = (e.target as HTMLInputElement).value;
+                        }}"
+                      />
+                      <button
+                        type="button"
+                        class="t0-oplive-btn"
+                        ?disabled="${this.#busy}"
+                        @click="${() => {
+                          this.#passClock = nowClockString(tz);
+                        }}"
+                      >
+                        ${msg.now}
+                      </button>
                     </div>
-                  `;
-                })}
-              </div>
-            `}
+                  </div>
+                  <div class="t0-oplive-field">
+                    <label class="t0-oplive-field-label" for="t0-op-pass-note">
+                      ${msg.noteOptional}
+                    </label>
+                    <input
+                      id="t0-op-pass-note"
+                      type="text"
+                      class="t0-oplive-input"
+                      placeholder="${msg.notePassPlaceholder}"
+                      .value="${this.#passNote}"
+                      @input="${(e: InputEvent) => {
+                        this.#passNote = (e.target as HTMLInputElement).value;
+                      }}"
+                    />
+                  </div>
+                </div>
+                <div class="t0-oplive-form-actions">
+                  <button
+                    type="submit"
+                    class="t0-oplive-btn-primary"
+                    ?disabled="${this.#busy}"
+                  >
+                    ${msg.recordPass}
+                  </button>
+                </div>
+              </form>
+            `,
+          })}
+
+          <!-- 4. Override start time -->
+          ${this.#renderTaskCard({
+            task: "start",
+            icon: "clock",
+            title: msg.startTitle,
+            summary: startSummary,
+            body: () => html`
+              <form class="t0-oplive-task-form" @submit="${this.#submitStartOverride}">
+                <div class="t0-oplive-form-grid-2">
+                  <div class="t0-oplive-field">
+                    <label class="t0-oplive-field-label" for="t0-op-start-clock">
+                      ${msg.clock}
+                    </label>
+                    <div class="t0-oplive-clock-group">
+                      <input
+                        id="t0-op-start-clock"
+                        type="text"
+                        class="t0-oplive-input t0-oplive-input-mono"
+                        placeholder="HH:MM:SS.sss"
+                        .value="${this.#startClock}"
+                        @input="${(e: InputEvent) => {
+                          this.#startClock = (e.target as HTMLInputElement).value;
+                        }}"
+                      />
+                      <button
+                        type="button"
+                        class="t0-oplive-btn"
+                        ?disabled="${this.#busy}"
+                        @click="${() => {
+                          this.#startClock = nowClockString(tz);
+                        }}"
+                      >
+                        ${msg.now}
+                      </button>
+                    </div>
+                  </div>
+                  <div class="t0-oplive-field">
+                    <label class="t0-oplive-field-label" for="t0-op-start-note">
+                      ${msg.noteOptional}
+                    </label>
+                    <input
+                      id="t0-op-start-note"
+                      type="text"
+                      class="t0-oplive-input"
+                      placeholder="${msg.noteStartPlaceholder}"
+                      .value="${this.#startNote}"
+                      @input="${(e: InputEvent) => {
+                        this.#startNote = (e.target as HTMLInputElement).value;
+                      }}"
+                    />
+                  </div>
+                </div>
+                <div class="t0-oplive-form-actions">
+                  <button
+                    type="submit"
+                    class="t0-oplive-btn-primary"
+                    ?disabled="${this.#busy}"
+                  >
+                    ${msg.setStart}
+                  </button>
+                </div>
+              </form>
+            `,
+          })}
+
+          <!-- 5. Signal history & void -->
+          ${this.#renderTaskCard({
+            task: "audit",
+            icon: "history",
+            title: msg.auditTitle,
+            summary: auditSummary,
+            body: () =>
+              auditEntries.length === 0
+                ? html`
+                  <span class="text-xs text-muted-foreground">${msg.noAudit}</span>
+                `
+                : html`
+                  <div class="t0-oplive-audit-list">
+                    ${auditEntries.map(({ event, voided }) => {
+                      const canVoid = !voided &&
+                        (event.op === "pass" ||
+                          event.op === "start" ||
+                          event.op === "tag" ||
+                          event.op === "flag");
+                      return html`
+                        <div
+                          class="t0-oplive-audit-row mono ${voided
+                            ? "t0-oplive-audit-row-voided"
+                            : ""}"
+                          title="${[event.src, event.by, event.note, event.id]
+                            .filter(Boolean)
+                            .join(" · ")}"
+                        >
+                          <span>${formatNsClock(event.ns, tz)}</span>
+                          <span class="t0-oplive-op-pill">${event.op}</span>
+                          <span class="t0-oplive-audit-summary text-muted-foreground">
+                            ${formatAuditSummary(event)}
+                          </span>
+                          <span class="text-xs text-muted-foreground">
+                            ${event.by ?? event.src}
+                          </span>
+                          ${canVoid
+                            ? html`
+                              <button
+                                type="button"
+                                class="t0-oplive-btn-danger"
+                                ?disabled="${this.#busy}"
+                                @click="${() => this.#voidEntry(event.id)}"
+                              >
+                                ${msg.voidBtn}
+                              </button>
+                            `
+                            : html`
+                              <span class="text-xs text-muted-foreground">
+                                ${voided ? msg.voided : ""}
+                              </span>
+                            `}
+                        </div>
+                      `;
+                    })}
+                  </div>
+                `,
+          })}
         </div>
       </section>
     `;

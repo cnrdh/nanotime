@@ -1,5 +1,5 @@
 import { html, LitElement, type PropertyValues } from "lit";
-import { customElement, state } from "lit/decorators.js";
+import { customElement, property, state } from "lit/decorators.js";
 import { consume } from "@lit/context";
 import "../css/operator-setup.css";
 import {
@@ -9,16 +9,46 @@ import {
   type T0RaceContext,
 } from "./context.ts";
 import { raceResolution, VALID_RESOLUTIONS } from "../helpers/duration.ts";
+import { defaultRaceLinks, safeExternalHref } from "../helpers/race_links.ts";
 import { t0Icon } from "./icon.ts";
 import type {
   EmitStation,
   Group,
   GroupTimerSpec,
   Race,
+  RaceLink,
   Timer,
 } from "t0/server/types.ts";
 
 type StationRole = "start" | "pass" | "finish";
+type SetupTask =
+  | "athletes"
+  | "name"
+  | "where"
+  | "when"
+  | "links"
+  | "stations"
+  | "fetch"
+  | "courses"
+  | "resolution";
+
+interface TimingFetchSummary {
+  serials: number[];
+  pages: number;
+  fetched: number;
+  inserted: number;
+  errors: string[];
+}
+
+interface LinkDraft {
+  uid: string;
+  label: string;
+  href: string;
+  title: string;
+  hreflang: string;
+}
+
+const EMIT_API_VIA = "https://api.emit.se/v1";
 
 interface StationDraft {
   uid: string;
@@ -203,48 +233,73 @@ const copy = (lang: string) => {
   const isNo = lang === "nb" || lang === "nn" || lang === "no";
   return isNo
     ? {
-      title: "Rennoppsett",
-      subtitle: "Konfigurer renndetaljer, Emit-stasjoner, løyper og mellomtider.",
-      detailsTitle: "Renndetaljer",
-      detailsSub: "Grunnleggende informasjon, tidsvindu og oppløsning for tidtaking.",
+      visibilityLabel: "Synlighet",
+      publicState: "Offentlig",
+      offlineState: "Offline",
+      publicHint:
+        "Kun operatører ser rennet når det er offline. Krever navn og dato for å publisere.",
+      visNeedNameDate: "Fyll ut navn og dato før publisering.",
+      athletesTitle: "Administrer deltakere",
+      addAthlete: "Legg til deltaker",
+      importAthletes: "Importer CSV / JSON",
+      nameTitle: "Detaljer",
+      whereTitle: "Hvor",
       raceName: "Navn på renn",
       venue: "Arena / sted",
+      whenTitle: "Når",
       startDate: "Startdato",
       startTime: "Starttid",
       endDate: "Sluttdato",
       endTime: "Sluttid",
       timeZone: "Tidssone",
-      resolution: "Tidsoppløsning",
-      stationsTitle: "Emit-stasjoner",
-      stationsSub: "Registrer serienummer, postkode og rolle for hver stasjon.",
+      linksTitle: "Lenker",
+      linksHint: "Vises på Info-siden (label, href, title, hreflang).",
+      addLink: "Legg til lenke",
+      prefillLinks: "Standardlenker",
+      linkLabel: "Etikett (label)",
+      linkHref: "URL (href)",
+      linkTitle: "Tittel (title)",
+      linkHreflang: "Språk (hreflang)",
+      errLinkHref: "Alle lenker må ha en gyldig http://- eller https://-adresse.",
+      stationsTitle: "Tidtakingsstasjoner",
+      stationsHint: "Serienummer, postkode og rolle for hver Emit-stasjon.",
       addStation: "Legg til stasjon",
-      noStations: "Ingen Emit-stasjoner lagt til ennå.",
+      fetchTitle: "Hent tidtaking",
+      fetchHint:
+        "Henter passeringer fra registrerte Emit-stasjoner og oppdaterer resultater og direkte-visning.",
+      fetchNow: "Hent nå",
+      fetching: "Henter…",
+      fetchAuto: "Auto (10s)",
+      fetchFetched: "hentet",
+      fetchNew: "nye",
+      fetchFailed: "Kunne ikke hente tidtaking.",
       stationName: "Navn",
       stationSerial: "Serienummer",
       stationCode: "Postkode",
       stationRole: "Rolle",
+      edit: "Rediger",
+      done: "Ferdig",
       remove: "Fjern",
       coursesTitle: "Løyper og mellomtider",
-      coursesSub: "Definer løyper, antall runder, mellomtider (km) og tilknyttede stasjoner.",
+      coursesHint: "Løyper, runder, mellomtider (km) og tilknyttede stasjoner.",
       addCourse: "Legg til løype",
-      noCourses: "Ingen løyper lagt til ennå.",
       courseName: "Løypenavn",
       rounds: "Runder",
       splitsHeading: "Mellomtider og mål",
       addSplit: "Legg til punkt",
-      noSplits: "Ingen tidtakingspunkter lagt til for denne løypen.",
       splitName: "Punktnavn",
       splitKm: "Km",
       splitRole: "Rolle",
       splitStations: "Emit-stasjoner",
-      noStationsHint: "Legg til Emit-stasjoner over for å knytte dem hit.",
+      resolutionTitle: "Tidsoppløsning",
+      resolution: "Oppløsning",
       roleStart: "Start",
       rolePass: "Passering",
       roleFinish: "Mål",
-      save: "Lagre endringer",
+      save: "Lagre",
       saving: "Lagrer…",
       reset: "Tilbakestill",
-      saved: "Endringene er lagret.",
+      saved: "Lagret.",
       errNameRequired: "Navn på renn må fylles ut.",
       errTimeZone: "Ugyldig IANA-tidssone.",
       errWindow: "Ugyldig start- eller sluttdato/-tid.",
@@ -259,48 +314,73 @@ const copy = (lang: string) => {
       errSaveFailed: "Kunne ikke lagre rennoppsettet.",
     }
     : {
-      title: "Race setup",
-      subtitle: "Configure race details, Emit stations, courses, and split points.",
-      detailsTitle: "Race details",
-      detailsSub: "Core event metadata, active window, and timing resolution.",
+      visibilityLabel: "Visibility",
+      publicState: "Public",
+      offlineState: "Offline",
+      publicHint:
+        "Only operators see this race while offline. Requires name and date to publish.",
+      visNeedNameDate: "Fill in race name and date before publishing.",
+      athletesTitle: "Manage athletes",
+      addAthlete: "Add athlete",
+      importAthletes: "Import CSV / JSON",
+      nameTitle: "Details",
+      whereTitle: "Where",
       raceName: "Race name",
       venue: "Venue",
+      whenTitle: "When",
       startDate: "Start date",
       startTime: "Start time",
       endDate: "End date",
       endTime: "End time",
       timeZone: "Time zone",
-      resolution: "Timing resolution",
-      stationsTitle: "Emit stations",
-      stationsSub: "Configure unit serial number, post code, and role for each station.",
+      linksTitle: "Links",
+      linksHint: "Shown on the Info tab (label, href, title, hreflang).",
+      addLink: "Add link",
+      prefillLinks: "Default links",
+      linkLabel: "Label",
+      linkHref: "URL (href)",
+      linkTitle: "Title",
+      linkHreflang: "Language (hreflang)",
+      errLinkHref: "Every link requires a valid http:// or https:// URL.",
+      stationsTitle: "Setup timer stations",
+      stationsHint: "Serial number, post code, and role for each Emit station.",
       addStation: "Add station",
-      noStations: "No Emit stations configured yet.",
+      fetchTitle: "Fetch timing",
+      fetchHint:
+        "Polls configured Emit stations and updates results and live feed.",
+      fetchNow: "Fetch now",
+      fetching: "Fetching…",
+      fetchAuto: "Auto (10s)",
+      fetchFetched: "fetched",
+      fetchNew: "new",
+      fetchFailed: "Could not fetch timing.",
       stationName: "Name",
       stationSerial: "Serial",
       stationCode: "Code",
       stationRole: "Role",
+      edit: "Edit",
+      done: "Done",
       remove: "Remove",
       coursesTitle: "Courses & splits",
-      coursesSub: "Define courses, lap counts, split distances (km), and linked stations.",
+      coursesHint: "Courses, lap counts, split distances (km), and linked stations.",
       addCourse: "Add course",
-      noCourses: "No courses configured yet.",
       courseName: "Course name",
       rounds: "Rounds",
       splitsHeading: "Splits & finish",
       addSplit: "Add split",
-      noSplits: "No split points configured for this course.",
       splitName: "Split name",
       splitKm: "Km",
       splitRole: "Role",
       splitStations: "Emit stations",
-      noStationsHint: "Add Emit stations above to assign them to this split.",
+      resolutionTitle: "Timing resolution",
+      resolution: "Resolution",
       roleStart: "Start",
       rolePass: "Pass",
       roleFinish: "Finish",
-      save: "Save changes",
+      save: "Save",
       saving: "Saving…",
       reset: "Reset",
-      saved: "Race setup saved.",
+      saved: "Saved.",
       errNameRequired: "Race name is required.",
       errTimeZone: "Invalid IANA time zone.",
       errWindow: "Invalid start or end date/time.",
@@ -331,6 +411,9 @@ export class T0RaceSetup extends LitElement {
   @consume({ context: raceContext, subscribe: true })
   @state()
   accessor race!: T0RaceContext;
+
+  @property()
+  accessor section: "event" | "timing" | "all" = "all";
 
   @state()
   accessor #name = "";
@@ -372,13 +455,105 @@ export class T0RaceSetup extends LitElement {
   accessor #error = "";
 
   @state()
-  accessor #savedMessage = "";
+  accessor #savingTask: SetupTask | null = null;
+
+  @state()
+  accessor #savedTask: SetupTask | null = null;
+
+  @state()
+  accessor #activeTask: SetupTask | null = null;
+
+  @state()
+  accessor #athleteMode: "add" | "import" | null = null;
+
+  @state()
+  accessor #editorLoaded = typeof customElements !== "undefined" &&
+    Boolean(customElements.get("t0-startlist-editor"));
+
+  @state()
+  accessor #editingStationUid: string | null = null;
+
+  @state()
+  accessor #editingCourseUid: string | null = null;
+
+  @state()
+  accessor #editingSplitUid: string | null = null;
+
+  @state()
+  accessor #isPublic = true;
+
+  @state()
+  accessor #links: LinkDraft[] = [];
+
+  @state()
+  accessor #linksCustom = false;
+
+  @state()
+  accessor #editingLinkUid: string | null = null;
+
+  @state()
+  accessor #visError = "";
+
+  @state()
+  accessor #fetchingTiming = false;
+
+  @state()
+  accessor #autoFetch = false;
+
+  @state()
+  accessor #lastFetchAt = "";
+
+  @state()
+  accessor #lastFetchSummary: TimingFetchSummary | null = null;
+
+  @state()
+  accessor #fetchError = "";
 
   #seededRaceId: string | null = null;
   #uidSeq = 0;
+  #editorImportStarted = false;
+  #dirtyTasks = new Set<SetupTask>();
+  #savedFlashTimer: ReturnType<typeof setTimeout> | null = null;
+  #autoFetchTimer: ReturnType<typeof setInterval> | null = null;
 
   protected override createRenderRoot() {
     return this;
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.#stopAutoFetch();
+    if (this.#savedFlashTimer !== null) {
+      clearTimeout(this.#savedFlashTimer);
+      this.#savedFlashTimer = null;
+    }
+    if (this.#activeTask && this.#dirtyTasks.has(this.#activeTask)) {
+      void this.#saveTask(this.#activeTask);
+    }
+  }
+
+  #stopAutoFetch() {
+    this.#autoFetch = false;
+    if (this.#autoFetchTimer !== null) {
+      clearInterval(this.#autoFetchTimer);
+      this.#autoFetchTimer = null;
+    }
+  }
+
+  #markDirty(task: SetupTask) {
+    this.#dirtyTasks.add(task);
+    if (this.#savedTask === task) this.#savedTask = null;
+  }
+
+  #flashSaved(task: SetupTask) {
+    this.#savedTask = task;
+    if (this.#savedFlashTimer !== null) {
+      clearTimeout(this.#savedFlashTimer);
+    }
+    this.#savedFlashTimer = setTimeout(() => {
+      if (this.#savedTask === task) this.#savedTask = null;
+      this.#savedFlashTimer = null;
+    }, 1800);
   }
 
   #nextUid(prefix: string): string {
@@ -392,9 +567,24 @@ export class T0RaceSetup extends LitElement {
     if (raceId && raceId !== this.#seededRaceId) {
       this.#seedFromRace(this.race);
     }
+    if (changed.has("section") && changed.get("section") !== undefined) {
+      if (this.#activeTask && this.#dirtyTasks.has(this.#activeTask)) {
+        void this.#saveTask(this.#activeTask);
+      }
+      if (this.section !== "timing") {
+        this.#stopAutoFetch();
+      }
+      this.#activeTask = null;
+      this.#athleteMode = null;
+      this.#error = "";
+    }
   }
 
   #seedFromRace(race: T0RaceContext | Race) {
+    this.#stopAutoFetch();
+    this.#lastFetchAt = "";
+    this.#lastFetchSummary = null;
+    this.#fetchError = "";
     this.#seededRaceId = race.id ?? null;
     const tz = race.active?.timeZone || "Europe/Oslo";
     const fromParts = parseActiveDateTime(race.active?.from, tz);
@@ -402,6 +592,18 @@ export class T0RaceSetup extends LitElement {
 
     this.#name = race.name ?? "";
     this.#venue = race.where?.venue?.name ?? "";
+    this.#isPublic = race.public !== false;
+    this.#linksCustom = Array.isArray(race.links);
+    this.#links = Array.isArray(race.links)
+      ? race.links.map((l) => ({
+        uid: this.#nextUid("lnk"),
+        label: l.label ?? "",
+        href: l.href ?? "",
+        title: l.title ?? "",
+        hreflang: l.hreflang ?? "",
+      }))
+      : [];
+    this.#editingLinkUid = null;
     this.#timeZone = tz;
     this.#fromDate = fromParts.date;
     this.#fromTime = fromParts.time;
@@ -445,7 +647,7 @@ export class T0RaceSetup extends LitElement {
         serial: serialStr,
         code: codeStr,
         role: normalizeRole(es.role),
-        via: es.via || "emittiming",
+        via: es.via || EMIT_API_VIA,
         ...(es.required !== undefined ? { required: es.required } : {}),
         aliases,
       };
@@ -470,23 +672,26 @@ export class T0RaceSetup extends LitElement {
     }));
 
     this.#error = "";
+    this.#dirtyTasks.clear();
   }
 
   #addStation = () => {
-    this.#savedMessage = "";
+    const uid = this.#nextUid("st");
     this.#stations = [
       ...this.#stations,
       {
-        uid: this.#nextUid("st"),
+        uid,
         id: "",
         name: "",
         serial: "",
         code: "",
         role: "pass",
-        via: "emittiming",
+        via: EMIT_API_VIA,
         aliases: [],
       },
     ];
+    this.#editingStationUid = uid;
+    this.#markDirty("stations");
   };
 
   #migrateSplitIds(
@@ -524,7 +729,6 @@ export class T0RaceSetup extends LitElement {
   }
 
   #removeStation(uid: string) {
-    this.#savedMessage = "";
     const prevStations = this.#stations;
     const prevMeta = computeCanonicalStationIds(prevStations);
     const removed = prevStations.find((s) => s.uid === uid);
@@ -550,11 +754,18 @@ export class T0RaceSetup extends LitElement {
       ...s,
       id: nextMeta.ids.get(s.uid) ?? s.id,
     }));
+    if (this.#editingStationUid === uid) {
+      this.#editingStationUid = null;
+    }
     this.#migrateSplitIds(prevStations, this.#stations);
+    if (this.#stations.length === 0) {
+      this.#stopAutoFetch();
+    }
+    this.#markDirty("stations");
+    void this.#saveTask("stations");
   }
 
   #updateStation(uid: string, patch: Partial<StationDraft>) {
-    this.#savedMessage = "";
     const prevStations = this.#stations;
     const editingSerialOrCode = patch.serial !== undefined || patch.code !== undefined;
     const nextStations = prevStations.map((s) => {
@@ -575,35 +786,44 @@ export class T0RaceSetup extends LitElement {
     } else {
       this.#stations = nextStations;
     }
+    this.#markDirty("stations");
   }
 
   #addCourse = () => {
-    this.#savedMessage = "";
+    const uid = this.#nextUid("grp");
     this.#courses = [
       ...this.#courses,
       {
-        uid: this.#nextUid("grp"),
+        uid,
         name: "",
         rounds: "",
         splits: [],
       },
     ];
+    this.#editingCourseUid = uid;
+    this.#editingSplitUid = null;
+    this.#markDirty("courses");
   };
 
   #removeCourse(uid: string) {
-    this.#savedMessage = "";
     this.#courses = this.#courses.filter((c) => c.uid !== uid);
+    if (this.#editingCourseUid === uid) {
+      this.#editingCourseUid = null;
+      this.#editingSplitUid = null;
+    }
+    this.#markDirty("courses");
+    void this.#saveTask("courses");
   }
 
   #updateCourse(uid: string, patch: Partial<CourseDraft>) {
-    this.#savedMessage = "";
     this.#courses = this.#courses.map((c) =>
       c.uid === uid ? { ...c, ...patch } : c
     );
+    this.#markDirty("courses");
   }
 
   #addSplit(courseUid: string) {
-    this.#savedMessage = "";
+    const splitUid = this.#nextUid("sp");
     this.#courses = this.#courses.map((c) =>
       c.uid === courseUid
         ? {
@@ -611,7 +831,7 @@ export class T0RaceSetup extends LitElement {
           splits: [
             ...c.splits,
             {
-              uid: this.#nextUid("sp"),
+              uid: splitUid,
               name: "",
               km: "",
               role: "pass",
@@ -621,19 +841,24 @@ export class T0RaceSetup extends LitElement {
         }
         : c
     );
+    this.#editingSplitUid = splitUid;
+    this.#markDirty("courses");
   }
 
   #removeSplit(courseUid: string, splitUid: string) {
-    this.#savedMessage = "";
     this.#courses = this.#courses.map((c) =>
       c.uid === courseUid
         ? { ...c, splits: c.splits.filter((sp) => sp.uid !== splitUid) }
         : c
     );
+    if (this.#editingSplitUid === splitUid) {
+      this.#editingSplitUid = null;
+    }
+    this.#markDirty("courses");
+    void this.#saveTask("courses");
   }
 
   #updateSplit(courseUid: string, splitUid: string, patch: Partial<SplitDraft>) {
-    this.#savedMessage = "";
     this.#courses = this.#courses.map((c) =>
       c.uid === courseUid
         ? {
@@ -644,6 +869,7 @@ export class T0RaceSetup extends LitElement {
         }
         : c
     );
+    this.#markDirty("courses");
   }
 
   #stationMatchSet(
@@ -703,76 +929,95 @@ export class T0RaceSetup extends LitElement {
     this.#updateSplit(courseUid, split.uid, { ids: nextIds });
   }
 
-  #onReset = () => {
-    if (!this.race?.id) return;
-    this.#savedMessage = "";
-    this.#seedFromRace(this.race);
-  };
-
-  #onSubmit = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (this.#submitting || !this.race?.id) return;
-
-    const lang = this.context?.lang ?? "nb";
-    const msg = copy(lang);
-    this.#error = "";
-    this.#savedMessage = "";
-
-    const name = this.#name.trim();
-    if (!name || name.length > 160) {
-      this.#error = msg.errNameRequired;
-      return;
+  async #patchRaceSlice(
+    task: SetupTask,
+    payload: Record<string, unknown>,
+    errFallback: string,
+  ): Promise<Race | null> {
+    if (!this.race?.id) return null;
+    this.#submitting = true;
+    this.#savingTask = task;
+    try {
+      const res = await fetch(`/api/race/${encodeURIComponent(this.race.id)}`, {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        race?: Race;
+      };
+      if (!res.ok || !data.race) {
+        this.#error = data.error || data.message || errFallback;
+        return null;
+      }
+      this.#dirtyTasks.delete(task);
+      this.#error = "";
+      this.#flashSaved(task);
+      this.dispatchEvent(
+        new CustomEvent("t0-race-updated", {
+          bubbles: true,
+          composed: true,
+          detail: { race: data.race },
+        }),
+      );
+      return data.race;
+    } catch {
+      this.#error = errFallback;
+      return null;
+    } finally {
+      this.#submitting = false;
+      if (this.#savingTask === task) this.#savingTask = null;
     }
+  }
 
-    const tz = this.#timeZone.trim();
-    if (!isValidTimeZone(tz)) {
-      this.#error = msg.errTimeZone;
-      return;
+  #buildEmitStations(
+    msg: ReturnType<typeof copy>,
+  ):
+    | {
+      ok: true;
+      emitTimers: EmitStation[];
+      normalizers: Array<{ matchSet: Set<string>; canonicalId: string }>;
     }
-
-    const fromZdtStr = toZonedIsoString(this.#fromDate, this.#fromTime, tz);
-    const untilZdtStr = toZonedIsoString(this.#untilDate, this.#untilTime, tz);
-    if (!fromZdtStr || !untilZdtStr) {
-      this.#error = msg.errWindow;
-      return;
+    | { ok: false; error: string; badUid?: string } {
+    const pruned = this.#stations.filter(
+      (st) => st.name.trim() !== "" || st.serial.trim() !== "" || st.code.trim() !== "",
+    );
+    if (pruned.length !== this.#stations.length) {
+      this.#stations = pruned;
+      if (
+        this.#editingStationUid &&
+        !pruned.some((st) => st.uid === this.#editingStationUid)
+      ) {
+        this.#editingStationUid = null;
+      }
     }
-
-    if (
-      Temporal.Instant.compare(
-        Temporal.ZonedDateTime.from(fromZdtStr).toInstant(),
-        Temporal.ZonedDateTime.from(untilZdtStr).toInstant(),
-      ) > 0
-    ) {
-      this.#error = msg.errWindowOrder;
-      return;
-    }
-
-    const stationMeta = computeCanonicalStationIds(this.#stations);
+    const stationMeta = computeCanonicalStationIds(pruned);
     const canonicalIds = stationMeta.ids;
     const seenStationPairs = new Set<string>();
     const emitTimers: EmitStation[] = [];
-    const stationNormalizers: Array<{ matchSet: Set<string>; canonicalId: string }> = [];
+    const normalizers: Array<{ matchSet: Set<string>; canonicalId: string }> = [];
 
-    for (const st of this.#stations) {
+    for (const st of pruned) {
       const serial = Number(st.serial.trim());
       if (!Number.isSafeInteger(serial) || serial <= 0) {
-        this.#error = msg.errStationSerial;
-        return;
+        return { ok: false, error: msg.errStationSerial, badUid: st.uid };
       }
       const code = Number(st.code.trim());
       if (!Number.isInteger(code) || code < 0 || code > 65535) {
-        this.#error = msg.errStationCode;
-        return;
+        return { ok: false, error: msg.errStationCode, badUid: st.uid };
       }
       const pairKey = `${serial}:${code}`;
       if (seenStationPairs.has(pairKey)) {
-        this.#error = msg.errStationDup;
-        return;
+        return { ok: false, error: msg.errStationDup, badUid: st.uid };
       }
       seenStationPairs.add(pairKey);
 
       const id = canonicalIds.get(st.uid) ?? String(serial);
-      stationNormalizers.push({
+      normalizers.push({
         matchSet: this.#stationMatchSet(st, id, stationMeta.serialCounts),
         canonicalId: id,
       });
@@ -783,29 +1028,57 @@ export class T0RaceSetup extends LitElement {
         serial,
         code,
         role: st.role,
-        via: st.via || "emittiming",
+        via: st.via || EMIT_API_VIA,
         ...(stationName ? { name: stationName } : {}),
         ...(st.required !== undefined ? { required: st.required } : {}),
       });
+    }
+    return { ok: true, emitTimers, normalizers };
+  }
+
+  #buildCourses(
+    msg: ReturnType<typeof copy>,
+    normalizers: Array<{ matchSet: Set<string>; canonicalId: string }>,
+  ): { ok: true; groups: Group[] } | { ok: false; error: string } {
+    const prunedCourses = this.#courses
+      .map((c) => ({
+        ...c,
+        splits: c.splits.filter(
+          (sp) =>
+            sp.name.trim() !== "" || sp.km.trim() !== "" || sp.ids.length > 0,
+        ),
+      }))
+      .filter(
+        (c) =>
+          c.name.trim() !== "" || c.rounds.trim() !== "" || c.splits.length > 0,
+      );
+    if (prunedCourses.length !== this.#courses.length) {
+      this.#courses = prunedCourses;
+      if (
+        this.#editingCourseUid &&
+        !prunedCourses.some((c) => c.uid === this.#editingCourseUid)
+      ) {
+        this.#editingCourseUid = null;
+        this.#editingSplitUid = null;
+      }
     }
 
     const validNonEmitIds = new Set(
       this.#nonEmitTimers.map((tm) => tm.id).filter(Boolean),
     );
-
     const groups: Group[] = [];
-    for (const c of this.#courses) {
+    for (const c of prunedCourses) {
       const courseName = c.name.trim();
       if (!courseName) {
-        this.#error = msg.errCourseName;
-        return;
+        this.#editingCourseUid = c.uid;
+        return { ok: false, error: msg.errCourseName };
       }
       let rounds: number | undefined;
       if (c.rounds.trim() !== "") {
         const parsedRounds = Number(c.rounds.trim());
         if (!Number.isInteger(parsedRounds) || parsedRounds < 1) {
-          this.#error = msg.errRounds;
-          return;
+          this.#editingCourseUid = c.uid;
+          return { ok: false, error: msg.errRounds };
         }
         rounds = parsedRounds;
       }
@@ -814,15 +1087,17 @@ export class T0RaceSetup extends LitElement {
       for (const sp of c.splits) {
         const spName = sp.name.trim();
         if (!spName) {
-          this.#error = msg.errSplitName;
-          return;
+          this.#editingCourseUid = c.uid;
+          this.#editingSplitUid = sp.uid;
+          return { ok: false, error: msg.errSplitName };
         }
         let km: number | undefined;
         if (sp.km.trim() !== "") {
           const parsedKm = Number(sp.km.trim().replace(",", "."));
           if (!Number.isFinite(parsedKm) || parsedKm < 0) {
-            this.#error = msg.errSplitKm;
-            return;
+            this.#editingCourseUid = c.uid;
+            this.#editingSplitUid = sp.uid;
+            return { ok: false, error: msg.errSplitKm };
           }
           km = parsedKm;
         }
@@ -830,7 +1105,7 @@ export class T0RaceSetup extends LitElement {
         for (const rawId of sp.ids) {
           if (!rawId) continue;
           let matchedId: string | null = null;
-          for (const norm of stationNormalizers) {
+          for (const norm of normalizers) {
             if (norm.matchSet.has(rawId)) {
               matchedId = norm.canonicalId;
               break;
@@ -860,27 +1135,326 @@ export class T0RaceSetup extends LitElement {
         timers: groupTimers,
       });
     }
+    return { ok: true, groups };
+  }
 
-    const existingVenueId = this.race.where?.venue?.id;
-    const payload = {
-      name,
-      where: {
-        venue: {
-          ...(existingVenueId ? { id: existingVenueId } : {}),
-          name: this.#venue.trim(),
+  async #saveTask(task: SetupTask): Promise<boolean> {
+    if (!this.race?.id || task === "athletes" || task === "fetch") return true;
+    if (!this.#dirtyTasks.has(task)) return true;
+    if (this.#submitting) return false;
+
+    const lang = this.context?.lang ?? "nb";
+    const msg = copy(lang);
+    this.#error = "";
+
+    switch (task) {
+      case "name": {
+        const name = this.#name.trim();
+        if (!name || name.length > 160) {
+          this.#error = msg.errNameRequired;
+          return false;
+        }
+        const saved = await this.#patchRaceSlice(
+          "name",
+          { name },
+          msg.errSaveFailed,
+        );
+        return saved !== null;
+      }
+
+      case "where": {
+        const existingVenueId = this.race.where?.venue?.id;
+        const saved = await this.#patchRaceSlice(
+          "where",
+          {
+            where: {
+              venue: {
+                ...(existingVenueId ? { id: existingVenueId } : {}),
+                name: this.#venue.trim(),
+              },
+            },
+          },
+          msg.errSaveFailed,
+        );
+        return saved !== null;
+      }
+
+      case "when": {
+        const tz = this.#timeZone.trim();
+        if (!isValidTimeZone(tz)) {
+          this.#error = msg.errTimeZone;
+          return false;
+        }
+        const fromZdtStr = toZonedIsoString(this.#fromDate, this.#fromTime, tz);
+        const untilZdtStr = toZonedIsoString(this.#untilDate, this.#untilTime, tz);
+        if (!fromZdtStr || !untilZdtStr) {
+          this.#error = msg.errWindow;
+          return false;
+        }
+        if (
+          Temporal.Instant.compare(
+            Temporal.ZonedDateTime.from(fromZdtStr).toInstant(),
+            Temporal.ZonedDateTime.from(untilZdtStr).toInstant(),
+          ) > 0
+        ) {
+          this.#error = msg.errWindowOrder;
+          return false;
+        }
+        const saved = await this.#patchRaceSlice(
+          "when",
+          {
+            active: {
+              from: fromZdtStr,
+              until: untilZdtStr,
+              timeZone: tz,
+            },
+          },
+          msg.errSaveFailed,
+        );
+        return saved !== null;
+      }
+
+      case "links": {
+        const pruned = this.#links.filter(
+          (d) =>
+            d.href.trim() !== "" ||
+            d.label.trim() !== "" ||
+            d.title.trim() !== "" ||
+            d.hreflang.trim() !== "",
+        );
+        if (pruned.length !== this.#links.length) {
+          this.#links = pruned;
+          if (
+            this.#editingLinkUid &&
+            !pruned.some((d) => d.uid === this.#editingLinkUid)
+          ) {
+            this.#editingLinkUid = null;
+          }
+        }
+        const links: RaceLink[] = [];
+        for (const d of pruned) {
+          const safe = safeExternalHref(d.href);
+          if (!safe) {
+            this.#error = msg.errLinkHref;
+            this.#editingLinkUid = d.uid;
+            return false;
+          }
+          const label = d.label.trim();
+          const title = d.title.trim();
+          const hreflang = d.hreflang.trim();
+          links.push({
+            href: safe,
+            ...(label ? { label } : {}),
+            ...(title ? { title } : {}),
+            ...(hreflang ? { hreflang } : {}),
+          });
+        }
+        const saved = await this.#patchRaceSlice(
+          "links",
+          { links },
+          msg.errSaveFailed,
+        );
+        if (!saved) return false;
+        this.#linksCustom = true;
+        return true;
+      }
+
+      case "stations": {
+        const built = this.#buildEmitStations(msg);
+        if ("error" in built) {
+          this.#error = built.error;
+          if (built.badUid) this.#editingStationUid = built.badUid;
+          return false;
+        }
+        const payload: Record<string, unknown> = {
+          timers: [...built.emitTimers, ...this.#nonEmitTimers],
+        };
+        if (this.#courses.length > 0) {
+          const builtCourses = this.#buildCourses(msg, built.normalizers);
+          if ("groups" in builtCourses) {
+            payload.groups = builtCourses.groups;
+          }
+        }
+        const saved = await this.#patchRaceSlice(
+          "stations",
+          payload,
+          msg.errSaveFailed,
+        );
+        return saved !== null;
+      }
+
+      case "courses": {
+        const stationMeta = computeCanonicalStationIds(this.#stations);
+        const normalizers = this.#stations.map((st) => {
+          const id = stationMeta.ids.get(st.uid) ?? st.id;
+          return {
+            matchSet: this.#stationMatchSet(st, id, stationMeta.serialCounts),
+            canonicalId: id,
+          };
+        });
+        const builtCourses = this.#buildCourses(msg, normalizers);
+        if ("error" in builtCourses) {
+          this.#error = builtCourses.error;
+          return false;
+        }
+        const saved = await this.#patchRaceSlice(
+          "courses",
+          { groups: builtCourses.groups },
+          msg.errSaveFailed,
+        );
+        return saved !== null;
+      }
+
+      case "resolution": {
+        const saved = await this.#patchRaceSlice(
+          "resolution",
+          { timing: { resolution: this.#resolution } },
+          msg.errSaveFailed,
+        );
+        return saved !== null;
+      }
+
+      default:
+        return true;
+    }
+  }
+
+  #fetchTimingOnce = async () => {
+    if (!this.race?.id || this.#fetchingTiming) return;
+    if (this.#dirtyTasks.has("stations")) {
+      const ok = await this.#saveTask("stations");
+      if (!ok) return;
+    }
+    if (this.#stations.length === 0) return;
+
+    const lang = this.context?.lang ?? "nb";
+    const msg = copy(lang);
+    this.#fetchingTiming = true;
+    this.#fetchError = "";
+
+    try {
+      const res = await fetch(
+        `/api/race/${encodeURIComponent(this.race.id)}/sync`,
+        {
+          method: "POST",
+          credentials: "same-origin",
         },
-      },
-      active: {
-        from: fromZdtStr,
-        until: untilZdtStr,
-        timeZone: tz,
-      },
-      timing: {
-        resolution: this.#resolution,
-      },
-      timers: [...emitTimers, ...this.#nonEmitTimers],
-      groups,
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        polledAt?: string;
+        summary?: TimingFetchSummary;
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.ok || !data.summary) {
+        this.#fetchError = data.error || data.message || msg.fetchFailed;
+        return;
+      }
+
+      const tz = this.#timeZone || this.race.active?.timeZone || "Europe/Oslo";
+      let clock = "";
+      if (data.polledAt) {
+        try {
+          clock = Temporal.Instant.from(data.polledAt)
+            .toZonedDateTimeISO(tz)
+            .toPlainTime()
+            .toString({ smallestUnit: "second" });
+        } catch {
+          clock = "";
+        }
+      }
+      this.#lastFetchAt = clock || new Date().toTimeString().slice(0, 8);
+      this.#lastFetchSummary = data.summary;
+
+      if (this.race.machine) {
+        await this.race.machine.refreshFromServer();
+      }
+    } catch {
+      this.#fetchError = msg.fetchFailed;
+    } finally {
+      this.#fetchingTiming = false;
+    }
+  };
+
+  #toggleAutoFetch = () => {
+    if (this.#autoFetch) {
+      this.#stopAutoFetch();
+      return;
+    }
+    if (this.#stations.length === 0) return;
+    this.#autoFetch = true;
+    void this.#fetchTimingOnce();
+    this.#autoFetchTimer = setInterval(() => {
+      if (!this.#fetchingTiming) {
+        void this.#fetchTimingOnce();
+      }
+    }, 10_000);
+  };
+
+  #onFormSubmit(task: SetupTask) {
+    return async (e: SubmitEvent) => {
+      e.preventDefault();
+      const ok = await this.#saveTask(task);
+      if (ok && this.#activeTask === task) {
+        this.#activeTask = null;
+      }
     };
+  }
+
+  #addLink = () => {
+    const uid = this.#nextUid("lnk");
+    this.#linksCustom = true;
+    this.#links = [
+      ...this.#links,
+      { uid, label: "", href: "", title: "", hreflang: "" },
+    ];
+    this.#editingLinkUid = uid;
+    this.#markDirty("links");
+  };
+
+  #prefillDefaultLinks = (lang: string) => {
+    if (!this.race) return;
+    this.#linksCustom = true;
+    this.#links = defaultRaceLinks(this.race, lang).map((l) => ({
+      uid: this.#nextUid("lnk"),
+      label: l.label ?? "",
+      href: l.href ?? "",
+      title: l.title ?? "",
+      hreflang: l.hreflang ?? "",
+    }));
+    this.#editingLinkUid = null;
+    this.#markDirty("links");
+    void this.#saveTask("links");
+  };
+
+  #updateLink(uid: string, patch: Partial<LinkDraft>) {
+    this.#links = this.#links.map((l) =>
+      l.uid === uid ? { ...l, ...patch } : l
+    );
+    this.#markDirty("links");
+  }
+
+  #removeLink(uid: string) {
+    this.#linksCustom = true;
+    this.#links = this.#links.filter((l) => l.uid !== uid);
+    if (this.#editingLinkUid === uid) {
+      this.#editingLinkUid = null;
+    }
+    this.#markDirty("links");
+    void this.#saveTask("links");
+  }
+
+  #saveVisibility = async (nextPublic: boolean) => {
+    if (this.#submitting || !this.race?.id) return;
+    const lang = this.context?.lang ?? "nb";
+    const msg = copy(lang);
+    this.#visError = "";
+
+    if (nextPublic && (!this.#name.trim() || !this.#fromDate.trim())) {
+      this.#visError = msg.visNeedNameDate;
+      return;
+    }
 
     this.#submitting = true;
     try {
@@ -888,7 +1462,7 @@ export class T0RaceSetup extends LitElement {
         method: "PATCH",
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ public: nextPublic }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -897,12 +1471,10 @@ export class T0RaceSetup extends LitElement {
         race?: Race;
       };
       if (!res.ok || !data.race) {
-        this.#error = data.error || data.message || msg.errSaveFailed;
+        this.#visError = data.error || data.message || msg.errSaveFailed;
         return;
       }
-
-      this.#seedFromRace(data.race);
-      this.#savedMessage = msg.saved;
+      this.#isPublic = data.race.public !== false;
       this.dispatchEvent(
         new CustomEvent("t0-race-updated", {
           bubbles: true,
@@ -911,15 +1483,125 @@ export class T0RaceSetup extends LitElement {
         }),
       );
     } catch {
-      this.#error = msg.errSaveFailed;
+      this.#visError = msg.errSaveFailed;
     } finally {
       this.#submitting = false;
     }
   };
 
+  async #toggleTask(task: SetupTask) {
+    const prev = this.#activeTask;
+    if (prev && this.#dirtyTasks.has(prev)) {
+      const ok = await this.#saveTask(prev);
+      if (!ok) return;
+    }
+    this.#error = "";
+    if (prev === task) {
+      this.#activeTask = null;
+      return;
+    }
+    this.#activeTask = task;
+    if (task !== "athletes") {
+      this.#athleteMode = null;
+    }
+  }
+
+  #openAthleteMode(mode: "add" | "import") {
+    this.#athleteMode = this.#athleteMode === mode ? null : mode;
+    if (this.#athleteMode && !this.#editorLoaded && !this.#editorImportStarted) {
+      this.#editorImportStarted = true;
+      void import("./t0-startlist-editor.ts")
+        .then(() => {
+          this.#editorLoaded = true;
+        })
+        .catch(() => {
+          this.#editorImportStarted = false;
+        });
+    }
+  }
+
+  #roleLabel(role: StationRole, msg: ReturnType<typeof copy>): string {
+    switch (role) {
+      case "start":
+        return msg.roleStart;
+      case "finish":
+        return msg.roleFinish;
+      default:
+        return msg.rolePass;
+    }
+  }
+
+  #renderTaskError() {
+    return this.#error
+      ? html`<p class="t0-form-error" role="alert">${this.#error}</p>`
+      : null;
+  }
+
+  #renderTaskCard(opts: {
+    task: SetupTask;
+    icon: string;
+    title: string;
+    summary?: string;
+    summaryMono?: boolean;
+    hint?: string;
+    body: () => unknown;
+  }) {
+    const isOpen = this.#activeTask === opts.task;
+    const lang = this.context?.lang ?? "nb";
+    const msg = copy(lang);
+    const isSaving = this.#savingTask === opts.task;
+    const isSaved = this.#savedTask === opts.task;
+    return html`
+      <section class="t0-task-card${isOpen ? " t0-task-card-open" : ""}">
+        <button
+          type="button"
+          class="t0-task-trigger"
+          aria-expanded="${isOpen}"
+          @click="${() => void this.#toggleTask(opts.task)}"
+        >
+          <span class="t0-task-icon">${t0Icon(opts.icon)}</span>
+          <span class="t0-task-meta">
+            <span class="t0-task-title-row">
+              <span class="t0-task-title">${opts.title}</span>
+              ${opts.hint
+                ? html`
+                  <span class="t0-task-hint" title="${opts.hint}" aria-label="${opts.hint}">
+                    ${t0Icon("info-circle")}
+                  </span>
+                `
+                : null}
+              ${isSaving
+                ? html`<span class="t0-task-status">${msg.saving}</span>`
+                : isSaved
+                ? html`<span class="t0-task-status t0-task-status-ok">✓ ${msg.saved}</span>`
+                : null}
+            </span>
+            ${opts.summary
+              ? html`
+                <span
+                  class="t0-task-summary${opts.summaryMono ? " mono" : ""}"
+                  title="${opts.summary}"
+                >
+                  ${opts.summary}
+                </span>
+              `
+              : null}
+          </span>
+          <span class="t0-task-chevron" aria-hidden="true">
+            ${t0Icon("chevron-down")}
+          </span>
+        </button>
+        ${isOpen
+          ? html`<div class="t0-task-body">${opts.body()}</div>`
+          : null}
+      </section>
+    `;
+  }
+
   override render() {
     if (!this.race?.id) return null;
     const lang = this.context?.lang ?? "nb";
+    const isNo = lang === "nb" || lang === "nn" || lang === "no";
     const msg = copy(lang);
     const stationMeta = computeCanonicalStationIds(this.#stations);
     const canonicalIds = stationMeta.ids;
@@ -936,554 +1618,1103 @@ export class T0RaceSetup extends LitElement {
       resolutionChoices.sort((a, b) => a - b);
     }
 
+    const athletes = this.race.athletes ?? [];
+    const athleteCount = athletes.length;
+    const classCount = new Set(athletes.map((a) => a.cat).filter(Boolean)).size;
+    const chipCount = athletes.filter(
+      (a) => (a.tags?.length ?? 0) > 0 || Boolean(a.tag1),
+    ).length;
+    const athletesSummary = athleteCount > 0
+      ? [
+        `${athleteCount} ${isNo ? "deltakere" : "starters"}`,
+        classCount > 0 ? `${classCount} ${isNo ? "klasser" : "classes"}` : "",
+        chipCount > 0 ? `${chipCount} emiTag` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ")
+      : "";
+
+    const nameSummary = this.#name.trim();
+    const whereSummary = this.#venue.trim();
+
+    const fromClock = this.#fromTime ? this.#fromTime.slice(0, 5) : "";
+    const untilClock = this.#untilTime ? this.#untilTime.slice(0, 5) : "";
+    const dateRange = this.#fromDate && this.#untilDate && this.#untilDate !== this.#fromDate
+      ? `${this.#fromDate} ${fromClock} – ${this.#untilDate} ${untilClock}`.trim()
+      : [
+        this.#fromDate,
+        fromClock && untilClock ? `${fromClock}–${untilClock}` : fromClock,
+      ]
+        .filter(Boolean)
+        .join(" ");
+    const whenSummary = [dateRange, this.#timeZone].filter(Boolean).join(" · ");
+
+    const effectiveLinks = this.#linksCustom
+      ? this.#links
+      : defaultRaceLinks(this.race, lang).map((l) => ({
+        label: l.label ?? "",
+        title: l.title ?? "",
+        href: l.href ?? "",
+      }));
+    const linkLabels = effectiveLinks
+      .map((l) => {
+        const text = l.label.trim() || l.title.trim();
+        if (text) return text;
+        try {
+          return new URL(l.href).host;
+        } catch {
+          return l.href.trim();
+        }
+      })
+      .filter(Boolean);
+    const linksSummary = linkLabels.length > 0
+      ? linkLabels.length <= 4
+        ? linkLabels.join(" · ")
+        : `${linkLabels.slice(0, 4).join(" · ")} · +${linkLabels.length - 4}`
+      : "";
+
+    const stationCodes = this.#stations
+      .map((st) => {
+        const serial = st.serial.trim();
+        const code = st.code.trim();
+        if (serial && code !== "") return `${serial}:${code}`;
+        if (serial) return serial;
+        return st.name.trim() || this.#roleLabel(st.role, msg);
+      })
+      .filter(Boolean);
+    const stationsSummary = stationCodes.length > 0
+      ? stationCodes.length <= 4
+        ? stationCodes.join(" · ")
+        : `${stationCodes.slice(0, 4).join(" · ")} · +${stationCodes.length - 4}`
+      : "";
+
+    const signalCount = this.race.machine?.signalLog.length ?? 0;
+    let fetchSummary = "";
+    if (this.#autoFetch) {
+      fetchSummary = [
+        "Auto",
+        this.#lastFetchAt,
+        this.#lastFetchSummary
+          ? this.#lastFetchSummary.inserted > 0
+            ? `+${this.#lastFetchSummary.inserted}`
+            : `${this.#lastFetchSummary.fetched}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    } else if (this.#lastFetchSummary) {
+      fetchSummary = [
+        this.#lastFetchAt,
+        `${this.#lastFetchSummary.fetched} ${msg.fetchFetched}`,
+        this.#lastFetchSummary.inserted > 0
+          ? `+${this.#lastFetchSummary.inserted} ${msg.fetchNew}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    } else if (signalCount > 0) {
+      fetchSummary = `${signalCount} ${isNo ? "signaler" : "signals"}`;
+    } else if (this.#stations.length > 0) {
+      fetchSummary = `${this.#stations.length} st`;
+    }
+
+    const courseLabels = this.#courses
+      .map((c) => {
+        const name = c.name.trim() || msg.courseName;
+        const meta = [
+          c.splits.length > 0 ? `${c.splits.length}` : "",
+          c.rounds ? `${c.rounds}×` : "",
+        ]
+          .filter(Boolean)
+          .join(", ");
+        return meta ? `${name} (${meta})` : name;
+      })
+      .filter(Boolean);
+    const coursesSummary = courseLabels.length > 0
+      ? courseLabels.length <= 4
+        ? courseLabels.join(" · ")
+        : `${courseLabels.slice(0, 4).join(" · ")} · +${courseLabels.length - 4}`
+      : "";
+
+    const showEvent = this.section !== "timing";
+    const showTiming = this.section !== "event";
+
     return html`
-      <form class="t0-setup-form" @submit="${this.#onSubmit}" novalidate>
-        <section class="t0-surface-card t0-setup-section">
-          <header class="t0-sheet-header">
-            <h2 class="t0-page-title">${msg.title}</h2>
-            <p class="text-sm text-muted-foreground">${msg.subtitle}</p>
-          </header>
-        </section>
+      <div class="t0-setup-stack">
+        ${showEvent
+          ? html`
+        <!-- Details (name) -->
+        ${this.#renderTaskCard({
+            task: "name",
+            icon: "flag",
+            title: msg.nameTitle,
+            summary: nameSummary,
+            body: () => html`
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("name")}" novalidate>
+                <div class="t0-field">
+                  <label class="t0-label" for="t0-setup-name">${msg.raceName}</label>
+                  <input
+                    id="t0-setup-name"
+                    name="name"
+                    type="text"
+                    class="t0-setup-input"
+                    required
+                    maxlength="160"
+                    .value="${this.#name}"
+                    @input="${(e: InputEvent) => {
+                      this.#name = (e.target as HTMLInputElement).value;
+                      this.#markDirty("name");
+                    }}"
+                  />
+                </div>
 
-        <!-- 1. Race Details -->
-        <section class="t0-surface-card t0-setup-section">
-          <div class="t0-setup-section-head">
-            <div>
-              <h3 class="t0-section-heading">${msg.detailsTitle}</h3>
-              <p class="t0-setup-section-sub">${msg.detailsSub}</p>
-            </div>
-          </div>
+                ${this.#renderTaskError()}
+              </form>
+            `,
+          })}
 
-          <div class="t0-setup-grid-2">
-            <div class="t0-field">
-              <label class="t0-label" for="t0-setup-name">${msg.raceName}</label>
-              <input
-                id="t0-setup-name"
-                name="name"
-                type="text"
-                class="t0-setup-input"
-                required
-                maxlength="160"
-                .value="${this.#name}"
-                @input="${(e: InputEvent) => {
-                  this.#savedMessage = "";
-                  this.#name = (e.target as HTMLInputElement).value;
-                }}"
-              />
-            </div>
+          <!-- When -->
+          ${this.#renderTaskCard({
+            task: "when",
+            icon: "calendar",
+            title: msg.whenTitle,
+            summary: whenSummary,
+            body: () => html`
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("when")}" novalidate>
+                <div class="t0-setup-window-grid">
+                  <div class="t0-field">
+                    <label class="t0-label" for="t0-setup-from-date">${msg.startDate}</label>
+                    <input
+                      id="t0-setup-from-date"
+                      name="fromDate"
+                      type="date"
+                      class="t0-setup-input"
+                      required
+                      .value="${this.#fromDate}"
+                      @input="${(e: InputEvent) => {
+                        this.#fromDate = (e.target as HTMLInputElement).value;
+                        this.#markDirty("when");
+                      }}"
+                    />
+                  </div>
 
-            <div class="t0-field">
-              <label class="t0-label" for="t0-setup-venue">${msg.venue}</label>
-              <input
-                id="t0-setup-venue"
-                name="venue"
-                type="text"
-                class="t0-setup-input"
-                maxlength="160"
-                .value="${this.#venue}"
-                @input="${(e: InputEvent) => {
-                  this.#savedMessage = "";
-                  this.#venue = (e.target as HTMLInputElement).value;
-                }}"
-              />
-            </div>
-          </div>
+                  <div class="t0-field">
+                    <label class="t0-label" for="t0-setup-from-time">${msg.startTime}</label>
+                    <input
+                      id="t0-setup-from-time"
+                      name="fromTime"
+                      type="time"
+                      step="1"
+                      class="t0-setup-input"
+                      required
+                      .value="${this.#fromTime}"
+                      @input="${(e: InputEvent) => {
+                        this.#fromTime = (e.target as HTMLInputElement).value;
+                        this.#markDirty("when");
+                      }}"
+                    />
+                  </div>
 
-          <div class="t0-setup-window-grid">
-            <div class="t0-field">
-              <label class="t0-label" for="t0-setup-from-date">${msg.startDate}</label>
-              <input
-                id="t0-setup-from-date"
-                name="fromDate"
-                type="date"
-                class="t0-setup-input"
-                required
-                .value="${this.#fromDate}"
-                @input="${(e: InputEvent) => {
-                  this.#savedMessage = "";
-                  this.#fromDate = (e.target as HTMLInputElement).value;
-                }}"
-              />
-            </div>
+                  <div class="t0-field">
+                    <label class="t0-label" for="t0-setup-until-date">${msg.endDate}</label>
+                    <input
+                      id="t0-setup-until-date"
+                      name="untilDate"
+                      type="date"
+                      class="t0-setup-input"
+                      required
+                      .value="${this.#untilDate}"
+                      @input="${(e: InputEvent) => {
+                        this.#untilDate = (e.target as HTMLInputElement).value;
+                        this.#markDirty("when");
+                      }}"
+                    />
+                  </div>
 
-            <div class="t0-field">
-              <label class="t0-label" for="t0-setup-from-time">${msg.startTime}</label>
-              <input
-                id="t0-setup-from-time"
-                name="fromTime"
-                type="time"
-                step="1"
-                class="t0-setup-input"
-                required
-                .value="${this.#fromTime}"
-                @input="${(e: InputEvent) => {
-                  this.#savedMessage = "";
-                  this.#fromTime = (e.target as HTMLInputElement).value;
-                }}"
-              />
-            </div>
+                  <div class="t0-field">
+                    <label class="t0-label" for="t0-setup-until-time">${msg.endTime}</label>
+                    <input
+                      id="t0-setup-until-time"
+                      name="untilTime"
+                      type="time"
+                      step="1"
+                      class="t0-setup-input"
+                      required
+                      .value="${this.#untilTime}"
+                      @input="${(e: InputEvent) => {
+                        this.#untilTime = (e.target as HTMLInputElement).value;
+                        this.#markDirty("when");
+                      }}"
+                    />
+                  </div>
+                </div>
 
-            <div class="t0-field">
-              <label class="t0-label" for="t0-setup-until-date">${msg.endDate}</label>
-              <input
-                id="t0-setup-until-date"
-                name="untilDate"
-                type="date"
-                class="t0-setup-input"
-                required
-                .value="${this.#untilDate}"
-                @input="${(e: InputEvent) => {
-                  this.#savedMessage = "";
-                  this.#untilDate = (e.target as HTMLInputElement).value;
-                }}"
-              />
-            </div>
+                <div class="t0-field">
+                  <label class="t0-label" for="t0-setup-tz">${msg.timeZone}</label>
+                  <input
+                    id="t0-setup-tz"
+                    name="timeZone"
+                    type="text"
+                    list="t0-setup-tz-list"
+                    class="t0-setup-input mono"
+                    required
+                    .value="${this.#timeZone}"
+                    @input="${(e: InputEvent) => {
+                      this.#timeZone = (e.target as HTMLInputElement).value;
+                      this.#markDirty("when");
+                    }}"
+                  />
+                  <datalist id="t0-setup-tz-list">
+                    ${COMMON_TIMEZONES.map((tz) => html`<option value="${tz}"></option>`)}
+                  </datalist>
+                </div>
 
-            <div class="t0-field">
-              <label class="t0-label" for="t0-setup-until-time">${msg.endTime}</label>
-              <input
-                id="t0-setup-until-time"
-                name="untilTime"
-                type="time"
-                step="1"
-                class="t0-setup-input"
-                required
-                .value="${this.#untilTime}"
-                @input="${(e: InputEvent) => {
-                  this.#savedMessage = "";
-                  this.#untilTime = (e.target as HTMLInputElement).value;
-                }}"
-              />
-            </div>
-          </div>
+                ${this.#renderTaskError()}
+              </form>
+            `,
+          })}
 
-          <div class="t0-setup-grid-2">
-            <div class="t0-field">
-              <label class="t0-label" for="t0-setup-tz">${msg.timeZone}</label>
-              <input
-                id="t0-setup-tz"
-                name="timeZone"
-                type="text"
-                list="t0-setup-tz-list"
-                class="t0-setup-input mono"
-                required
-                .value="${this.#timeZone}"
-                @input="${(e: InputEvent) => {
-                  this.#savedMessage = "";
-                  this.#timeZone = (e.target as HTMLInputElement).value;
-                }}"
-              />
-              <datalist id="t0-setup-tz-list">
-                ${COMMON_TIMEZONES.map((tz) => html`<option value="${tz}"></option>`)}
-              </datalist>
-            </div>
+          <!-- Where -->
+          ${this.#renderTaskCard({
+            task: "where",
+            icon: "map-pin",
+            title: msg.whereTitle,
+            summary: whereSummary,
+            body: () => html`
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("where")}" novalidate>
+                <div class="t0-field">
+                  <label class="t0-label" for="t0-setup-venue">${msg.venue}</label>
+                  <input
+                    id="t0-setup-venue"
+                    name="venue"
+                    type="text"
+                    class="t0-setup-input"
+                    maxlength="160"
+                    .value="${this.#venue}"
+                    @input="${(e: InputEvent) => {
+                      this.#venue = (e.target as HTMLInputElement).value;
+                      this.#markDirty("where");
+                    }}"
+                  />
+                </div>
 
-            <div class="t0-field">
-              <label class="t0-label" for="t0-setup-resolution">${msg.resolution}</label>
-              <select
-                id="t0-setup-resolution"
-                name="resolution"
-                class="t0-setup-select"
-                .value="${String(this.#resolution)}"
-                @change="${(e: Event) => {
-                  this.#savedMessage = "";
-                  this.#resolution = Number((e.target as HTMLSelectElement).value);
-                }}"
-              >
-                ${resolutionChoices.map((res) =>
-                  html`
-                    <option
-                      value="${String(res)}"
-                      ?selected="${this.#resolution === res}"
-                    >
-                      ${resolutionLabel(res)}
-                    </option>
-                  `
-                )}
-              </select>
-            </div>
-          </div>
-        </section>
+                ${this.#renderTaskError()}
+              </form>
+            `,
+          })}
 
-        <!-- 2. Emit Stations -->
-        <section class="t0-surface-card t0-setup-section">
-          <div class="t0-setup-section-head">
-            <div>
-              <h3 class="t0-section-heading">${msg.stationsTitle}</h3>
-              <p class="t0-setup-section-sub">${msg.stationsSub}</p>
-            </div>
-            <button
-              type="button"
-              class="t0-btn-secondary"
-              @click="${this.#addStation}"
-            >
-              ${t0Icon("plus")}
-              <span>${msg.addStation}</span>
-            </button>
-          </div>
+          <!-- Links -->
+          ${this.#renderTaskCard({
+            task: "links",
+            icon: "external-link",
+            title: msg.linksTitle,
+            hint: msg.linksHint,
+            summary: linksSummary,
+            body: () => html`
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("links")}" novalidate>
+                <div class="t0-setup-actions-bar">
+                  <button
+                    type="button"
+                    class="t0-btn-secondary"
+                    @click="${this.#addLink}"
+                  >
+                    ${t0Icon("plus")}
+                    <span>${msg.addLink}</span>
+                  </button>
+                  ${!this.#linksCustom
+                    ? html`
+                      <button
+                        type="button"
+                        class="t0-btn-secondary"
+                        @click="${() => this.#prefillDefaultLinks(lang)}"
+                      >
+                        ${msg.prefillLinks}
+                      </button>
+                    `
+                    : null}
+                </div>
 
-          ${this.#stations.length === 0
-            ? html`<p class="t0-setup-empty">${msg.noStations}</p>`
-            : html`
-              <div class="t0-setup-list">
-                ${this.#stations.map((st, idx) =>
-                  html`
-                    <div class="t0-setup-station-row">
-                      <div class="t0-field">
-                        <label class="t0-label" for="t0-st-name-${idx}">
-                          ${msg.stationName}
-                        </label>
-                        <input
-                          id="t0-st-name-${idx}"
-                          type="text"
-                          class="t0-setup-input"
-                          .value="${st.name}"
-                          @input="${(e: InputEvent) =>
-                            this.#updateStation(st.uid, {
-                              name: (e.target as HTMLInputElement).value,
-                            })}"
-                        />
-                      </div>
+                ${this.#links.length > 0
+                  ? html`
+                    <div class="t0-setup-list">
+                      ${this.#links.map((lnk, idx) => {
+                        const isEditing = this.#editingLinkUid === lnk.uid;
+                        const primary = lnk.label.trim() || lnk.title.trim() || lnk.href.trim() || "https://…";
+                        const meta = [lnk.href.trim(), lnk.hreflang.trim()]
+                          .filter(Boolean)
+                          .join(" · ");
+                        return html`
+                          <div class="t0-setup-item-card">
+                            <div class="t0-setup-item-head">
+                              <div class="t0-setup-item-summary">
+                                <strong>${primary}</strong>
+                                <span class="mono text-xs text-muted-foreground">${meta}</span>
+                              </div>
+                              <div class="t0-setup-item-actions">
+                                <button
+                                  type="button"
+                                  class="t0-btn-secondary"
+                                  @click="${async () => {
+                                    if (isEditing) {
+                                      const ok = await this.#saveTask("links");
+                                      if (ok) this.#editingLinkUid = null;
+                                    } else {
+                                      this.#editingLinkUid = lnk.uid;
+                                    }
+                                  }}"
+                                >
+                                  ${isEditing ? msg.done : msg.edit}
+                                </button>
+                                <button
+                                  type="button"
+                                  class="t0-setup-btn-danger"
+                                  @click="${() => this.#removeLink(lnk.uid)}"
+                                >
+                                  ${msg.remove}
+                                </button>
+                              </div>
+                            </div>
 
-                      <div class="t0-field">
-                        <label class="t0-label" for="t0-st-serial-${idx}">
-                          ${msg.stationSerial}
-                        </label>
-                        <input
-                          id="t0-st-serial-${idx}"
-                          type="number"
-                          min="1"
-                          step="1"
-                          class="t0-setup-input mono"
-                          required
-                          .value="${st.serial}"
-                          @input="${(e: InputEvent) =>
-                            this.#updateStation(st.uid, {
-                              serial: (e.target as HTMLInputElement).value,
-                            })}"
-                        />
-                      </div>
-
-                      <div class="t0-field">
-                        <label class="t0-label" for="t0-st-code-${idx}">
-                          ${msg.stationCode}
-                        </label>
-                        <input
-                          id="t0-st-code-${idx}"
-                          type="number"
-                          min="0"
-                          max="65535"
-                          step="1"
-                          class="t0-setup-input mono"
-                          required
-                          .value="${st.code}"
-                          @input="${(e: InputEvent) =>
-                            this.#updateStation(st.uid, {
-                              code: (e.target as HTMLInputElement).value,
-                            })}"
-                        />
-                      </div>
-
-                      <div class="t0-field">
-                        <label class="t0-label" for="t0-st-role-${idx}">
-                          ${msg.stationRole}
-                        </label>
-                        <select
-                          id="t0-st-role-${idx}"
-                          class="t0-setup-select"
-                          .value="${st.role}"
-                          @change="${(e: Event) =>
-                            this.#updateStation(st.uid, {
-                              role: normalizeRole(
-                                (e.target as HTMLSelectElement).value,
-                              ),
-                            })}"
-                        >
-                          <option value="start" ?selected="${st.role === "start"}">
-                            ${msg.roleStart}
-                          </option>
-                          <option value="pass" ?selected="${st.role === "pass"}">
-                            ${msg.rolePass}
-                          </option>
-                          <option value="finish" ?selected="${st.role === "finish"}">
-                            ${msg.roleFinish}
-                          </option>
-                        </select>
-                      </div>
-
-                      <div class="t0-setup-remove-cell">
-                        <button
-                          type="button"
-                          class="t0-setup-btn-danger"
-                          @click="${() => this.#removeStation(st.uid)}"
-                        >
-                          ${msg.remove}
-                        </button>
-                      </div>
-                    </div>
-                  `
-                )}
-              </div>
-            `}
-        </section>
-
-        <!-- 3. Courses & Splits -->
-        <section class="t0-surface-card t0-setup-section">
-          <div class="t0-setup-section-head">
-            <div>
-              <h3 class="t0-section-heading">${msg.coursesTitle}</h3>
-              <p class="t0-setup-section-sub">${msg.coursesSub}</p>
-            </div>
-            <button
-              type="button"
-              class="t0-btn-secondary"
-              @click="${this.#addCourse}"
-            >
-              ${t0Icon("plus")}
-              <span>${msg.addCourse}</span>
-            </button>
-          </div>
-
-          ${this.#courses.length === 0
-            ? html`<p class="t0-setup-empty">${msg.noCourses}</p>`
-            : html`
-              <div class="t0-setup-list">
-                ${this.#courses.map((course, cIdx) =>
-                  html`
-                    <div class="t0-setup-course-card">
-                      <div class="t0-setup-course-head">
-                        <div class="t0-field">
-                          <label class="t0-label" for="t0-course-name-${cIdx}">
-                            ${msg.courseName}
-                          </label>
-                          <input
-                            id="t0-course-name-${cIdx}"
-                            type="text"
-                            class="t0-setup-input"
-                            required
-                            .value="${course.name}"
-                            @input="${(e: InputEvent) =>
-                              this.#updateCourse(course.uid, {
-                                name: (e.target as HTMLInputElement).value,
-                              })}"
-                          />
-                        </div>
-
-                        <div class="t0-field">
-                          <label class="t0-label" for="t0-course-rounds-${cIdx}">
-                            ${msg.rounds}
-                          </label>
-                          <input
-                            id="t0-course-rounds-${cIdx}"
-                            type="number"
-                            min="1"
-                            step="1"
-                            class="t0-setup-input mono"
-                            .value="${course.rounds}"
-                            @input="${(e: InputEvent) =>
-                              this.#updateCourse(course.uid, {
-                                rounds: (e.target as HTMLInputElement).value,
-                              })}"
-                          />
-                        </div>
-
-                        <div>
-                          <button
-                            type="button"
-                            class="t0-setup-btn-danger"
-                            @click="${() => this.#removeCourse(course.uid)}"
-                          >
-                            ${msg.remove}
-                          </button>
-                        </div>
-                      </div>
-
-                      <div class="t0-setup-splits-wrap">
-                        <div class="t0-setup-section-head">
-                          <span class="t0-label">${msg.splitsHeading}</span>
-                          <button
-                            type="button"
-                            class="t0-btn-secondary"
-                            @click="${() => this.#addSplit(course.uid)}"
-                          >
-                            ${t0Icon("plus")}
-                            <span>${msg.addSplit}</span>
-                          </button>
-                        </div>
-
-                        ${course.splits.length === 0
-                          ? html`<p class="t0-setup-empty">${msg.noSplits}</p>`
-                          : course.splits.map((sp, sIdx) =>
-                            html`
-                              <div class="t0-setup-split-card">
-                                <div class="t0-setup-split-row">
+                            ${isEditing
+                              ? html`
+                                <div class="t0-setup-grid-2">
                                   <div class="t0-field">
-                                    <label
-                                      class="t0-label"
-                                      for="t0-sp-name-${cIdx}-${sIdx}"
-                                    >
-                                      ${msg.splitName}
+                                    <label class="t0-label" for="t0-lnk-label-${idx}">
+                                      ${msg.linkLabel}
                                     </label>
                                     <input
-                                      id="t0-sp-name-${cIdx}-${sIdx}"
+                                      id="t0-lnk-label-${idx}"
                                       type="text"
                                       class="t0-setup-input"
-                                      required
-                                      .value="${sp.name}"
+                                      .value="${lnk.label}"
                                       @input="${(e: InputEvent) =>
-                                        this.#updateSplit(course.uid, sp.uid, {
+                                        this.#updateLink(lnk.uid, {
+                                          label: (e.target as HTMLInputElement).value,
+                                        })}"
+                                    />
+                                  </div>
+
+                                  <div class="t0-field">
+                                    <label class="t0-label" for="t0-lnk-href-${idx}">
+                                      ${msg.linkHref}
+                                    </label>
+                                    <input
+                                      id="t0-lnk-href-${idx}"
+                                      type="url"
+                                      class="t0-setup-input mono"
+                                      required
+                                      placeholder="https://…"
+                                      .value="${lnk.href}"
+                                      @input="${(e: InputEvent) =>
+                                        this.#updateLink(lnk.uid, {
+                                          href: (e.target as HTMLInputElement).value,
+                                        })}"
+                                    />
+                                  </div>
+
+                                  <div class="t0-field">
+                                    <label class="t0-label" for="t0-lnk-title-${idx}">
+                                      ${msg.linkTitle}
+                                    </label>
+                                    <input
+                                      id="t0-lnk-title-${idx}"
+                                      type="text"
+                                      class="t0-setup-input"
+                                      .value="${lnk.title}"
+                                      @input="${(e: InputEvent) =>
+                                        this.#updateLink(lnk.uid, {
+                                          title: (e.target as HTMLInputElement).value,
+                                        })}"
+                                    />
+                                  </div>
+
+                                  <div class="t0-field">
+                                    <label class="t0-label" for="t0-lnk-lang-${idx}">
+                                      ${msg.linkHreflang}
+                                    </label>
+                                    <input
+                                      id="t0-lnk-lang-${idx}"
+                                      type="text"
+                                      class="t0-setup-input mono"
+                                      placeholder="nb / en"
+                                      .value="${lnk.hreflang}"
+                                      @input="${(e: InputEvent) =>
+                                        this.#updateLink(lnk.uid, {
+                                          hreflang: (e.target as HTMLInputElement).value,
+                                        })}"
+                                    />
+                                  </div>
+                                </div>
+                              `
+                              : null}
+                          </div>
+                        `;
+                      })}
+                    </div>
+                  `
+                  : null}
+
+                ${this.#renderTaskError()}
+              </form>
+            `,
+          })}
+
+          <!-- Visibility switch -->
+          <section class="t0-switch-card">
+            <div class="t0-switch-row">
+              <span class="t0-task-icon">${t0Icon("world")}</span>
+              <span class="t0-task-meta">
+                <span class="t0-task-title-row">
+                  <span class="t0-task-title">${msg.visibilityLabel}</span>
+                  <span
+                    class="t0-task-hint"
+                    title="${msg.publicHint}"
+                    aria-label="${msg.publicHint}"
+                  >
+                    ${t0Icon("info-circle")}
+                  </span>
+                </span>
+                <span class="t0-task-summary">
+                  ${this.#isPublic ? msg.publicState : msg.offlineState}
+                </span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                class="t0-switch"
+                aria-checked="${this.#isPublic}"
+                aria-label="${msg.visibilityLabel}"
+                ?disabled="${this.#submitting}"
+                @click="${() => this.#saveVisibility(!this.#isPublic)}"
+              >
+                <span class="t0-switch-thumb" aria-hidden="true"></span>
+              </button>
+            </div>
+            ${this.#visError
+              ? html`<p class="t0-form-error" role="alert">${this.#visError}</p>`
+              : null}
+          </section>
+          `
+          : null}
+
+        ${showTiming
+          ? html`
+          <!-- Manage athletes -->
+          ${this.#renderTaskCard({
+            task: "athletes",
+            icon: "users",
+            title: msg.athletesTitle,
+            summary: athletesSummary,
+            body: () => html`
+              <div class="t0-setup-actions-bar">
+                <button
+                  type="button"
+                  class="${this.#athleteMode === "add" ? "t0-btn-primary" : "t0-btn-secondary"}"
+                  @click="${() => this.#openAthleteMode("add")}"
+                >
+                  ${t0Icon("plus")}
+                  <span>${msg.addAthlete}</span>
+                </button>
+                <button
+                  type="button"
+                  class="${this.#athleteMode === "import" ? "t0-btn-primary" : "t0-btn-secondary"}"
+                  @click="${() => this.#openAthleteMode("import")}"
+                >
+                  <span>${msg.importAthletes}</span>
+                </button>
+              </div>
+              ${this.#athleteMode && this.#editorLoaded
+                ? html`
+                  <div class="t0-setup-embedded-editor">
+                    <t0-startlist-editor
+                      .race="${this.race}"
+                      .lang="${lang}"
+                      .initialTab="${this.#athleteMode}"
+                    ></t0-startlist-editor>
+                  </div>
+                `
+                : null}
+            `,
+          })}
+
+          <!-- Setup timer stations -->
+          ${this.#renderTaskCard({
+            task: "stations",
+            icon: "building-broadcast-tower",
+            title: msg.stationsTitle,
+            hint: msg.stationsHint,
+            summary: stationsSummary,
+            summaryMono: true,
+            body: () => html`
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("stations")}" novalidate>
+                <div class="t0-setup-actions-bar">
+                  <button
+                    type="button"
+                    class="t0-btn-secondary"
+                    @click="${this.#addStation}"
+                  >
+                    ${t0Icon("plus")}
+                    <span>${msg.addStation}</span>
+                  </button>
+                </div>
+
+                ${this.#stations.length > 0
+                  ? html`
+                    <div class="t0-setup-list">
+                      ${this.#stations.map((st, idx) => {
+                        const isEditing = this.#editingStationUid === st.uid;
+                        const label = st.name.trim() || this.#roleLabel(st.role, msg);
+                        const meta = [
+                          st.serial.trim()
+                            ? `${st.serial.trim()}${st.code.trim() !== "" ? `:${st.code.trim()}` : ""}`
+                            : "",
+                          this.#roleLabel(st.role, msg),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ");
+
+                        return html`
+                          <div class="t0-setup-item-card">
+                            <div class="t0-setup-item-head">
+                              <div class="t0-setup-item-summary">
+                                <strong>${label}</strong>
+                                <span class="mono text-xs text-muted-foreground">${meta}</span>
+                              </div>
+                              <div class="t0-setup-item-actions">
+                                <button
+                                  type="button"
+                                  class="t0-btn-secondary"
+                                  @click="${async () => {
+                                    if (isEditing) {
+                                      const ok = await this.#saveTask("stations");
+                                      if (ok) this.#editingStationUid = null;
+                                    } else {
+                                      this.#editingStationUid = st.uid;
+                                    }
+                                  }}"
+                                >
+                                  ${isEditing ? msg.done : msg.edit}
+                                </button>
+                                <button
+                                  type="button"
+                                  class="t0-setup-btn-danger"
+                                  @click="${() => this.#removeStation(st.uid)}"
+                                >
+                                  ${msg.remove}
+                                </button>
+                              </div>
+                            </div>
+
+                            ${isEditing
+                              ? html`
+                                <div class="t0-setup-station-fields">
+                                  <div class="t0-field">
+                                    <label class="t0-label" for="t0-st-name-${idx}">
+                                      ${msg.stationName}
+                                    </label>
+                                    <input
+                                      id="t0-st-name-${idx}"
+                                      type="text"
+                                      class="t0-setup-input"
+                                      .value="${st.name}"
+                                      @input="${(e: InputEvent) =>
+                                        this.#updateStation(st.uid, {
                                           name: (e.target as HTMLInputElement).value,
                                         })}"
                                     />
                                   </div>
 
                                   <div class="t0-field">
-                                    <label
-                                      class="t0-label"
-                                      for="t0-sp-km-${cIdx}-${sIdx}"
-                                    >
-                                      ${msg.splitKm}
+                                    <label class="t0-label" for="t0-st-serial-${idx}">
+                                      ${msg.stationSerial}
                                     </label>
                                     <input
-                                      id="t0-sp-km-${cIdx}-${sIdx}"
+                                      id="t0-st-serial-${idx}"
                                       type="number"
-                                      min="0"
-                                      step="any"
+                                      min="1"
+                                      step="1"
                                       class="t0-setup-input mono"
-                                      .value="${sp.km}"
+                                      required
+                                      .value="${st.serial}"
                                       @input="${(e: InputEvent) =>
-                                        this.#updateSplit(course.uid, sp.uid, {
-                                          km: (e.target as HTMLInputElement).value,
+                                        this.#updateStation(st.uid, {
+                                          serial: (e.target as HTMLInputElement).value,
                                         })}"
                                     />
                                   </div>
 
                                   <div class="t0-field">
-                                    <label
-                                      class="t0-label"
-                                      for="t0-sp-role-${cIdx}-${sIdx}"
-                                    >
-                                      ${msg.splitRole}
+                                    <label class="t0-label" for="t0-st-code-${idx}">
+                                      ${msg.stationCode}
+                                    </label>
+                                    <input
+                                      id="t0-st-code-${idx}"
+                                      type="number"
+                                      min="0"
+                                      max="65535"
+                                      step="1"
+                                      class="t0-setup-input mono"
+                                      required
+                                      .value="${st.code}"
+                                      @input="${(e: InputEvent) =>
+                                        this.#updateStation(st.uid, {
+                                          code: (e.target as HTMLInputElement).value,
+                                        })}"
+                                    />
+                                  </div>
+
+                                  <div class="t0-field">
+                                    <label class="t0-label" for="t0-st-role-${idx}">
+                                      ${msg.stationRole}
                                     </label>
                                     <select
-                                      id="t0-sp-role-${cIdx}-${sIdx}"
+                                      id="t0-st-role-${idx}"
                                       class="t0-setup-select"
-                                      .value="${sp.role}"
+                                      .value="${st.role}"
                                       @change="${(e: Event) =>
-                                        this.#updateSplit(course.uid, sp.uid, {
+                                        this.#updateStation(st.uid, {
                                           role: normalizeRole(
                                             (e.target as HTMLSelectElement).value,
                                           ),
                                         })}"
                                     >
-                                      <option value="start" ?selected="${sp.role === "start"}">
+                                      <option value="start" ?selected="${st.role === "start"}">
                                         ${msg.roleStart}
                                       </option>
-                                      <option value="pass" ?selected="${sp.role === "pass"}">
+                                      <option value="pass" ?selected="${st.role === "pass"}">
                                         ${msg.rolePass}
                                       </option>
-                                      <option value="finish" ?selected="${sp.role === "finish"}">
+                                      <option value="finish" ?selected="${st.role === "finish"}">
                                         ${msg.roleFinish}
                                       </option>
                                     </select>
                                   </div>
+                                </div>
+                              `
+                              : null}
+                          </div>
+                        `;
+                      })}
+                    </div>
+                  `
+                  : null}
 
-                                  <div class="t0-setup-remove-cell">
-                                    <button
-                                      type="button"
-                                      class="t0-setup-btn-danger"
-                                      @click="${() =>
-                                        this.#removeSplit(course.uid, sp.uid)}"
-                                    >
-                                      ${msg.remove}
-                                    </button>
+                ${this.#renderTaskError()}
+              </form>
+            `,
+          })}
+
+          <!-- Fetch timing -->
+          ${this.#renderTaskCard({
+            task: "fetch",
+            icon: "activity",
+            title: msg.fetchTitle,
+            hint: msg.fetchHint,
+            summary: fetchSummary,
+            summaryMono: true,
+            body: () => html`
+              <div class="t0-setup-form">
+                <div class="t0-setup-fetch-bar">
+                  <button
+                    type="button"
+                    class="t0-btn-primary"
+                    ?disabled="${this.#fetchingTiming || this.#stations.length === 0}"
+                    @click="${this.#fetchTimingOnce}"
+                  >
+                    ${t0Icon("activity")}
+                    <span>${this.#fetchingTiming ? msg.fetching : msg.fetchNow}</span>
+                  </button>
+
+                  <label class="t0-setup-fetch-auto">
+                    <span>${msg.fetchAuto}</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      class="t0-switch"
+                      aria-checked="${this.#autoFetch}"
+                      aria-label="${msg.fetchAuto}"
+                      ?disabled="${this.#stations.length === 0}"
+                      @click="${this.#toggleAutoFetch}"
+                    >
+                      <span class="t0-switch-thumb" aria-hidden="true"></span>
+                    </button>
+                  </label>
+                </div>
+
+                ${this.#lastFetchSummary
+                  ? html`
+                    <p
+                      class="t0-setup-fetch-report mono${this.#lastFetchSummary.inserted > 0 ? " t0-setup-fetch-report-new" : ""}"
+                    >
+                      ${[
+                        this.#lastFetchAt,
+                        `${this.#lastFetchSummary.serials.length} st`,
+                        `${this.#lastFetchSummary.fetched} ${msg.fetchFetched}`,
+                        `+${this.#lastFetchSummary.inserted} ${msg.fetchNew}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  `
+                  : null}
+
+                ${this.#lastFetchSummary && this.#lastFetchSummary.errors.length > 0
+                  ? html`
+                    <p class="t0-form-error" role="alert">
+                      ${this.#lastFetchSummary.errors.join(" · ")}
+                    </p>
+                  `
+                  : null}
+
+                ${this.#fetchError
+                  ? html`<p class="t0-form-error" role="alert">${this.#fetchError}</p>`
+                  : null}
+              </div>
+            `,
+          })}
+
+          <!-- Courses & splits -->
+          ${this.#renderTaskCard({
+            task: "courses",
+            icon: "route",
+            title: msg.coursesTitle,
+            hint: msg.coursesHint,
+            summary: coursesSummary,
+            body: () => html`
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("courses")}" novalidate>
+                <div class="t0-setup-actions-bar">
+                  <button
+                    type="button"
+                    class="t0-btn-secondary"
+                    @click="${this.#addCourse}"
+                  >
+                    ${t0Icon("plus")}
+                    <span>${msg.addCourse}</span>
+                  </button>
+                </div>
+
+                ${this.#courses.length > 0
+                  ? html`
+                    <div class="t0-setup-list">
+                      ${this.#courses.map((course, cIdx) => {
+                        const courseOpen = this.#editingCourseUid === course.uid;
+                        const courseMeta = [
+                          course.splits.length > 0 ? String(course.splits.length) : "",
+                          course.rounds ? `${course.rounds}×` : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ");
+                        return html`
+                          <div class="t0-setup-item-card">
+                            <div class="t0-setup-item-head">
+                              <div class="t0-setup-item-summary">
+                                <strong>${course.name.trim() || msg.courseName}</strong>
+                                ${courseMeta
+                                  ? html`<span class="mono text-xs text-muted-foreground">${courseMeta}</span>`
+                                  : null}
+                              </div>
+                              <div class="t0-setup-item-actions">
+                                <button
+                                  type="button"
+                                  class="t0-btn-secondary"
+                                  @click="${async () => {
+                                    if (courseOpen) {
+                                      const ok = await this.#saveTask("courses");
+                                      if (ok) {
+                                        this.#editingCourseUid = null;
+                                        this.#editingSplitUid = null;
+                                      }
+                                    } else {
+                                      this.#editingCourseUid = course.uid;
+                                      this.#editingSplitUid = null;
+                                    }
+                                  }}"
+                                >
+                                  ${courseOpen ? msg.done : msg.edit}
+                                </button>
+                                <button
+                                  type="button"
+                                  class="t0-setup-btn-danger"
+                                  @click="${() => this.#removeCourse(course.uid)}"
+                                >
+                                  ${msg.remove}
+                                </button>
+                              </div>
+                            </div>
+
+                            ${courseOpen
+                              ? html`
+                                <div class="t0-setup-grid-2">
+                                  <div class="t0-field">
+                                    <label class="t0-label" for="t0-course-name-${cIdx}">
+                                      ${msg.courseName}
+                                    </label>
+                                    <input
+                                      id="t0-course-name-${cIdx}"
+                                      type="text"
+                                      class="t0-setup-input"
+                                      required
+                                      .value="${course.name}"
+                                      @input="${(e: InputEvent) =>
+                                        this.#updateCourse(course.uid, {
+                                          name: (e.target as HTMLInputElement).value,
+                                        })}"
+                                    />
+                                  </div>
+
+                                  <div class="t0-field">
+                                    <label class="t0-label" for="t0-course-rounds-${cIdx}">
+                                      ${msg.rounds}
+                                    </label>
+                                    <input
+                                      id="t0-course-rounds-${cIdx}"
+                                      type="number"
+                                      min="1"
+                                      step="1"
+                                      class="t0-setup-input mono"
+                                      .value="${course.rounds}"
+                                      @input="${(e: InputEvent) =>
+                                        this.#updateCourse(course.uid, {
+                                          rounds: (e.target as HTMLInputElement).value,
+                                        })}"
+                                    />
                                   </div>
                                 </div>
 
-                                <div class="t0-field">
-                                  <span class="t0-label">${msg.splitStations}</span>
-                                  ${this.#stations.length === 0
-                                    ? html`
-                                      <span class="text-xs text-muted-foreground">
-                                        ${msg.noStationsHint}
-                                      </span>
-                                    `
-                                    : html`
-                                      <div class="t0-setup-station-checks">
-                                        ${this.#stations.map((st) => {
-                                          const cid = canonicalIds.get(st.uid) ?? st.uid;
-                                          const checked = this.#isStationChecked(
-                                            sp,
-                                            st,
-                                            cid,
-                                            serialCounts,
-                                          );
-                                          const labelParts = [
-                                            st.name.trim() || st.role,
-                                            st.serial.trim()
-                                              ? `#${st.serial.trim()}${st.code.trim() ? `:${st.code.trim()}` : ""}`
-                                              : "",
-                                          ].filter(Boolean);
-                                          return html`
-                                            <label class="t0-setup-station-check">
-                                              <input
-                                                type="checkbox"
-                                                .checked="${checked}"
-                                                @change="${(e: Event) =>
-                                                  this.#toggleSplitStation(
-                                                    course.uid,
-                                                    sp,
-                                                    st,
-                                                    cid,
-                                                    serialCounts,
-                                                    (e.target as HTMLInputElement).checked,
-                                                  )}"
-                                              />
-                                              <span class="mono">
-                                                ${labelParts.join(" · ")}
-                                              </span>
-                                            </label>
-                                          `;
-                                        })}
+                                <div class="t0-setup-splits-wrap">
+                                  <div class="t0-setup-section-head">
+                                    <span class="t0-label">${msg.splitsHeading}</span>
+                                    <button
+                                      type="button"
+                                      class="t0-btn-secondary"
+                                      @click="${() => this.#addSplit(course.uid)}"
+                                    >
+                                      ${t0Icon("plus")}
+                                      <span>${msg.addSplit}</span>
+                                    </button>
+                                  </div>
+
+                                  ${course.splits.map((sp, sIdx) => {
+                                    const splitOpen = this.#editingSplitUid === sp.uid;
+                                    const spMeta = [
+                                      sp.km ? `${sp.km} km` : "",
+                                      this.#roleLabel(sp.role, msg),
+                                      sp.ids.length > 0 ? `${sp.ids.length} st` : "",
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ");
+                                    return html`
+                                      <div class="t0-setup-split-card">
+                                        <div class="t0-setup-item-head">
+                                          <div class="t0-setup-item-summary">
+                                            <span>${sp.name.trim() || msg.splitName}</span>
+                                            <span class="mono text-xs text-muted-foreground">${spMeta}</span>
+                                          </div>
+                                          <div class="t0-setup-item-actions">
+                                            <button
+                                              type="button"
+                                              class="t0-btn-secondary"
+                                              @click="${async () => {
+                                                if (splitOpen) {
+                                                  const ok = await this.#saveTask("courses");
+                                                  if (ok) this.#editingSplitUid = null;
+                                                } else {
+                                                  this.#editingSplitUid = sp.uid;
+                                                }
+                                              }}"
+                                            >
+                                              ${splitOpen ? msg.done : msg.edit}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              class="t0-setup-btn-danger"
+                                              @click="${() => this.#removeSplit(course.uid, sp.uid)}"
+                                            >
+                                              ${msg.remove}
+                                            </button>
+                                          </div>
+                                        </div>
+
+                                        ${splitOpen
+                                          ? html`
+                                            <div class="t0-setup-split-fields">
+                                              <div class="t0-field">
+                                                <label
+                                                  class="t0-label"
+                                                  for="t0-sp-name-${cIdx}-${sIdx}"
+                                                >
+                                                  ${msg.splitName}
+                                                </label>
+                                                <input
+                                                  id="t0-sp-name-${cIdx}-${sIdx}"
+                                                  type="text"
+                                                  class="t0-setup-input"
+                                                  required
+                                                  .value="${sp.name}"
+                                                  @input="${(e: InputEvent) =>
+                                                    this.#updateSplit(course.uid, sp.uid, {
+                                                      name: (e.target as HTMLInputElement).value,
+                                                    })}"
+                                                />
+                                              </div>
+
+                                              <div class="t0-field">
+                                                <label
+                                                  class="t0-label"
+                                                  for="t0-sp-km-${cIdx}-${sIdx}"
+                                                >
+                                                  ${msg.splitKm}
+                                                </label>
+                                                <input
+                                                  id="t0-sp-km-${cIdx}-${sIdx}"
+                                                  type="number"
+                                                  min="0"
+                                                  step="any"
+                                                  class="t0-setup-input mono"
+                                                  .value="${sp.km}"
+                                                  @input="${(e: InputEvent) =>
+                                                    this.#updateSplit(course.uid, sp.uid, {
+                                                      km: (e.target as HTMLInputElement).value,
+                                                    })}"
+                                                />
+                                              </div>
+
+                                              <div class="t0-field">
+                                                <label
+                                                  class="t0-label"
+                                                  for="t0-sp-role-${cIdx}-${sIdx}"
+                                                >
+                                                  ${msg.splitRole}
+                                                </label>
+                                                <select
+                                                  id="t0-sp-role-${cIdx}-${sIdx}"
+                                                  class="t0-setup-select"
+                                                  .value="${sp.role}"
+                                                  @change="${(e: Event) =>
+                                                    this.#updateSplit(course.uid, sp.uid, {
+                                                      role: normalizeRole(
+                                                        (e.target as HTMLSelectElement).value,
+                                                      ),
+                                                    })}"
+                                                >
+                                                  <option value="start" ?selected="${sp.role === "start"}">
+                                                    ${msg.roleStart}
+                                                  </option>
+                                                  <option value="pass" ?selected="${sp.role === "pass"}">
+                                                    ${msg.rolePass}
+                                                  </option>
+                                                  <option value="finish" ?selected="${sp.role === "finish"}">
+                                                    ${msg.roleFinish}
+                                                  </option>
+                                                </select>
+                                              </div>
+                                            </div>
+
+                                            ${this.#stations.length > 0
+                                              ? html`
+                                                <div class="t0-field">
+                                                  <span class="t0-label">${msg.splitStations}</span>
+                                                  <div class="t0-setup-station-checks">
+                                                    ${this.#stations.map((st) => {
+                                                      const cid = canonicalIds.get(st.uid) ?? st.uid;
+                                                      const checked = this.#isStationChecked(
+                                                        sp,
+                                                        st,
+                                                        cid,
+                                                        serialCounts,
+                                                      );
+                                                      const labelParts = [
+                                                        st.name.trim() || st.role,
+                                                        st.serial.trim()
+                                                          ? `#${st.serial.trim()}${st.code.trim() ? `:${st.code.trim()}` : ""}`
+                                                          : "",
+                                                      ].filter(Boolean);
+                                                      return html`
+                                                        <label class="t0-setup-station-check">
+                                                          <input
+                                                            type="checkbox"
+                                                            .checked="${checked}"
+                                                            @change="${(e: Event) =>
+                                                              this.#toggleSplitStation(
+                                                                course.uid,
+                                                                sp,
+                                                                st,
+                                                                cid,
+                                                                serialCounts,
+                                                                (e.target as HTMLInputElement).checked,
+                                                              )}"
+                                                          />
+                                                          <span class="mono">
+                                                            ${labelParts.join(" · ")}
+                                                          </span>
+                                                        </label>
+                                                      `;
+                                                    })}
+                                                  </div>
+                                                </div>
+                                              `
+                                              : null}
+                                          `
+                                          : null}
                                       </div>
-                                    `}
+                                    `;
+                                  })}
                                 </div>
-                              </div>
-                            `
-                          )}
-                      </div>
+                              `
+                              : null}
+                          </div>
+                        `;
+                      })}
                     </div>
                   `
-                )}
-              </div>
-            `}
-        </section>
+                  : null}
 
-        ${this.#error
-          ? html`<p class="t0-form-error" role="alert">${this.#error}</p>`
-          : null}
-        ${this.#savedMessage
-          ? html`<p class="t0-setup-status-ok" role="status">${this.#savedMessage}</p>`
-          : null}
+                ${this.#renderTaskError()}
+              </form>
+            `,
+          })}
 
-        <div class="t0-setup-actions-bar">
-          <button
-            type="submit"
-            class="t0-btn-primary"
-            ?disabled="${this.#submitting}"
-          >
-            ${this.#submitting ? msg.saving : msg.save}
-          </button>
-          <button
-            type="button"
-            class="t0-btn-secondary"
-            ?disabled="${this.#submitting}"
-            @click="${this.#onReset}"
-          >
-            ${msg.reset}
-          </button>
-        </div>
-      </form>
+          <!-- Timing resolution -->
+          ${this.#renderTaskCard({
+            task: "resolution",
+            icon: "clock",
+            title: msg.resolutionTitle,
+            summary: resolutionLabel(this.#resolution),
+            body: () => html`
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("resolution")}" novalidate>
+                <div class="t0-field">
+                  <label class="t0-label" for="t0-setup-resolution">${msg.resolution}</label>
+                  <select
+                    id="t0-setup-resolution"
+                    name="resolution"
+                    class="t0-setup-select"
+                    .value="${String(this.#resolution)}"
+                    @change="${(e: Event) => {
+                      this.#resolution = Number((e.target as HTMLSelectElement).value);
+                      this.#markDirty("resolution");
+                      void this.#saveTask("resolution");
+                    }}"
+                  >
+                    ${resolutionChoices.map((res) =>
+                      html`
+                        <option
+                          value="${String(res)}"
+                          ?selected="${this.#resolution === res}"
+                        >
+                          ${resolutionLabel(res)}
+                        </option>
+                      `
+                    )}
+                  </select>
+                </div>
+
+                ${this.#renderTaskError()}
+              </form>
+            `,
+          })}
+          `
+          : null}
+      </div>
     `;
   }
 }

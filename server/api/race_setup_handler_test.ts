@@ -12,6 +12,9 @@ import { LiveEventBus } from "../timing/live_bus.ts";
 import type { EmitStation, Org, Race, Starter } from "../types.ts";
 import { createNanotimeApi } from "./api.ts";
 import { type AuthConfig, type AuthUser, signPayload } from "./auth.ts";
+import { createRaceSyncHandler } from "./race_sync_handler.ts";
+import type { EmitTransport } from "../ingest/emit/poller.ts";
+import type { EmitIncidentApiV1, EmitUnitStatus } from "../ingest/emit/types.ts";
 
 const AUTH_CONFIG: AuthConfig = {
   googleClientId: "cid",
@@ -370,6 +373,11 @@ describe("Race Setup API & Client Integration", () => {
     assert.equal(athMatch?.params.athlete, "ath-42");
     assert.equal(athMatch?.params.tab, undefined);
 
+    const timingMatch = findRoute(new URL("https://nanotime.app/race/demo/timing"));
+    assert.equal(timingMatch?.element, "t0-race");
+    assert.equal(timingMatch?.params.id, "demo");
+    assert.equal(timingMatch?.params.tab, "timing");
+
     // 2. RaceStateMachine.updateRace updates race, timeZone, phase, version, rebuildGeneration & notifies subscribers
     const initialRace = makeSeedRace("race_machine_setup", [
       { id: "org_a", name: "Org A", country: "NO" },
@@ -435,5 +443,354 @@ describe("Race Setup API & Client Integration", () => {
     assert.equal(canEditRace(makeUser("operator", ["org_b"]), liveRace), false);
     assert.equal(canEditRace(makeUser("operator", ["org_a"]), liveRace), true);
     assert.equal(canEditRace(makeUser("admin", []), liveRace), true);
+  });
+
+  it("validates links (href, title, hreflang, label) and enforces public/offline visibility + R2 delete on unpublish", async () => {
+    const storage = new InMemoryStorage();
+    await storage.saveOrg({
+      id: "org_a",
+      name: "Org A",
+      country: "NO",
+      adm1: "",
+      adm2: "",
+      venues: [],
+      operators: ["op-a@example.com"],
+    });
+    const race = makeSeedRace("race_vis_links", [
+      { id: "org_a", name: "Org A", country: "NO" },
+    ], "upcoming");
+    race.public = false;
+    await storage.saveRace(race);
+
+    const r2Map = new Map<string, string>();
+    const r2Deleted: string[] = [];
+    const r2: R2BucketLike = {
+      put: async (key, value) => {
+        r2Map.set(key, typeof value === "string" ? value : "bin");
+      },
+      get: async () => null,
+      delete: async (keys) => {
+        const list = Array.isArray(keys) ? keys : [keys];
+        for (const k of list) {
+          r2Map.delete(k);
+          r2Deleted.push(k);
+        }
+      },
+    };
+    const api = createNanotimeApi(storage, new LiveEventBus(), AUTH_CONFIG, r2);
+    const opCookie = await makeCookie("op-a@example.com", "Op A");
+    const viewerCookie = await makeCookie("viewer@example.com", "Viewer");
+
+    const patch = (body: unknown) =>
+      api.fetch(
+        new Request(`https://nanotime.app/race/${race.id}`, {
+          method: "PATCH",
+          headers: {
+            origin: "https://nanotime.app",
+            "content-type": "application/json",
+            cookie: opCookie,
+          },
+          body: JSON.stringify(body),
+        }),
+      );
+
+    // Offline race: anonymous/viewer get 404 on race, times, chunks
+    assert.equal((await api.fetch(new Request(`https://nanotime.app/race/${race.id}`))).status, 404);
+    assert.equal(
+      (await api.fetch(new Request(`https://nanotime.app/times/${race.id}`, { headers: { cookie: viewerCookie } }))).status,
+      404,
+    );
+    assert.equal(
+      (await api.fetch(new Request(`https://nanotime.app/race/${race.id}/chunks`))).status,
+      404,
+    );
+    // Operator can read offline race
+    assert.equal(
+      (await api.fetch(new Request(`https://nanotime.app/race/${race.id}`, { headers: { cookie: opCookie } }))).status,
+      200,
+    );
+
+    // Reject javascript: href and invalid hreflang
+    assert.equal(
+      (await patch({ links: [{ href: "javascript:alert(1)", label: "XSS" }] })).status,
+      400,
+    );
+    assert.equal(
+      (await patch({ links: [{ href: "https://kskilag.no/", hreflang: "bad lang!" }] })).status,
+      400,
+    );
+
+    // Save valid links while still offline -> NOT written to R2
+    const linksRes = await patch({
+      links: [
+        {
+          href: "https://kskilag.no/",
+          label: "Klubb",
+          title: "Kvaløysletta Skilag",
+          hreflang: "nb",
+        },
+      ],
+    });
+    assert.equal(linksRes.status, 200);
+    const linksJson = (await linksRes.json()) as { race: Race };
+    assert.deepEqual(linksJson.race.links, [
+      {
+        href: "https://kskilag.no/",
+        label: "Klubb",
+        title: "Kvaløysletta Skilag",
+        hreflang: "nb",
+      },
+    ]);
+    assert.equal(r2Map.size, 0);
+
+    // Publish race -> visible to anonymous & written to R2
+    const pubRes = await patch({ public: true });
+    assert.equal(pubRes.status, 200);
+    assert.equal((await api.fetch(new Request(`https://nanotime.app/race/${race.id}`))).status, 200);
+    assert.ok(r2Map.has(`v0/race/${race.id}/meta.json`));
+    assert.ok(r2Map.has(`v0/race/${race.id}/startlist.ndjson`));
+
+    // Take offline -> deleted from R2 & hidden from anonymous again
+    const unpubRes = await patch({ public: false });
+    assert.equal(unpubRes.status, 200);
+    assert.equal((await api.fetch(new Request(`https://nanotime.app/race/${race.id}`))).status, 404);
+    assert.ok(r2Deleted.includes(`v0/race/${race.id}/meta.json`));
+    assert.equal(r2Map.size, 0);
+  });
+
+  it("POST /api/race/:id/sync enforces org-scoped auth, ingests Emit passes, invalidates chunk cache, and respects public flag", async () => {
+    const storage = new InMemoryStorage();
+    await storage.saveOrg({
+      id: "org_a",
+      name: "Org A",
+      country: "NO",
+      operators: ["op-a@example.com"],
+    });
+    await storage.saveOrg({
+      id: "org_b",
+      name: "Org B",
+      country: "NO",
+      operators: ["op-b@example.com"],
+    });
+
+    const race = makeSeedRace("race_sync_test", [
+      { id: "org_a", name: "Org A", country: "NO" },
+    ], "live");
+    race.public = false;
+    race.signalChunks = [];
+    race.timers = [
+      {
+        id: "700123",
+        type: "emit",
+        serial: 700123,
+        code: 90,
+        role: "finish",
+        via: "https://api.emit.se/v1",
+        name: "Mål",
+      },
+    ];
+    race.groups = [
+      {
+        name: "5 km",
+        timers: [{ name: "Mål", role: "finish", ids: ["700123"], km: 5 }],
+      },
+    ];
+    await storage.saveRace(race);
+
+    const fromZdt = Temporal.ZonedDateTime.from(race.active.from);
+    const passTime = fromZdt.add({ minutes: 15 });
+    const passStamp =
+      `${passTime.toPlainDate().toString()}T${passTime.toPlainTime().toString({ smallestUnit: "millisecond" })}`;
+
+    await storage.saveRaceAthlete(race.id, {
+      id: "ath_101",
+      bib: 101,
+      name: "Ingrid Test",
+      cat: "M Senior",
+      group: "5 km",
+      tags: [4233292],
+      startplanned: fromZdt.toString(),
+    } as Starter);
+
+    const passTimePart = passTime.toPlainTime().toString({
+      smallestUnit: "millisecond",
+    });
+    const passDatePart = passTime.toPlainDate().toString();
+    const origMsg =
+      `!1\tY700123\tBM\tC90\tM1\tN4233292\tE${passTimePart}\tT00:15:00.000\tD${passDatePart}\tz${passDatePart} ${passTimePart.slice(0, 8)}`;
+
+    const mockTransport: EmitTransport = {
+      fetchPage: async (url: string): Promise<EmitIncidentApiV1> => ({
+        Incidents: [
+          {
+            MessageType: "M",
+            OriginalMessage: origMsg,
+            Id: 1,
+            UnitId: 700123,
+            IncidentTimeStamp: passStamp,
+            TransponderNumber: 4233292,
+            PostCode: 90,
+            IncidentNumber: 1,
+            ServerTimeStamp: passStamp,
+          },
+        ],
+        UnitStatus: {
+          SerialNumber: 700123,
+          PostCode: 90,
+        } as EmitUnitStatus,
+        NextRequest: url,
+        NextSet: url,
+      }),
+    };
+
+    const r2Map = new Map<string, string>();
+    const r2: R2BucketLike = {
+      put: async (key, value) => {
+        r2Map.set(key, typeof value === "string" ? value : "bin");
+      },
+      get: async () => null,
+      delete: async (keys) => {
+        for (const k of Array.isArray(keys) ? keys : [keys]) r2Map.delete(k);
+      },
+    };
+
+    const authWithSecret: AuthConfig = {
+      ...AUTH_CONFIG,
+      pollSecret: "super-poll-secret",
+    };
+
+    // Route-level auth check via full createNanotimeApi (race has no timers yet? no, test invalid/401/403/404 first)
+    const syncApp = new Hono();
+    syncApp.post(
+      "/race/:id/sync",
+      createRaceSyncHandler(storage, authWithSecret, r2, mockTransport),
+    );
+    const fullApi = createNanotimeApi(storage, new LiveEventBus(), authWithSecret, r2);
+
+    const opACookie = await makeCookie("op-a@example.com", "Op A");
+    const opBCookie = await makeCookie("op-b@example.com", "Op B");
+    const viewerCookie = await makeCookie("viewer@example.com", "Viewer");
+    const adminCookie = await makeCookie("admin@nanotime.app", "Admin");
+
+    const postSync = (
+      app: Hono,
+      id: string,
+      headers: Record<string, string> = {},
+    ) =>
+      app.fetch(
+        new Request(`https://nanotime.app/race/${id}/sync`, {
+          method: "POST",
+          headers: {
+            origin: "https://nanotime.app",
+            ...headers,
+          },
+        }),
+      );
+
+    // 400 invalid ID, 401 unauthenticated, 403 viewer/wrong-org, 404 unknown race
+    assert.equal((await postSync(fullApi, "bad..id", { cookie: opACookie })).status, 400);
+    assert.equal((await postSync(fullApi, race.id)).status, 401);
+    assert.equal((await postSync(fullApi, race.id, { cookie: viewerCookie })).status, 403);
+    assert.equal((await postSync(fullApi, race.id, { cookie: opBCookie })).status, 403);
+    assert.equal((await postSync(fullApi, "missing_race", { cookie: opACookie })).status, 404);
+
+    // Warm dual chunk cache while 0 signals exist (for operator)
+    const beforeChunksRes = await fullApi.fetch(
+      new Request(`https://nanotime.app/race/${race.id}/chunks`, {
+        headers: { cookie: opACookie },
+      }),
+    );
+    assert.equal(beforeChunksRes.status, 200);
+    const beforeChunks = (await beforeChunksRes.json()) as { chunks: unknown[] };
+    assert.equal(beforeChunks.chunks.length, 0);
+
+    // Org operator triggers sync on offline race -> ingests 1 incident, stays off R2
+    const opRes = await postSync(syncApp, race.id, { cookie: opACookie });
+    assert.equal(opRes.status, 200);
+    const opJson = (await opRes.json()) as {
+      ok: boolean;
+      summary: { serials: number[]; fetched: number; inserted: number; errors: string[] };
+    };
+    assert.equal(opJson.ok, true);
+    assert.deepEqual(opJson.summary.serials, [700123]);
+    assert.equal(opJson.summary.fetched, 1);
+    assert.equal(opJson.summary.inserted, 1);
+    assert.deepEqual(opJson.summary.errors, []);
+    assert.equal(r2Map.size, 0, "offline race sync must not publish to R2");
+
+    // Dual chunk cache was invalidated -> chunks endpoint now returns the signal chunk immediately
+    const afterChunksRes = await fullApi.fetch(
+      new Request(`https://nanotime.app/race/${race.id}/chunks`, {
+        headers: { cookie: opACookie },
+      }),
+    );
+    assert.equal(afterChunksRes.status, 200);
+    const afterChunks = (await afterChunksRes.json()) as {
+      chunks: Array<{ seq: number; name: string; lines: number }>;
+    };
+    assert.equal(afterChunks.chunks.length, 1);
+    assert.ok(afterChunks.chunks[0].lines >= 1);
+
+    // Admin and pollSecret also authorized; once public, sync publishes to R2
+    race.public = true;
+    await storage.saveRace(race);
+    const adminRes = await postSync(syncApp, race.id, { cookie: adminCookie });
+    assert.equal(adminRes.status, 200);
+    const secretRes = await syncApp.fetch(
+      new Request(`https://nanotime.app/race/${race.id}/sync?full=1`, {
+        method: "POST",
+        headers: { authorization: "Bearer super-poll-secret" },
+      }),
+    );
+    assert.equal(secretRes.status, 200);
+    assert.ok(r2Map.has(`v0/race/${race.id}/meta.json`), "public race sync publishes to R2");
+  });
+
+  it("RaceStateMachine.refreshFromServer() loads newly synced chunks even on upcoming races", async () => {
+    const race = makeSeedRace("race_refresh_upcoming", [], "upcoming");
+    race.signalChunks = [];
+    const machine = new RaceStateMachine(race, [
+      { bib: 1, name: "A", cat: "M Senior", tags: [111] } as Starter,
+    ]);
+
+    let manifestCalls = 0;
+    let chunksToReturn: Array<{ seq: number; name: string; lines: number }> = [];
+    const chunkBody = JSON.stringify({
+      v: 1,
+      id: "ev_1",
+      ns: "1700000000000000000",
+      sub: "1",
+      kind: "pass",
+      at: "2026-01-01T10:00:00+01:00",
+      src: "emit",
+      by: "emit:700123",
+      station: { id: "700123", name: "Mål", role: "finish" },
+      emit: { unit: 700123, code: 90, incident: 1, tag: 111 },
+    });
+
+    machine.start({
+      fetchChunkManifest: async (_id, afterSeq) => {
+        manifestCalls++;
+        return {
+          status: "upcoming",
+          lastSeq: chunksToReturn.length,
+          chunks: chunksToReturn.filter((c) => c.seq > afterSeq),
+        };
+      },
+      fetchSignalChunk: async () => chunkBody,
+    });
+
+    // Wait a tick for initial syncOnce (which short-circuits on upcoming races)
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(manifestCalls, 0);
+    assert.equal(machine.signalLog.length, 0);
+
+    // Operator clicks "Fetch timing": server now has 1 chunk
+    chunksToReturn = [{ seq: 1, name: "000001-aabbccddeeff.ndjson", lines: 1 }];
+    const added = await machine.refreshFromServer();
+    assert.equal(manifestCalls, 1);
+    assert.equal(added, 1);
+    assert.equal(machine.signalLog.length, 1);
+    machine.stop();
   });
 });

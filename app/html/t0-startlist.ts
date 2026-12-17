@@ -3,7 +3,7 @@ import { flagIcon } from "./badge_svg.ts";
 
 import { html, LitElement } from "lit";
 import { t0Icon } from "./icon.ts";
-import { customElement, state } from "lit/decorators.js";
+import { customElement, query, state } from "lit/decorators.js";
 import type { Starter } from "t0/server/types.ts";
 import { consume } from "@lit/context";
 import {
@@ -65,10 +65,10 @@ export class T0Startlist extends LitElement {
   accessor #editingStarterId: string | null = null;
 
   @state()
-  accessor #deletingStarterId: string | null = null;
+  accessor #editorModalTab: "add" | "import" | null = null;
 
-  @state()
-  accessor #deleteError = "";
+  @query("dialog.t0-startlist-dialog")
+  accessor #editorDialog!: HTMLDialogElement;
 
   #editorPromise: Promise<typeof import("./t0-startlist-editor.ts")> | null =
     null;
@@ -80,44 +80,37 @@ export class T0Startlist extends LitElement {
     return this.#editorPromise;
   }
 
+  async #openEditorModal(tab: "add" | "import") {
+    await this.#ensureEditorLoaded();
+    this.#editorModalTab = tab;
+    await this.updateComplete;
+    if (this.#editorDialog && !this.#editorDialog.open) {
+      this.#editorDialog.showModal();
+    }
+  }
+
+  #closeEditorModal() {
+    if (this.#editorDialog?.open) {
+      this.#editorDialog.close();
+    }
+    this.#editorModalTab = null;
+  }
+
+  #handleEditorBackdropClick = (e: MouseEvent) => {
+    if (e.target === this.#editorDialog) {
+      this.#closeEditorModal();
+    }
+  };
+
   #toggleEditStarter = (starter: Starter) => {
-    this.#deleteError = "";
-    this.#editingStarterId =
-      this.#editingStarterId === starter.id ? null : starter.id;
+    const next = this.#editingStarterId === starter.id ? null : starter.id;
+    if (next) void this.#ensureEditorLoaded();
+    this.#editingStarterId = next;
   };
 
   #closeEditStarter = () => {
     this.#editingStarterId = null;
   };
-
-  async #deleteStarter(starter: Starter) {
-    const raceId = this.race?.id;
-    if (!raceId || this.#deletingStarterId) return;
-    this.#deleteError = "";
-    this.#deletingStarterId = starter.id;
-    try {
-      const mod = await this.#ensureEditorLoaded();
-      const nextAthletes = await mod.deleteRaceStarter(
-        raceId,
-        starter.id,
-        this.race?.athletes ?? [],
-      );
-      if (this.#editingStarterId === starter.id) {
-        this.#editingStarterId = null;
-      }
-      this.dispatchEvent(
-        new CustomEvent("t0-startlist-updated", {
-          bubbles: true,
-          composed: true,
-          detail: { athletes: nextAthletes },
-        }),
-      );
-    } catch (err) {
-      this.#deleteError = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.#deletingStarterId = null;
-    }
-  }
 
   get #genderFilter(): "" | "f" | "m" {
     return this.race?.filters?.gender ?? "";
@@ -268,39 +261,53 @@ export class T0Startlist extends LitElement {
     if (this.#selectedCat) activeFilters.push(this.#selectedCat);
     if (this.#selectedClub) activeFilters.push(this.#selectedClub);
 
-    return html`
-      ${canEdit
-        ? html`
-          <t0-startlist-editor
-            .race="${race}"
-            .lang="${lang}"
-          ></t0-startlist-editor>
-          ${this.#deleteError
-            ? html`
-              <div class="t0-op-alert" role="alert">
-                <p class="t0-op-alert-title">${this.#deleteError}</p>
-              </div>
-            `
-            : null}
-        `
-        : null}
+    const nb = lang === "nb";
 
-      ${raceSearchBox({
-        query: this.#query,
-        placeholder: t("search.racersPlaceholder", lang),
-        activeFilters,
-        filtersOpen: this.#filtersOpen,
-        lang,
-        onInput: (v) => {
-          this.#query = v;
-        },
-        onClear: () => {
-          this.#query = "";
-        },
-        onToggleFilters: () => {
-          this.#filtersOpen = !this.#filtersOpen;
-        },
-      })}
+    return html`
+      ${allAthletes.length === 0 && canEdit
+        ? html`
+          <section class="t0-surface-card t0-startlist-empty-card">
+            <p class="text-sm text-muted-foreground" style="margin: 0;">
+              ${nb
+                ? "Ingen deltakere i startlisten ennå."
+                : "No starters in the start list yet."}
+            </p>
+            <div class="t0-page-actions">
+              <button
+                type="button"
+                class="t0-btn-primary"
+                @click="${() => void this.#openEditorModal("add")}"
+              >
+                ${t0Icon("plus", { style: "font-size: 0.95rem;" })}
+                <span>${nb ? "Legg til deltaker" : "Add athlete"}</span>
+              </button>
+              <button
+                type="button"
+                class="t0-btn-secondary"
+                @click="${() => void this.#openEditorModal("import")}"
+              >
+                <span>${nb ? "Importer CSV / JSON" : "Import CSV / JSON"}</span>
+              </button>
+            </div>
+          </section>
+        `
+        : html`
+          ${raceSearchBox({
+            query: this.#query,
+            placeholder: t("search.racersPlaceholder", lang),
+            activeFilters,
+            filtersOpen: this.#filtersOpen,
+            lang,
+            onInput: (v) => {
+              this.#query = v;
+            },
+            onClear: () => {
+              this.#query = "";
+            },
+            onToggleFilters: () => {
+              this.#filtersOpen = !this.#filtersOpen;
+            },
+          })}
 
       ${this.#filtersOpen
         ? html`
@@ -483,20 +490,36 @@ export class T0Startlist extends LitElement {
                 : null}
             </div>
 
-            <button
-              type="button"
-              class="t0-view-toggle"
-              aria-pressed="${this.#viewMode === "compact"}"
-              aria-label="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
-              title="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
-              @click="${() => {
-                this.#viewMode = this.#viewMode === "compact"
-                  ? "cards"
-                  : "compact";
-              }}"
-            >
-              ${t0Icon(this.#viewMode === "compact" ? "layout-rows" : "table")}
-            </button>
+            <div class="t0-startlist-toolbar-right">
+              ${canEdit
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-label="${nb ? "Legg til eller importer deltakere" : "Add or import starters"}"
+                    title="${nb ? "Legg til eller importer deltakere" : "Add or import starters"}"
+                    @click="${() => void this.#openEditorModal("add")}"
+                  >
+                    ${t0Icon("plus", { style: "font-size: 0.9rem;" })}
+                    <span>${nb ? "Legg til" : "Add"}</span>
+                  </button>
+                `
+                : null}
+              <button
+                type="button"
+                class="t0-view-toggle"
+                aria-pressed="${this.#viewMode === "compact"}"
+                aria-label="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
+                title="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
+                @click="${() => {
+                  this.#viewMode = this.#viewMode === "compact"
+                    ? "cards"
+                    : "compact";
+                }}"
+              >
+                ${t0Icon(this.#viewMode === "compact" ? "layout-rows" : "table")}
+              </button>
+            </div>
           </div>
 
           <!-- Desktop class quick-filter pills (shown only after gender is selected) -->
@@ -576,9 +599,7 @@ export class T0Startlist extends LitElement {
                             ? {
                               race,
                               isEditing: this.#editingStarterId === m.id,
-                              isDeleting: this.#deletingStarterId === m.id,
                               onEdit: this.#toggleEditStarter,
-                              onDelete: (s) => void this.#deleteStarter(s),
                               onEditDone: this.#closeEditStarter,
                               onEditCancel: this.#closeEditStarter,
                             }
@@ -603,9 +624,7 @@ export class T0Startlist extends LitElement {
                         ? {
                           race,
                           isEditing: this.#editingStarterId === m.id,
-                          isDeleting: this.#deletingStarterId === m.id,
                           onEdit: this.#toggleEditStarter,
-                          onDelete: (s) => void this.#deleteStarter(s),
                           onEditDone: this.#closeEditStarter,
                           onEditCancel: this.#closeEditStarter,
                         }
@@ -617,6 +636,49 @@ export class T0Startlist extends LitElement {
           </div>
         `
       )}
+      `}
+
+      ${canEdit
+        ? html`
+          <dialog
+            class="t0-dialog t0-startlist-dialog"
+            @click="${this.#handleEditorBackdropClick}"
+            @close="${() => {
+              this.#editorModalTab = null;
+            }}"
+          >
+            ${this.#editorModalTab
+              ? html`
+                <div class="t0-dialog-inner">
+                  <header
+                    style="display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 1rem;"
+                  >
+                    <h2
+                      class="text-lg font-semibold"
+                      style="margin: 0; letter-spacing: -0.02em;"
+                    >
+                      ${nb ? "Startliste" : "Start list"}
+                    </h2>
+                    <button
+                      type="button"
+                      class="t0-clear-btn"
+                      aria-label="${t("common.close", lang)}"
+                      @click="${() => this.#closeEditorModal()}"
+                    >
+                      ×
+                    </button>
+                  </header>
+                  <t0-startlist-editor
+                    .race="${race}"
+                    .lang="${lang}"
+                    .initialTab="${this.#editorModalTab}"
+                  ></t0-startlist-editor>
+                </div>
+              `
+              : null}
+          </dialog>
+        `
+        : null}
     `;
   }
 }
@@ -698,9 +760,7 @@ const formatGateDiff = (
 interface StartlistOperatorRowOpts {
   race: T0RaceContext;
   isEditing: boolean;
-  isDeleting: boolean;
   onEdit: (starter: Starter) => void;
-  onDelete: (starter: Starter) => void;
   onEditDone: () => void;
   onEditCancel: () => void;
 }
@@ -808,17 +868,6 @@ const startlistRow = (
               >
                 ${op.isEditing ? (lang === "nb" ? "Lukk" : "Close") : (lang === "nb" ? "Rediger" : "Edit")}
               </button>
-              <button
-                type="button"
-                class="t0-op-btn-danger"
-                ?disabled="${op.isDeleting}"
-                @click="${(e: Event) => {
-                  e.stopPropagation();
-                  op.onDelete(starter);
-                }}"
-              >
-                ${op.isDeleting ? "…" : (lang === "nb" ? "Slett" : "Delete")}
-              </button>
             </span>
           `
           : null}
@@ -925,17 +974,6 @@ const startlistCompactRow = (
                 }}"
               >
                 ${op.isEditing ? (lang === "nb" ? "Lukk" : "Close") : (lang === "nb" ? "Rediger" : "Edit")}
-              </button>
-              <button
-                type="button"
-                class="t0-op-btn-danger"
-                ?disabled="${op.isDeleting}"
-                @click="${(e: Event) => {
-                  e.stopPropagation();
-                  op.onDelete(starter);
-                }}"
-              >
-                ${op.isDeleting ? "…" : (lang === "nb" ? "Slett" : "Delete")}
               </button>
             </span>
           </td>

@@ -4,6 +4,12 @@ import { stringify } from "../helpers/json.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import { computePlannedStartNs } from "../timing/engine.ts";
 import type { Race } from "../types.ts";
+import {
+  type AuthConfig,
+  canOperateRace,
+  isRacePublic,
+  readSessionUser,
+} from "./auth.ts";
 
 const TERMINAL_FLAGS = new Set(["DNS", "DNF", "DSQ", "LPD", "FIN", "COM"]);
 
@@ -26,11 +32,28 @@ const isTodayRace = (race: Race): boolean => {
   }
 };
 
-export const createRacelistHandler = (storage: StorageBackend) => {
-  return (c: Context) => {
+export const createRacelistHandler = (
+  storage: StorageBackend,
+  authConfig: AuthConfig = {},
+) => {
+  return async (c: Context) => {
+    const viewer = await readSessionUser(c, authConfig, storage);
+    c.header("Vary", "Cookie");
+    if (viewer) {
+      c.header("Cache-Control", "private, no-store");
+    }
+    const races = await storage.listRaces({ limit: 100, reverse: true });
+    const visibleRaces: Race[] = [];
+    for (const race of races) {
+      if (isRacePublic(race)) {
+        visibleRaces.push(race);
+      } else if (viewer && (await canOperateRace(viewer, race, storage))) {
+        visibleRaces.push(race);
+      }
+    }
+
     return streamText(c, async (stream) => {
-      const races = await storage.listRaces({ limit: 100, reverse: true });
-      for (const race of races) {
+      for (const race of visibleRaces) {
         if (!isTodayRace(race)) {
           await stream.writeln(stringify(race));
           continue;

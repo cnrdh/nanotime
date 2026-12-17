@@ -443,7 +443,7 @@ describe("auth & ACL", () => {
       403,
     );
 
-    // Operator CAN create race for their own org_a -> 201
+    // Operator CAN create race for their own org_a -> 201 (starts offline, not pushed to R2)
     const opCreate = await postRace(multiCookie, {
       name: "Kretsrenn 2026",
       date: "2026-03-01",
@@ -453,10 +453,46 @@ describe("auth & ACL", () => {
     const opRaceJson = await opCreate.json();
     assert.equal(opRaceJson.ok, true);
     assert.equal(opRaceJson.race.name, "Kretsrenn 2026");
+    assert.equal(opRaceJson.race.public, false);
     assert.equal(opRaceJson.race.orgs[0].id, "org_a");
     assert.equal("operators" in opRaceJson.race.orgs[0], false);
-    assert.ok(writtenR2Keys.includes(`v0/race/${opRaceJson.race.id}/meta.json`));
-    assert.ok(writtenR2Keys.includes(`v0/race/${opRaceJson.race.id}/startlist.ndjson`));
+    assert.equal(writtenR2Keys.length, 0);
+
+    // Offline race is hidden from anonymous/viewer/other-org users, visible to org operator & admin
+    const raceId = opRaceJson.race.id;
+    assert.equal((await api.fetch(new Request(`https://nanotime.app/race/${raceId}`))).status, 404);
+    assert.equal(
+      (await api.fetch(new Request(`https://nanotime.app/race/${raceId}`, {
+        headers: { cookie: viewerCookie },
+      }))).status,
+      404,
+    );
+    assert.equal(
+      (await api.fetch(new Request(`https://nanotime.app/race/${raceId}`, {
+        headers: { cookie: multiCookie },
+      }))).status,
+      200,
+    );
+    assert.equal(
+      (await api.fetch(new Request(`https://nanotime.app/race/${raceId}`, {
+        headers: { cookie: adminCookie },
+      }))).status,
+      200,
+    );
+
+    const anonListText = await (
+      await api.fetch(new Request("https://nanotime.app/race/list"))
+    ).text();
+    assert.equal(anonListText.includes(raceId), false);
+
+    const opListText = await (
+      await api.fetch(
+        new Request("https://nanotime.app/race/list", {
+          headers: { cookie: multiCookie },
+        }),
+      )
+    ).text();
+    assert.equal(opListText.includes(raceId), true);
 
     // Admin CAN create race for ANY org (org_c) and for a brand-new orgName -> 201
     const adminExisting = await postRace(adminCookie, {
@@ -510,5 +546,9 @@ describe("auth & ACL", () => {
     assert.equal(raceMatch?.element, "t0-race");
     assert.equal(raceMatch?.groups.id, "01m9abc");
     assert.equal(raceMatch?.groups.tab, "startlist");
+    const infoMatch = matchPath("/race/01m9abc/info");
+    assert.equal(infoMatch?.element, "t0-race");
+    assert.equal(infoMatch?.groups.id, "01m9abc");
+    assert.equal(infoMatch?.groups.tab, "info");
   });
 });

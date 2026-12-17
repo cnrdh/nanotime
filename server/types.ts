@@ -53,9 +53,24 @@ export interface SignalChunk {
   createdAt?: string;
 }
 
+export interface RaceLink {
+  href: string;
+  title?: string;
+  hreflang?: string;
+  label?: string;
+}
+
 export interface Race {
   id: string;
   eqEventId?: number;
+  /**
+   * Public visibility flag:
+   * - omitted or `true`: public race visible to everyone and published to R2
+   * - `false`: offline draft visible only to admins and operators of the race's org(s)
+   */
+  public?: boolean;
+  /** Editable external links displayed on the race Info view. */
+  links?: RaceLink[];
   /**
    * Optional per-race storage pointer:
    * - omitted or `null`: stored in the global system DB (default)

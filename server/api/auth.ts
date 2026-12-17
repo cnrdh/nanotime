@@ -35,6 +35,8 @@ export interface AuthConfig {
   adminEmails?: string;
   /** Comma-separated list of operator emails (allowed to poll & manage race ops). */
   operatorEmails?: string;
+  /** Optional shared bearer secret for automated/cron Emit polling. */
+  pollSecret?: string;
 }
 
 const SESSION_COOKIE = "nanotime_session";
@@ -182,6 +184,10 @@ export const canOperateOrg = (
   return isOrgOperator(user.email, org);
 };
 
+export const isRacePublic = (
+  race: Pick<Race, "public"> | null | undefined,
+): boolean => race?.public !== false;
+
 export const canOperateRace = async (
   user: Pick<AuthUser, "email" | "role"> | null | undefined,
   race: Pick<Race, "orgs"> | null | undefined,
@@ -208,6 +214,31 @@ export const canOperateRace = async (
     }
   }
   return false;
+};
+
+/**
+ * Ensures the caller is allowed to view `race`. Public races (`public !== false`)
+ * are always visible; offline races (`public === false`) are visible only to
+ * admins and org operators for the race (returns 404 to everyone else so
+ * existence is not leaked).
+ */
+export const assertCanViewRace = async (
+  c: Context,
+  race: Race | null | undefined,
+  authConfig: AuthConfig,
+  storage: StorageBackend,
+): Promise<Race> => {
+  if (!race) {
+    throw new HTTPException(404, { message: "Race not found" });
+  }
+  if (isRacePublic(race)) return race;
+  const user = await readSessionUser(c, authConfig, storage);
+  if (!(await canOperateRace(user, race, storage))) {
+    throw new HTTPException(404, { message: "Race not found" });
+  }
+  c.header("Cache-Control", "private, no-store");
+  c.header("Vary", "Cookie");
+  return race;
 };
 
 export const resolveUserOrgs = async (

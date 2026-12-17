@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import {
+  deleteRaceSnapshots,
   publishRaceSnapshots,
   type R2BucketLike,
 } from "../storage/r2_snapshots.ts";
@@ -10,6 +11,7 @@ import type {
   GroupTimerSpec,
   Race,
   RaceFisMetadata,
+  RaceLink,
   RaceTimingConfig,
   Timer,
   Where,
@@ -18,6 +20,7 @@ import {
   assertSameOriginMutation,
   type AuthConfig,
   canOperateRace,
+  isRacePublic,
   isValidRaceId,
   readJsonBodyBounded,
   readSessionUser,
@@ -562,6 +565,90 @@ const parseTimersUpdate = (raw: unknown): Timer[] => {
   });
 };
 
+const MAX_LINKS = 50;
+const MAX_HREF_LEN = 2048;
+const MAX_TITLE_LEN = 240;
+const HREFLANG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
+
+const parseLinksUpdate = (raw: unknown): RaceLink[] => {
+  if (!Array.isArray(raw)) {
+    throw new ValidationError("links must be an array");
+  }
+  if (raw.length > MAX_LINKS) {
+    throw new ValidationError(`links may contain at most ${MAX_LINKS} items`);
+  }
+  return raw.map((item, idx): RaceLink => {
+    if (!isPlainObject(item)) {
+      throw new ValidationError(`links[${idx}] must be an object`);
+    }
+    if (typeof item.href !== "string" || !item.href.trim()) {
+      throw new ValidationError(`links[${idx}].href is required`);
+    }
+    const href = item.href.trim();
+    if (href.length > MAX_HREF_LEN) {
+      throw new ValidationError(
+        `links[${idx}].href must be at most ${MAX_HREF_LEN} characters`,
+      );
+    }
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(href);
+    } catch {
+      throw new ValidationError(`links[${idx}].href must be a valid URL`);
+    }
+    if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
+      throw new ValidationError(
+        `links[${idx}].href must use http:// or https://`,
+      );
+    }
+
+    const link: RaceLink = { href: parsedUrl.href };
+
+    if (item.label !== undefined && item.label !== null) {
+      if (typeof item.label !== "string") {
+        throw new ValidationError(`links[${idx}].label must be a string`);
+      }
+      const label = item.label.trim();
+      if (label.length > MAX_NAME_LEN) {
+        throw new ValidationError(
+          `links[${idx}].label must be at most ${MAX_NAME_LEN} characters`,
+        );
+      }
+      if (label) link.label = label;
+    }
+
+    if (item.title !== undefined && item.title !== null) {
+      if (typeof item.title !== "string") {
+        throw new ValidationError(`links[${idx}].title must be a string`);
+      }
+      const title = item.title.trim();
+      if (title.length > MAX_TITLE_LEN) {
+        throw new ValidationError(
+          `links[${idx}].title must be at most ${MAX_TITLE_LEN} characters`,
+        );
+      }
+      if (title) link.title = title;
+    }
+
+    if (item.hreflang !== undefined && item.hreflang !== null) {
+      if (typeof item.hreflang !== "string") {
+        throw new ValidationError(`links[${idx}].hreflang must be a string`);
+      }
+      const hreflang = item.hreflang.trim();
+      if (hreflang) {
+        if (hreflang.length > 32 || !HREFLANG_RE.test(hreflang)) {
+          throw new ValidationError(
+            `links[${idx}].hreflang must be a valid language tag (e.g. nb, en)`,
+          );
+        }
+        link.hreflang = hreflang;
+      }
+    }
+
+    return link;
+  });
+};
+
 const parseFisUpdate = (raw: unknown): RaceFisMetadata | undefined => {
   if (raw === null) return undefined;
   if (!isPlainObject(raw)) {
@@ -730,6 +817,31 @@ export const createRaceSetupHandler = (
           updated.fis = nextFis;
         }
       }
+
+      if ("links" in body && body.links !== undefined) {
+        updated.links = parseLinksUpdate(body.links);
+      }
+
+      if ("public" in body && body.public !== undefined) {
+        if (typeof body.public !== "boolean") {
+          throw new ValidationError("public must be a boolean");
+        }
+        if (body.public) {
+          const hasName = Boolean(updated.name?.trim());
+          const hasDate = Boolean(
+            toZonedString(
+              updated.active?.from,
+              updated.active?.timeZone || "Europe/Oslo",
+            ).trim(),
+          );
+          if (!hasName || !hasDate) {
+            throw new ValidationError(
+              "Race must have a name and date before publishing",
+            );
+          }
+        }
+        updated.public = body.public;
+      }
     } catch (err) {
       if (err instanceof ValidationError) {
         return c.json({ error: err.message }, 400);
@@ -740,10 +852,18 @@ export const createRaceSetupHandler = (
     await storage.saveRace(updated);
 
     if (r2) {
-      await publishRaceSnapshots(updated, storage, r2, {
-        only: ["meta", "times", "live"],
-        persistManifest: false,
-      });
+      const wasPublic = isRacePublic(race);
+      const nowPublic = isRacePublic(updated);
+      if (nowPublic) {
+        await publishRaceSnapshots(updated, storage, r2, {
+          only: wasPublic
+            ? ["meta", "times", "live"]
+            : ["meta", "startlist", "times", "live"],
+          persistManifest: false,
+        });
+      } else if (wasPublic) {
+        await deleteRaceSnapshots(updated.id, r2);
+      }
     }
 
     return c.json({ ok: true, race: serializeRaceForApi(updated) }, 200);

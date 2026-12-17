@@ -10,6 +10,7 @@ import {
   normalizeTagList,
   parseBibValue,
   parseStartlistText,
+  reconcileIncomingStarters,
   splitStarterName,
   type StarterInput,
 } from "../helpers/startlist_import.ts";
@@ -34,6 +35,7 @@ import {
   type AuthConfig,
   type AuthUser,
   canOperateRace,
+  isRacePublic,
   isValidRaceId,
   readJsonBodyBounded,
   readSessionUser,
@@ -210,40 +212,43 @@ export const createAddRaceAthletesHandler = (
     }
 
     const existing = await storage.listRaceAthletes(raceId);
-    const conflicts = findDuplicateBibConflicts(existing, normalized);
-    if (conflicts.length > 0) {
+    const reconciled = reconcileIncomingStarters(existing, normalized);
+    if (reconciled.conflicts.length > 0) {
       return c.json(
         {
           error: "Duplicate bib conflict",
           code: "DUPLICATE_BIB",
-          conflicts,
+          conflicts: reconciled.conflicts,
         },
         409,
       );
     }
 
-    const created: Starter[] = normalized.map((n) => ({
+    const created: Starter[] = reconciled.toInsert.map((n) => ({
       id: genId(),
       type: "athlete",
       ...n,
     }));
 
-    await storage.saveRaceAthletes(raceId, created);
+    if (created.length > 0) {
+      await storage.saveRaceAthletes(raceId, created);
 
-    if (r2) {
-      await publishRaceSnapshots(race, storage, r2, {
-        only: ["meta", "startlist", "times", "live"],
-        persistManifest: false,
-      });
+      if (r2 && isRacePublic(race)) {
+        await publishRaceSnapshots(race, storage, r2, {
+          only: ["meta", "startlist", "times", "live"],
+          persistManifest: false,
+        });
+      }
     }
 
     return c.json(
       {
         ok: true,
         added: created.length,
+        unchanged: reconciled.unchanged.length,
         athletes: created.map(serializeStarter),
       },
-      201,
+      created.length > 0 ? 201 : 200,
     );
   };
 };
@@ -541,7 +546,7 @@ export const createPatchRaceAthleteHandler = (
           ...(removed.length > 0 ? { remove: removed } : {}),
         };
         await storage.saveRaceEvent(raceId, tagEvent);
-        if (r2) {
+        if (r2 && isRacePublic(race)) {
           await appendLiveSignalChunk(
             race,
             { events: [tagEvent] },
@@ -552,7 +557,7 @@ export const createPatchRaceAthleteHandler = (
       }
     }
 
-    if (r2) {
+    if (r2 && isRacePublic(race)) {
       await publishRaceSnapshots(race, storage, r2, {
         only: ["meta", "startlist", "times", "live"],
         persistManifest: false,
@@ -587,7 +592,7 @@ export const createDeleteRaceAthleteHandler = (
       return c.json({ error: "Athlete not found" }, 404);
     }
 
-    if (r2) {
+    if (r2 && isRacePublic(race)) {
       await publishRaceSnapshots(race, storage, r2, {
         only: ["startlist", "times", "live"],
         persistManifest: false,

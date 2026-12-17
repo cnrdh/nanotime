@@ -4,13 +4,20 @@ import { streamSSE } from "hono/streaming";
 import { stringify } from "../helpers/json.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import { listLivePassEventsFromStorage } from "../timing/engine.ts";
-import { isValidRaceId } from "./auth.ts";
+import {
+  assertCanViewRace,
+  type AuthConfig,
+  isValidRaceId,
+} from "./auth.ts";
 
 const MIN_SIM_SLEEP_MS = 50;
 const MAX_SIM_SLEEP_MS = 2000;
 const MAX_SIM_DURATION_MS = 60_000;
 
-export const createLiveSimHandler = (storage: StorageBackend) => {
+export const createLiveSimHandler = (
+  storage: StorageBackend,
+  authConfig: AuthConfig = {},
+) => {
   return async (c: Context) => {
     const lastEventId = c.req.header("last-event-id");
     const id = c.req.param("id");
@@ -23,10 +30,12 @@ export const createLiveSimHandler = (storage: StorageBackend) => {
       ? Math.min(MAX_SIM_SLEEP_MS, Math.max(MIN_SIM_SLEEP_MS, Math.floor(parsedSleep)))
       : 250;
 
-    const race = await storage.getRace(id);
-    if (!race) {
-      throw new HTTPException(404, { message: "Race not found" });
-    }
+    const race = await assertCanViewRace(
+      c,
+      await storage.getRace(id),
+      authConfig,
+      storage,
+    );
 
     const tLoad = performance.now();
     const events = await listLivePassEventsFromStorage(race, storage);
