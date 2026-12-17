@@ -45,6 +45,19 @@ const dualChunkCacheByStorage = new WeakMap<
   Map<string, CachedDualChunksEntry>
 >();
 
+export const invalidateDualChunkCache = (
+  storage: StorageBackend,
+  raceId: string,
+): void => {
+  const cache = dualChunkCacheByStorage.get(storage);
+  if (!cache) return;
+  for (const key of [...cache.keys()]) {
+    if (key.startsWith(`${raceId}:`)) {
+      cache.delete(key);
+    }
+  }
+};
+
 /**
  * Coalesced per-storage local-dev cache for `buildRaceDualChunks`.
  * Prevents N parallel `/signal/:name` requests (and `/chunks` -> `/signal/:name`

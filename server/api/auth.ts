@@ -35,6 +35,8 @@ export interface AuthConfig {
   adminEmails?: string;
   /** Comma-separated list of operator emails (allowed to poll & manage race ops). */
   operatorEmails?: string;
+  /** Optional shared bearer secret for automated/cron Emit polling. */
+  pollSecret?: string;
 }
 
 const SESSION_COOKIE = "nanotime_session";

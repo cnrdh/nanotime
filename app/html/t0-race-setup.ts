@@ -27,8 +27,17 @@ type SetupTask =
   | "when"
   | "links"
   | "stations"
+  | "fetch"
   | "courses"
   | "resolution";
+
+interface TimingFetchSummary {
+  serials: number[];
+  pages: number;
+  fetched: number;
+  inserted: number;
+  errors: string[];
+}
 
 interface LinkDraft {
   uid: string;
@@ -253,6 +262,15 @@ const copy = (lang: string) => {
       stationsTitle: "Tidtakingsstasjoner",
       stationsHint: "Serienummer, postkode og rolle for hver Emit-stasjon.",
       addStation: "Legg til stasjon",
+      fetchTitle: "Hent tidtaking",
+      fetchHint:
+        "Henter passeringer fra registrerte Emit-stasjoner og oppdaterer resultater og direkte-visning.",
+      fetchNow: "Hent nå",
+      fetching: "Henter…",
+      fetchAuto: "Auto (10s)",
+      fetchFetched: "hentet",
+      fetchNew: "nye",
+      fetchFailed: "Kunne ikke hente tidtaking.",
       stationName: "Navn",
       stationSerial: "Serienummer",
       stationCode: "Postkode",
@@ -324,6 +342,15 @@ const copy = (lang: string) => {
       stationsTitle: "Setup timer stations",
       stationsHint: "Serial number, post code, and role for each Emit station.",
       addStation: "Add station",
+      fetchTitle: "Fetch timing",
+      fetchHint:
+        "Polls configured Emit stations and updates results and live feed.",
+      fetchNow: "Fetch now",
+      fetching: "Fetching…",
+      fetchAuto: "Auto (10s)",
+      fetchFetched: "fetched",
+      fetchNew: "new",
+      fetchFailed: "Could not fetch timing.",
       stationName: "Name",
       stationSerial: "Serial",
       stationCode: "Code",
@@ -461,11 +488,27 @@ export class T0RaceSetup extends LitElement {
   @state()
   accessor #visError = "";
 
+  @state()
+  accessor #fetchingTiming = false;
+
+  @state()
+  accessor #autoFetch = false;
+
+  @state()
+  accessor #lastFetchAt = "";
+
+  @state()
+  accessor #lastFetchSummary: TimingFetchSummary | null = null;
+
+  @state()
+  accessor #fetchError = "";
+
   #seededRaceId: string | null = null;
   #uidSeq = 0;
   #editorImportStarted = false;
   #dirtyTasks = new Set<SetupTask>();
   #savedFlashTimer: ReturnType<typeof setTimeout> | null = null;
+  #autoFetchTimer: ReturnType<typeof setInterval> | null = null;
 
   protected override createRenderRoot() {
     return this;
@@ -473,12 +516,21 @@ export class T0RaceSetup extends LitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.#stopAutoFetch();
     if (this.#savedFlashTimer !== null) {
       clearTimeout(this.#savedFlashTimer);
       this.#savedFlashTimer = null;
     }
     if (this.#activeTask && this.#dirtyTasks.has(this.#activeTask)) {
       void this.#saveTask(this.#activeTask);
+    }
+  }
+
+  #stopAutoFetch() {
+    this.#autoFetch = false;
+    if (this.#autoFetchTimer !== null) {
+      clearInterval(this.#autoFetchTimer);
+      this.#autoFetchTimer = null;
     }
   }
 
@@ -512,6 +564,10 @@ export class T0RaceSetup extends LitElement {
   }
 
   #seedFromRace(race: T0RaceContext | Race) {
+    this.#stopAutoFetch();
+    this.#lastFetchAt = "";
+    this.#lastFetchSummary = null;
+    this.#fetchError = "";
     this.#seededRaceId = race.id ?? null;
     const tz = race.active?.timeZone || "Europe/Oslo";
     const fromParts = parseActiveDateTime(race.active?.from, tz);
@@ -685,6 +741,9 @@ export class T0RaceSetup extends LitElement {
       this.#editingStationUid = null;
     }
     this.#migrateSplitIds(prevStations, this.#stations);
+    if (this.#stations.length === 0) {
+      this.#stopAutoFetch();
+    }
     this.#markDirty("stations");
     void this.#saveTask("stations");
   }
@@ -1063,7 +1122,7 @@ export class T0RaceSetup extends LitElement {
   }
 
   async #saveTask(task: SetupTask): Promise<boolean> {
-    if (!this.race?.id || task === "athletes") return true;
+    if (!this.race?.id || task === "athletes" || task === "fetch") return true;
     if (!this.#dirtyTasks.has(task)) return true;
     if (this.#submitting) return false;
 
@@ -1229,8 +1288,84 @@ export class T0RaceSetup extends LitElement {
         );
         return saved !== null;
       }
+
+      default:
+        return true;
     }
   }
+
+  #fetchTimingOnce = async () => {
+    if (!this.race?.id || this.#fetchingTiming) return;
+    if (this.#dirtyTasks.has("stations")) {
+      const ok = await this.#saveTask("stations");
+      if (!ok) return;
+    }
+    if (this.#stations.length === 0) return;
+
+    const lang = this.context?.lang ?? "nb";
+    const msg = copy(lang);
+    this.#fetchingTiming = true;
+    this.#fetchError = "";
+
+    try {
+      const res = await fetch(
+        `/api/race/${encodeURIComponent(this.race.id)}/sync`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+        },
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        polledAt?: string;
+        summary?: TimingFetchSummary;
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.ok || !data.summary) {
+        this.#fetchError = data.error || data.message || msg.fetchFailed;
+        return;
+      }
+
+      const tz = this.#timeZone || this.race.active?.timeZone || "Europe/Oslo";
+      let clock = "";
+      if (data.polledAt) {
+        try {
+          clock = Temporal.Instant.from(data.polledAt)
+            .toZonedDateTimeISO(tz)
+            .toPlainTime()
+            .toString({ smallestUnit: "second" });
+        } catch {
+          clock = "";
+        }
+      }
+      this.#lastFetchAt = clock || new Date().toTimeString().slice(0, 8);
+      this.#lastFetchSummary = data.summary;
+
+      if (this.race.machine) {
+        await this.race.machine.refreshFromServer();
+      }
+    } catch {
+      this.#fetchError = msg.fetchFailed;
+    } finally {
+      this.#fetchingTiming = false;
+    }
+  };
+
+  #toggleAutoFetch = () => {
+    if (this.#autoFetch) {
+      this.#stopAutoFetch();
+      return;
+    }
+    if (this.#stations.length === 0) return;
+    this.#autoFetch = true;
+    void this.#fetchTimingOnce();
+    this.#autoFetchTimer = setInterval(() => {
+      if (!this.#fetchingTiming) {
+        void this.#fetchTimingOnce();
+      }
+    }, 10_000);
+  };
 
   #onFormSubmit(task: SetupTask) {
     return async (e: SubmitEvent) => {
@@ -1528,6 +1663,36 @@ export class T0RaceSetup extends LitElement {
         ? stationCodes.join(" · ")
         : `${stationCodes.slice(0, 4).join(" · ")} · +${stationCodes.length - 4}`
       : "";
+
+    const signalCount = this.race.machine?.signalLog.length ?? 0;
+    let fetchSummary = "";
+    if (this.#autoFetch) {
+      fetchSummary = [
+        "Auto",
+        this.#lastFetchAt,
+        this.#lastFetchSummary
+          ? this.#lastFetchSummary.inserted > 0
+            ? `+${this.#lastFetchSummary.inserted}`
+            : `${this.#lastFetchSummary.fetched}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    } else if (this.#lastFetchSummary) {
+      fetchSummary = [
+        this.#lastFetchAt,
+        `${this.#lastFetchSummary.fetched} ${msg.fetchFetched}`,
+        this.#lastFetchSummary.inserted > 0
+          ? `+${this.#lastFetchSummary.inserted} ${msg.fetchNew}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    } else if (signalCount > 0) {
+      fetchSummary = `${signalCount} ${isNo ? "signaler" : "signals"}`;
+    } else if (this.#stations.length > 0) {
+      fetchSummary = `${this.#stations.length} st`;
+    }
 
     const courseLabels = this.#courses
       .map((c) => {
@@ -1924,6 +2089,7 @@ export class T0RaceSetup extends LitElement {
               </form>
             `,
           })}
+
         </div>
 
         <!-- Timing tasks -->
@@ -2092,6 +2258,75 @@ export class T0RaceSetup extends LitElement {
 
                 ${this.#renderTaskError()}
               </form>
+            `,
+          })}
+
+          <!-- Fetch timing -->
+          ${this.#renderTaskCard({
+            task: "fetch",
+            icon: "activity",
+            title: msg.fetchTitle,
+            hint: msg.fetchHint,
+            summary: fetchSummary,
+            summaryMono: true,
+            body: () => html`
+              <div class="t0-setup-form">
+                <div class="t0-setup-fetch-bar">
+                  <button
+                    type="button"
+                    class="t0-btn-primary"
+                    ?disabled="${this.#fetchingTiming || this.#stations.length === 0}"
+                    @click="${this.#fetchTimingOnce}"
+                  >
+                    ${t0Icon("activity")}
+                    <span>${this.#fetchingTiming ? msg.fetching : msg.fetchNow}</span>
+                  </button>
+
+                  <label class="t0-setup-fetch-auto">
+                    <span>${msg.fetchAuto}</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      class="t0-switch"
+                      aria-checked="${this.#autoFetch}"
+                      aria-label="${msg.fetchAuto}"
+                      ?disabled="${this.#stations.length === 0}"
+                      @click="${this.#toggleAutoFetch}"
+                    >
+                      <span class="t0-switch-thumb" aria-hidden="true"></span>
+                    </button>
+                  </label>
+                </div>
+
+                ${this.#lastFetchSummary
+                  ? html`
+                    <p
+                      class="t0-setup-fetch-report mono${this.#lastFetchSummary.inserted > 0 ? " t0-setup-fetch-report-new" : ""}"
+                    >
+                      ${[
+                        this.#lastFetchAt,
+                        `${this.#lastFetchSummary.serials.length} st`,
+                        `${this.#lastFetchSummary.fetched} ${msg.fetchFetched}`,
+                        `+${this.#lastFetchSummary.inserted} ${msg.fetchNew}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  `
+                  : null}
+
+                ${this.#lastFetchSummary && this.#lastFetchSummary.errors.length > 0
+                  ? html`
+                    <p class="t0-form-error" role="alert">
+                      ${this.#lastFetchSummary.errors.join(" · ")}
+                    </p>
+                  `
+                  : null}
+
+                ${this.#fetchError
+                  ? html`<p class="t0-form-error" role="alert">${this.#fetchError}</p>`
+                  : null}
+              </div>
             `,
           })}
 
@@ -2434,6 +2669,7 @@ export class T0RaceSetup extends LitElement {
               </form>
             `,
           })}
+
         </div>
       </div>
     `;

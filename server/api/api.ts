@@ -14,6 +14,7 @@ import {
 } from "./race_create_handler.ts";
 import { createRaceEmitsHandler } from "./race_emits_handler.ts";
 import { createRaceSetupHandler } from "./race_setup_handler.ts";
+import { createRaceSyncHandler } from "./race_sync_handler.ts";
 import {
   createAddRaceAthletesHandler,
   createDeleteRaceAthleteHandler,
@@ -55,6 +56,7 @@ export const createNanotimeApi = (
     .get("/race/:id/chunks", createSignalChunksHandler(storage, authConfig))
     .get("/race/:id/signal/:name", createSignalChunkNdjsonHandler(storage, authConfig))
     .get("/race/:id/raw/emit/:name", createRawEmitChunkTextHandler(storage, authConfig))
+    .post("/race/:id/sync", createRaceSyncHandler(storage, authConfig, r2))
     .post("/race/:id/signal", createAppendSignalEventHandler(storage, authConfig, r2))
     .post("/race/:id/athletes", createAddRaceAthletesHandler(storage, authConfig, r2))
     .patch(
