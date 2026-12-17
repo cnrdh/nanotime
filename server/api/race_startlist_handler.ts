@@ -10,6 +10,7 @@ import {
   normalizeTagList,
   parseBibValue,
   parseStartlistText,
+  reconcileIncomingStarters,
   splitStarterName,
   type StarterInput,
 } from "../helpers/startlist_import.ts";
@@ -211,40 +212,43 @@ export const createAddRaceAthletesHandler = (
     }
 
     const existing = await storage.listRaceAthletes(raceId);
-    const conflicts = findDuplicateBibConflicts(existing, normalized);
-    if (conflicts.length > 0) {
+    const reconciled = reconcileIncomingStarters(existing, normalized);
+    if (reconciled.conflicts.length > 0) {
       return c.json(
         {
           error: "Duplicate bib conflict",
           code: "DUPLICATE_BIB",
-          conflicts,
+          conflicts: reconciled.conflicts,
         },
         409,
       );
     }
 
-    const created: Starter[] = normalized.map((n) => ({
+    const created: Starter[] = reconciled.toInsert.map((n) => ({
       id: genId(),
       type: "athlete",
       ...n,
     }));
 
-    await storage.saveRaceAthletes(raceId, created);
+    if (created.length > 0) {
+      await storage.saveRaceAthletes(raceId, created);
 
-    if (r2 && isRacePublic(race)) {
-      await publishRaceSnapshots(race, storage, r2, {
-        only: ["meta", "startlist", "times", "live"],
-        persistManifest: false,
-      });
+      if (r2 && isRacePublic(race)) {
+        await publishRaceSnapshots(race, storage, r2, {
+          only: ["meta", "startlist", "times", "live"],
+          persistManifest: false,
+        });
+      }
     }
 
     return c.json(
       {
         ok: true,
         added: created.length,
+        unchanged: reconciled.unchanged.length,
         athletes: created.map(serializeStarter),
       },
-      201,
+      created.length > 0 ? 201 : 200,
     );
   };
 };

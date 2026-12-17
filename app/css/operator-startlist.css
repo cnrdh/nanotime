@@ -311,6 +311,203 @@ t0-startlist-editor {
   font-size: 0.84rem;
 }
 
+.t0-op-report {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: calc(var(--radius) - 1px);
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  font-size: 0.82rem;
+}
+
+.t0-op-report-ok {
+  border-color: oklch(0.72 0.14 162 / 45%);
+  background: oklch(0.72 0.14 162 / 10%);
+}
+
+.t0-op-report-err {
+  border-color: oklch(0.65 0.2 25 / 45%);
+  background: oklch(0.65 0.2 25 / 10%);
+}
+
+.t0-op-report-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.t0-op-report-errors {
+  display: grid;
+  gap: 0.25rem;
+  color: oklch(0.84 0.12 25);
+}
+
+:root:not(.dark) .t0-op-report-errors {
+  color: oklch(0.42 0.18 25);
+}
+
+.t0-op-report-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(max-content, auto));
+  grid-auto-flow: column;
+  justify-content: start;
+  gap: 0.35rem;
+  overflow-x: auto;
+}
+
+.t0-op-stat-pill {
+  display: inline-grid;
+  place-items: center;
+  padding: 0.15rem 0.48rem;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
+
+.t0-op-stat-new {
+  border-color: oklch(0.72 0.14 162 / 45%);
+  color: var(--color-live);
+}
+
+.t0-op-stat-conflict {
+  border-color: oklch(0.65 0.2 25 / 45%);
+  color: oklch(0.78 0.14 25);
+}
+
+:root:not(.dark) .t0-op-stat-conflict {
+  color: oklch(0.45 0.18 25);
+}
+
+.t0-op-preview-wrap {
+  display: grid;
+  gap: 0.4rem;
+  width: 100%;
+  overflow-x: auto;
+  border-radius: calc(var(--radius) - 1px);
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.t0-op-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+
+.t0-op-preview-table th,
+.t0-op-preview-table td {
+  padding: 0.42rem 0.6rem;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.t0-op-preview-table th {
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted-foreground);
+  background: var(--secondary);
+}
+
+.t0-op-preview-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.t0-op-preview-row-unchanged {
+  opacity: 0.65;
+}
+
+.t0-op-preview-row-conflict {
+  background: oklch(0.65 0.2 25 / 10%);
+}
+
+.t0-op-status-pill {
+  display: inline-grid;
+  place-items: center;
+  padding: 0.1rem 0.42rem;
+  border-radius: 4px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.t0-op-status-new {
+  background: oklch(0.72 0.14 162 / 14%);
+  color: var(--color-live);
+}
+
+.t0-op-status-unchanged {
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
+
+.t0-op-status-conflict {
+  background: oklch(0.65 0.2 25 / 18%);
+  color: oklch(0.78 0.14 25);
+}
+
+:root:not(.dark) .t0-op-status-conflict {
+  color: oklch(0.45 0.18 25);
+}
+
+.t0-op-preview-more {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 2.15rem;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.t0-op-preview-more:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+.t0-op-edit-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.t0-op-delete-confirm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: calc(var(--radius) - 1px);
+  border: 1px solid oklch(0.65 0.2 25 / 45%);
+  background: oklch(0.65 0.2 25 / 10%);
+}
+
+.t0-op-delete-confirm-text {
+  display: grid;
+  gap: 0.15rem;
+  font-size: 0.84rem;
+}
+
+@media (max-width: 640px) {
+  .t0-op-edit-actions,
+  .t0-op-delete-confirm {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .t0-op-preview-bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

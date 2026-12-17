@@ -65,12 +65,6 @@ export class T0Startlist extends LitElement {
   accessor #editingStarterId: string | null = null;
 
   @state()
-  accessor #deletingStarterId: string | null = null;
-
-  @state()
-  accessor #deleteError = "";
-
-  @state()
   accessor #editorModalTab: "add" | "import" | null = null;
 
   @query("dialog.t0-startlist-dialog")
@@ -87,7 +81,6 @@ export class T0Startlist extends LitElement {
   }
 
   async #openEditorModal(tab: "add" | "import") {
-    this.#deleteError = "";
     await this.#ensureEditorLoaded();
     this.#editorModalTab = tab;
     await this.updateComplete;
@@ -110,43 +103,14 @@ export class T0Startlist extends LitElement {
   };
 
   #toggleEditStarter = (starter: Starter) => {
-    this.#deleteError = "";
-    this.#editingStarterId =
-      this.#editingStarterId === starter.id ? null : starter.id;
+    const next = this.#editingStarterId === starter.id ? null : starter.id;
+    if (next) void this.#ensureEditorLoaded();
+    this.#editingStarterId = next;
   };
 
   #closeEditStarter = () => {
     this.#editingStarterId = null;
   };
-
-  async #deleteStarter(starter: Starter) {
-    const raceId = this.race?.id;
-    if (!raceId || this.#deletingStarterId) return;
-    this.#deleteError = "";
-    this.#deletingStarterId = starter.id;
-    try {
-      const mod = await this.#ensureEditorLoaded();
-      const nextAthletes = await mod.deleteRaceStarter(
-        raceId,
-        starter.id,
-        this.race?.athletes ?? [],
-      );
-      if (this.#editingStarterId === starter.id) {
-        this.#editingStarterId = null;
-      }
-      this.dispatchEvent(
-        new CustomEvent("t0-startlist-updated", {
-          bubbles: true,
-          composed: true,
-          detail: { athletes: nextAthletes },
-        }),
-      );
-    } catch (err) {
-      this.#deleteError = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.#deletingStarterId = null;
-    }
-  }
 
   get #genderFilter(): "" | "f" | "m" {
     return this.race?.filters?.gender ?? "";
@@ -300,14 +264,6 @@ export class T0Startlist extends LitElement {
     const nb = lang === "nb";
 
     return html`
-      ${canEdit && this.#deleteError
-        ? html`
-          <div class="t0-op-alert" role="alert">
-            <p class="t0-op-alert-title">${this.#deleteError}</p>
-          </div>
-        `
-        : null}
-
       ${allAthletes.length === 0 && canEdit
         ? html`
           <section class="t0-surface-card t0-startlist-empty-card">
@@ -643,9 +599,7 @@ export class T0Startlist extends LitElement {
                             ? {
                               race,
                               isEditing: this.#editingStarterId === m.id,
-                              isDeleting: this.#deletingStarterId === m.id,
                               onEdit: this.#toggleEditStarter,
-                              onDelete: (s) => void this.#deleteStarter(s),
                               onEditDone: this.#closeEditStarter,
                               onEditCancel: this.#closeEditStarter,
                             }
@@ -670,9 +624,7 @@ export class T0Startlist extends LitElement {
                         ? {
                           race,
                           isEditing: this.#editingStarterId === m.id,
-                          isDeleting: this.#deletingStarterId === m.id,
                           onEdit: this.#toggleEditStarter,
-                          onDelete: (s) => void this.#deleteStarter(s),
                           onEditDone: this.#closeEditStarter,
                           onEditCancel: this.#closeEditStarter,
                         }
@@ -808,9 +760,7 @@ const formatGateDiff = (
 interface StartlistOperatorRowOpts {
   race: T0RaceContext;
   isEditing: boolean;
-  isDeleting: boolean;
   onEdit: (starter: Starter) => void;
-  onDelete: (starter: Starter) => void;
   onEditDone: () => void;
   onEditCancel: () => void;
 }
@@ -918,17 +868,6 @@ const startlistRow = (
               >
                 ${op.isEditing ? (lang === "nb" ? "Lukk" : "Close") : (lang === "nb" ? "Rediger" : "Edit")}
               </button>
-              <button
-                type="button"
-                class="t0-op-btn-danger"
-                ?disabled="${op.isDeleting}"
-                @click="${(e: Event) => {
-                  e.stopPropagation();
-                  op.onDelete(starter);
-                }}"
-              >
-                ${op.isDeleting ? "…" : (lang === "nb" ? "Slett" : "Delete")}
-              </button>
             </span>
           `
           : null}
@@ -1035,17 +974,6 @@ const startlistCompactRow = (
                 }}"
               >
                 ${op.isEditing ? (lang === "nb" ? "Lukk" : "Close") : (lang === "nb" ? "Rediger" : "Edit")}
-              </button>
-              <button
-                type="button"
-                class="t0-op-btn-danger"
-                ?disabled="${op.isDeleting}"
-                @click="${(e: Event) => {
-                  e.stopPropagation();
-                  op.onDelete(starter);
-                }}"
-              >
-                ${op.isDeleting ? "…" : (lang === "nb" ? "Slett" : "Delete")}
               </button>
             </span>
           </td>

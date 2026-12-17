@@ -11,6 +11,8 @@ import {
   type NormalizedStarterFields,
   normalizeStarterInput,
   parseStartlistText,
+  type ReconciledRowStatus,
+  reconcileIncomingStarters,
   type StarterInput,
 } from "t0/server/helpers/startlist_import.ts";
 import { apiUrl } from "../helpers/t0api.ts";
@@ -187,6 +189,18 @@ export class T0StartlistEditor extends LitElement {
   accessor #bulkFileName = "";
 
   @state()
+  accessor #showRawText = false;
+
+  @state()
+  accessor #showAllPreview = false;
+
+  @state()
+  accessor #confirmDelete = false;
+
+  @state()
+  accessor #deleting = false;
+
+  @state()
   accessor #submitting = false;
 
   @state()
@@ -223,6 +237,8 @@ export class T0StartlistEditor extends LitElement {
       this.#gender = s.gender ?? "";
       this.#group = s.group ?? "";
       this.#status = s.status ?? "";
+      this.#confirmDelete = false;
+      this.#deleting = false;
       this.#error = "";
       this.#success = "";
       this.#conflicts = [];
@@ -279,20 +295,46 @@ export class T0StartlistEditor extends LitElement {
   #analyzeBulkInput(): {
     format: "csv" | "json";
     normalized: NormalizedStarterFields[];
+    toInsert: NormalizedStarterFields[];
+    unchanged: NormalizedStarterFields[];
+    rowStatuses: ReconciledRowStatus[];
     parseErrors: string[];
     conflicts: DuplicateBibConflict[];
+    withBib: number;
+    withStart: number;
+    withTag: number;
+    classCount: number;
   } {
     const format = detectImportFormat(this.#bulkFormat, this.#bulkText);
     if (!this.#bulkText.trim()) {
-      return { format, normalized: [], parseErrors: [], conflicts: [] };
+      return {
+        format,
+        normalized: [],
+        toInsert: [],
+        unchanged: [],
+        rowStatuses: [],
+        parseErrors: [],
+        conflicts: [],
+        withBib: 0,
+        withStart: 0,
+        withTag: 0,
+        classCount: 0,
+      };
     }
     const parsed = parseStartlistText(format, this.#bulkText);
     if (!parsed.ok) {
       return {
         format,
         normalized: [],
+        toInsert: [],
+        unchanged: [],
+        rowStatuses: [],
         parseErrors: parsed.errors,
         conflicts: [],
+        withBib: 0,
+        withStart: 0,
+        withTag: 0,
+        classCount: 0,
       };
     }
     const normalized: NormalizedStarterFields[] = [];
@@ -302,11 +344,33 @@ export class T0StartlistEditor extends LitElement {
       if ("value" in res && res.ok) normalized.push(res.value);
       else if ("error" in res) errors.push(res.error);
     }
-    const conflicts = findDuplicateBibConflicts(
+    const reconciled = reconcileIncomingStarters(
       this.race?.athletes ?? [],
       normalized,
     );
-    return { format, normalized, parseErrors: errors, conflicts };
+    let withBib = 0;
+    let withStart = 0;
+    let withTag = 0;
+    const classes = new Set<string>();
+    for (const s of normalized) {
+      if (s.bib !== undefined) withBib++;
+      if (s.startplanned) withStart++;
+      if (s.tags.length > 0 || s.tag1) withTag++;
+      if (s.cat) classes.add(s.cat);
+    }
+    return {
+      format,
+      normalized,
+      toInsert: reconciled.toInsert,
+      unchanged: reconciled.unchanged,
+      rowStatuses: reconciled.rowStatuses,
+      parseErrors: errors,
+      conflicts: reconciled.conflicts,
+      withBib,
+      withStart,
+      withTag,
+      classCount: classes.size,
+    };
   }
 
   async #onFileSelected(e: Event) {
@@ -315,6 +379,8 @@ export class T0StartlistEditor extends LitElement {
     if (!file) return;
     this.#clearMessages();
     this.#bulkFileName = file.name;
+    this.#showRawText = false;
+    this.#showAllPreview = false;
     const text = await file.text();
     this.#bulkText = text;
     if (file.name.toLowerCase().endsWith(".json")) {
@@ -324,7 +390,32 @@ export class T0StartlistEditor extends LitElement {
     } else {
       this.#bulkFormat = "auto";
     }
+    input.value = "";
   }
+
+  #onDeleteStarter = async () => {
+    const raceId = this.race?.id;
+    const starter = this.starter;
+    if (!raceId || !starter || this.#deleting || this.#submitting) return;
+    this.#deleting = true;
+    this.#error = "";
+    try {
+      const nextAthletes = await deleteRaceStarter(
+        raceId,
+        starter.id,
+        this.race?.athletes ?? [],
+      );
+      this.#confirmDelete = false;
+      this.#emitStartlistUpdated(nextAthletes);
+      this.dispatchEvent(
+        new CustomEvent("t0-edit-done", { bubbles: true, composed: true }),
+      );
+    } catch (err) {
+      this.#error = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.#deleting = false;
+    }
+  };
 
   #onSubmitSingle = async (e: SubmitEvent) => {
     e.preventDefault();
@@ -341,15 +432,28 @@ export class T0StartlistEditor extends LitElement {
     }
 
     const existing = this.race?.athletes ?? [];
-    const excludeId = this.mode === "edit" ? this.starter?.id : undefined;
-    const localConflicts = findDuplicateBibConflicts(
-      existing,
-      [norm.value],
-      excludeId,
-    );
-    if (localConflicts.length > 0) {
-      this.#conflicts = localConflicts;
-      return;
+    if (this.mode === "edit") {
+      const localConflicts = findDuplicateBibConflicts(
+        existing,
+        [norm.value],
+        this.starter?.id,
+      );
+      if (localConflicts.length > 0) {
+        this.#conflicts = localConflicts;
+        return;
+      }
+    } else {
+      const reconciled = reconcileIncomingStarters(existing, [norm.value]);
+      if (reconciled.conflicts.length > 0) {
+        this.#conflicts = reconciled.conflicts;
+        return;
+      }
+      if (reconciled.unchanged.length > 0 && reconciled.toInsert.length === 0) {
+        this.#success = this.lang === "nb"
+          ? "Deltakeren finnes allerede (identisk) — ingen endring."
+          : "Starter already exists (identical) — no change.";
+        return;
+      }
     }
 
     this.#submitting = true;
@@ -488,6 +592,7 @@ export class T0StartlistEditor extends LitElement {
         code?: string;
         conflicts?: DuplicateBibConflict[];
         added?: number;
+        unchanged?: number;
         athletes?: Starter[];
       };
       if (res.status === 409 && Array.isArray(data.conflicts)) {
@@ -498,15 +603,25 @@ export class T0StartlistEditor extends LitElement {
         this.#error = data.error || `Import failed (HTTP ${res.status})`;
         return;
       }
+      const addedCount = data.athletes.length;
+      const unchangedCount = data.unchanged ?? 0;
       this.#bulkText = "";
       this.#bulkFileName = "";
+      this.#showRawText = false;
+      this.#showAllPreview = false;
       this.#success = this.lang === "nb"
-        ? `Importerte ${data.athletes.length} deltakere`
-        : `Imported ${data.athletes.length} starters`;
-      this.#emitStartlistUpdated([
-        ...(this.race?.athletes ?? []),
-        ...data.athletes,
-      ]);
+        ? unchangedCount > 0
+          ? `Importerte ${addedCount} nye deltakere (${unchangedCount} identiske uendret)`
+          : `Importerte ${addedCount} deltakere`
+        : unchangedCount > 0
+        ? `Imported ${addedCount} new starters (${unchangedCount} identical unchanged)`
+        : `Imported ${addedCount} starters`;
+      if (addedCount > 0) {
+        this.#emitStartlistUpdated([
+          ...(this.race?.athletes ?? []),
+          ...data.athletes,
+        ]);
+      }
     } catch (err) {
       this.#error = err instanceof Error ? err.message : String(err);
     } finally {
@@ -694,10 +809,54 @@ export class T0StartlistEditor extends LitElement {
     const previewConflicts = analysis.conflicts.length > 0
       ? analysis.conflicts
       : this.#conflicts;
+    const hasInput = Boolean(this.#bulkText.trim());
+    const parsedOk = hasInput && analysis.parseErrors.length === 0 &&
+      analysis.normalized.length > 0;
+    const PREVIEW_LIMIT = 8;
+    const visibleRows = this.#showAllPreview
+      ? analysis.normalized
+      : analysis.normalized.slice(0, PREVIEW_LIMIT);
+    const hiddenCount = Math.max(0, analysis.normalized.length - visibleRows.length);
+    const statusLabel = (st: ReconciledRowStatus) => {
+      switch (st) {
+        case "new":
+          return nb ? "Ny" : "New";
+        case "unchanged":
+          return nb ? "Identisk" : "Identical";
+        case "conflict":
+          return nb ? "Konflikt" : "Conflict";
+      }
+    };
+
+    const showTextarea = !this.#bulkFileName || this.#showRawText;
+    const canSubmit = parsedOk && previewConflicts.length === 0 &&
+      analysis.toInsert.length > 0;
+    const submitLabel = this.#submitting
+      ? (nb ? "Importerer…" : "Importing…")
+      : parsedOk && analysis.toInsert.length === 0 && analysis.unchanged.length > 0 &&
+          previewConflicts.length === 0
+      ? (nb
+        ? `Allerede oppdatert (${analysis.unchanged.length} identiske)`
+        : `Already up to date (${analysis.unchanged.length} identical)`)
+      : parsedOk && analysis.toInsert.length > 0
+      ? (nb
+        ? `Importer ${analysis.toInsert.length} deltakere`
+        : `Import ${analysis.toInsert.length} starters`)
+      : (nb ? "Importer deltakere" : "Import starters");
 
     return html`
       <form class="t0-op-form" @submit="${this.#onSubmitBulk}">
         <div class="t0-op-fields-grid">
+          <div class="t0-op-field">
+            <label class="t0-op-label">${nb ? "Velg fil (.csv, .json)" : "Choose file (.csv, .json)"}</label>
+            <input
+              type="file"
+              accept=".csv,.json,.txt,text/csv,application/json,text/plain"
+              class="t0-op-file-input"
+              @change="${(e: Event) => void this.#onFileSelected(e)}"
+            />
+          </div>
+
           <div class="t0-op-field">
             <label class="t0-op-label">${nb ? "Format" : "Format"}</label>
             <select
@@ -714,56 +873,172 @@ export class T0StartlistEditor extends LitElement {
               <option value="json">JSON</option>
             </select>
           </div>
-
-          <div class="t0-op-field">
-            <label class="t0-op-label">${nb ? "Last opp fil (.csv, .json, .txt)" : "Upload file (.csv, .json, .txt)"}</label>
-            <input
-              type="file"
-              accept=".csv,.json,.txt,text/csv,application/json,text/plain"
-              class="t0-op-file-input"
-              @change="${(e: Event) => void this.#onFileSelected(e)}"
-            />
-          </div>
         </div>
 
-        <div class="t0-op-field t0-op-field-wide">
-          <label class="t0-op-label">
-            ${nb
-              ? "Lim inn CSV (med overskrifter som bib, gn, fn, startplanned, cat, club, emiTag) eller JSON"
-              : "Paste CSV (headers e.g. bib, gn, fn, startplanned, cat, club, emiTag) or JSON"}
-          </label>
-          <textarea
-            name="bulkText"
-            class="t0-op-textarea"
-            placeholder="bib,gn,fn,startplanned,cat,club,emiTag&#10;101,Ada,Lovelace,10:00:00,K Senior,Tromsø SK,4383071"
-            .value="${this.#bulkText}"
-            @input="${(e: InputEvent) => {
-              this.#clearMessages();
-              this.#bulkText = (e.target as HTMLTextAreaElement).value;
-            }}"
-          ></textarea>
-        </div>
-
-        ${this.#bulkText.trim()
+        ${hasInput
           ? html`
-            <div class="t0-op-preview-bar">
-              <span>
-                ${analysis.parseErrors.length > 0
-                  ? analysis.parseErrors[0]
-                  : nb
-                  ? `Klar til import (${analysis.format.toUpperCase()}): ${analysis.normalized.length} deltakere${this.#bulkFileName ? ` · ${this.#bulkFileName}` : ""}`
-                  : `Ready to import (${analysis.format.toUpperCase()}): ${analysis.normalized.length} starters${this.#bulkFileName ? ` · ${this.#bulkFileName}` : ""}`}
-              </span>
-              <span class="mono">
-                ${analysis.conflicts.length > 0
-                  ? (nb
-                    ? `${analysis.conflicts.length} duplikat(er)`
-                    : `${analysis.conflicts.length} duplicate(s)`)
-                  : ""}
-              </span>
+            <div
+              class="t0-op-report ${analysis.parseErrors.length > 0 || previewConflicts.length > 0
+                ? "t0-op-report-err"
+                : "t0-op-report-ok"}"
+            >
+              <div class="t0-op-report-head">
+                <strong>
+                  ${analysis.parseErrors.length > 0
+                    ? (nb
+                      ? `Tolkningsfeil (${analysis.parseErrors.length})`
+                      : `Parse error (${analysis.parseErrors.length})`)
+                    : nb
+                    ? `✓ Tolket fint — ${analysis.normalized.length} deltakere (${analysis.format.toUpperCase()})`
+                    : `✓ Parsed fine — ${analysis.normalized.length} starters (${analysis.format.toUpperCase()})`}
+                </strong>
+                ${this.#bulkFileName
+                  ? html`<span class="mono text-xs text-muted-foreground">${this.#bulkFileName}</span>`
+                  : null}
+              </div>
+
+              ${analysis.parseErrors.length > 0
+                ? html`
+                  <div class="t0-op-report-errors">
+                    ${analysis.parseErrors.slice(0, 5).map((err) => html`<div>${err}</div>`)}
+                    ${analysis.parseErrors.length > 5
+                      ? html`<div class="text-xs text-muted-foreground">+${analysis.parseErrors.length - 5} …</div>`
+                      : null}
+                  </div>
+                `
+                : html`
+                  <div class="t0-op-report-stats mono">
+                    <span class="t0-op-stat-pill t0-op-stat-new">
+                      +${analysis.toInsert.length} ${nb ? "nye" : "new"}
+                    </span>
+                    ${analysis.unchanged.length > 0
+                      ? html`
+                        <span class="t0-op-stat-pill">
+                          ${analysis.unchanged.length} ${nb ? "identiske" : "identical"}
+                        </span>
+                      `
+                      : null}
+                    ${previewConflicts.length > 0
+                      ? html`
+                        <span class="t0-op-stat-pill t0-op-stat-conflict">
+                          ${previewConflicts.length} ${nb ? "konflikt" : "conflict"}
+                        </span>
+                      `
+                      : null}
+                    <span class="t0-op-stat-pill">${analysis.withBib} ${nb ? "startnr" : "bib"}</span>
+                    <span class="t0-op-stat-pill">${analysis.withStart} ${nb ? "starttid" : "start"}</span>
+                    <span class="t0-op-stat-pill">${analysis.withTag} emiTag</span>
+                    ${analysis.classCount > 0
+                      ? html`<span class="t0-op-stat-pill">${analysis.classCount} ${nb ? "klasser" : "classes"}</span>`
+                      : null}
+                  </div>
+                `}
             </div>
+
+            ${parsedOk
+              ? html`
+                <div class="t0-op-preview-wrap">
+                  <table class="t0-op-preview-table">
+                    <thead>
+                      <tr>
+                        <th>${nb ? "Nr" : "Bib"}</th>
+                        <th>${nb ? "Navn" : "Name"}</th>
+                        <th>${nb ? "Klasse" : "Class"}</th>
+                        <th>${nb ? "Klubb" : "Club"}</th>
+                        <th>${nb ? "Start" : "Start"}</th>
+                        <th>emiTag</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${visibleRows.map((row, idx) => {
+                        const status = analysis.rowStatuses[idx] ?? "new";
+                        const tag = row.tag1 || row.tags[0] || "";
+                        return html`
+                          <tr class="t0-op-preview-row-${status}">
+                            <td class="mono">${row.bib !== undefined ? row.bib : "—"}</td>
+                            <td>${`${row.gn} ${row.fn}`.trim()}</td>
+                            <td class="text-muted-foreground">${row.cat || "—"}</td>
+                            <td class="text-muted-foreground">${row.club || "—"}</td>
+                            <td class="mono">${row.startplanned || "—"}</td>
+                            <td class="mono">${tag || "—"}</td>
+                            <td style="text-align: right;">
+                              <span class="t0-op-status-pill t0-op-status-${status}">
+                                ${statusLabel(status)}
+                              </span>
+                            </td>
+                          </tr>
+                        `;
+                      })}
+                    </tbody>
+                  </table>
+                  ${hiddenCount > 0 || (this.#showAllPreview && analysis.normalized.length > PREVIEW_LIMIT)
+                    ? html`
+                      <button
+                        type="button"
+                        class="t0-op-preview-more"
+                        @click="${() => {
+                          this.#showAllPreview = !this.#showAllPreview;
+                        }}"
+                      >
+                        ${this.#showAllPreview
+                          ? (nb ? `Vis kun første ${PREVIEW_LIMIT}` : `Show first ${PREVIEW_LIMIT}`)
+                          : (nb
+                            ? `Vis alle ${analysis.normalized.length} (+${hiddenCount})`
+                            : `Show all ${analysis.normalized.length} (+${hiddenCount})`)}
+                      </button>
+                    `
+                    : null}
+                </div>
+              `
+              : null}
           `
           : null}
+
+        ${showTextarea
+          ? html`
+            <div class="t0-op-field t0-op-field-wide">
+              <label class="t0-op-label">
+                ${nb ? "Lim inn CSV eller JSON" : "Paste CSV or JSON"}
+              </label>
+              <textarea
+                name="bulkText"
+                class="t0-op-textarea"
+                placeholder="bib,gn,fn,startplanned,cat,club,emiTag&#10;101,Ada,Lovelace,10:00:00,K Senior,Tromsø SK,4383071"
+                .value="${this.#bulkText}"
+                @input="${(e: InputEvent) => {
+                  this.#clearMessages();
+                  this.#bulkText = (e.target as HTMLTextAreaElement).value;
+                }}"
+              ></textarea>
+            </div>
+          `
+          : html`
+            <div class="t0-op-actions">
+              <button
+                type="button"
+                class="t0-op-btn-secondary"
+                @click="${() => {
+                  this.#showRawText = true;
+                }}"
+              >
+                ${nb ? "Vis / rediger råtekst" : "Show / edit raw text"}
+              </button>
+              <button
+                type="button"
+                class="t0-op-btn-secondary"
+                @click="${() => {
+                  this.#bulkText = "";
+                  this.#bulkFileName = "";
+                  this.#showRawText = false;
+                  this.#showAllPreview = false;
+                  this.#clearMessages();
+                }}"
+              >
+                ${nb ? "Tøm" : "Clear"}
+              </button>
+            </div>
+          `}
 
         ${renderDuplicateConflicts(previewConflicts, this.lang)}
 
@@ -779,11 +1054,9 @@ export class T0StartlistEditor extends LitElement {
           <button
             type="submit"
             class="t0-op-btn-primary"
-            ?disabled="${this.#submitting}"
+            ?disabled="${this.#submitting || !canSubmit}"
           >
-            ${this.#submitting
-              ? (nb ? "Importerer…" : "Importing…")
-              : (nb ? "Importer deltakere" : "Import starters")}
+            ${submitLabel}
           </button>
         </div>
       </form>
@@ -794,6 +1067,16 @@ export class T0StartlistEditor extends LitElement {
     const nb = this.lang === "nb";
 
     if (this.mode === "edit") {
+      const s = this.starter;
+      const hasSignals = Boolean(
+        s &&
+          (s.start !== undefined ||
+            s.finish !== undefined ||
+            (this.race?.machine?.getAthleteAuditEntries(s.id).length ?? 0) > 0),
+      );
+      const displayName = s
+        ? `${s.bib !== undefined ? `#${s.bib} ` : ""}${`${s.gn ?? ""} ${s.fn ?? ""}`.trim()}`
+        : "";
       return html`
         <section class="t0-op-panel t0-op-inline-edit">
           <form class="t0-op-form" @submit="${this.#onSubmitSingle}">
@@ -802,31 +1085,94 @@ export class T0StartlistEditor extends LitElement {
             ${this.#error
               ? html`<p class="t0-op-alert" role="alert">${this.#error}</p>`
               : null}
-            <div class="t0-op-actions">
-              <button
-                type="submit"
-                class="t0-op-btn-primary"
-                ?disabled="${this.#submitting}"
-              >
-                ${this.#submitting
-                  ? (nb ? "Lagrer…" : "Saving…")
-                  : (nb ? "Lagre endringer" : "Save changes")}
-              </button>
-              <button
-                type="button"
-                class="t0-op-btn-secondary"
-                @click="${() => {
-                  this.dispatchEvent(
-                    new CustomEvent("t0-edit-cancel", {
-                      bubbles: true,
-                      composed: true,
-                    }),
-                  );
-                }}"
-              >
-                ${nb ? "Avbryt" : "Cancel"}
-              </button>
+            <div class="t0-op-edit-actions">
+              <div class="t0-op-actions">
+                <button
+                  type="submit"
+                  class="t0-op-btn-primary"
+                  ?disabled="${this.#submitting || this.#deleting}"
+                >
+                  ${this.#submitting
+                    ? (nb ? "Lagrer…" : "Saving…")
+                    : (nb ? "Lagre endringer" : "Save changes")}
+                </button>
+                <button
+                  type="button"
+                  class="t0-op-btn-secondary"
+                  ?disabled="${this.#submitting || this.#deleting}"
+                  @click="${() => {
+                    this.#confirmDelete = false;
+                    this.dispatchEvent(
+                      new CustomEvent("t0-edit-cancel", {
+                        bubbles: true,
+                        composed: true,
+                      }),
+                    );
+                  }}"
+                >
+                  ${nb ? "Avbryt" : "Cancel"}
+                </button>
+              </div>
+              ${!this.#confirmDelete
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-op-btn-danger"
+                    ?disabled="${this.#submitting || this.#deleting}"
+                    @click="${() => {
+                      this.#confirmDelete = true;
+                    }}"
+                  >
+                    ${nb ? "Slett deltaker" : "Delete athlete"}
+                  </button>
+                `
+                : null}
             </div>
+
+            ${this.#confirmDelete
+              ? html`
+                <div class="t0-op-delete-confirm" role="alert">
+                  <div class="t0-op-delete-confirm-text">
+                    <strong>
+                      ${nb
+                        ? `Slette ${displayName}?`
+                        : `Delete ${displayName}?`}
+                    </strong>
+                    ${hasSignals
+                      ? html`
+                        <span class="text-xs">
+                          ${nb
+                            ? "Advarsel: Deltakeren har registrerte tidssignaler."
+                            : "Warning: This athlete has recorded timing signals."}
+                        </span>
+                      `
+                      : null}
+                  </div>
+                  <div class="t0-op-actions">
+                    <button
+                      type="button"
+                      class="t0-op-btn-danger"
+                      ?disabled="${this.#deleting}"
+                      @click="${this.#onDeleteStarter}"
+                    >
+                      ${this.#deleting
+                        ? (nb ? "Sletter…" : "Deleting…")
+                        : (nb ? "Bekreft sletting" : "Confirm delete")}
+                    </button>
+                    <button
+                      type="button"
+                      class="t0-op-btn-secondary"
+                      ?disabled="${this.#deleting}"
+                      @click="${() => {
+                        this.#confirmDelete = false;
+                      }}"
+                    >
+                      ${nb ? "Avbryt" : "Cancel"}
+                    </button>
+                  </div>
+                </div>
+              `
+              : null}
           </form>
         </section>
       `;

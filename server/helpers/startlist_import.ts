@@ -673,9 +673,159 @@ type ConflictCandidate = {
   fn: string;
   cat: string;
   club?: string;
+  team?: string;
+  born?: string;
+  gender?: string;
+  country?: string;
+  group?: string;
   startplanned?: string;
+  status?: StarterStatusFlag;
+  year?: number;
   tags?: string[];
   tag1?: string;
+  tag2?: string;
+};
+
+const canonicalTags = (entry: ConflictCandidate): string[] => {
+  const seen = new Set<string>();
+  if (Array.isArray(entry.tags)) {
+    for (const t of entry.tags) {
+      const s = String(t).trim();
+      if (s) seen.add(s);
+    }
+  }
+  if (seen.size === 0) {
+    if (entry.tag1?.trim()) seen.add(entry.tag1.trim());
+    if (entry.tag2?.trim()) seen.add(entry.tag2.trim());
+  }
+  return [...seen].sort();
+};
+
+const normStr = (v: string | undefined | null): string => (v ?? "").trim();
+
+export const areStartersIdentical = (
+  a: ConflictCandidate,
+  b: ConflictCandidate,
+): boolean => {
+  if ((a.bib ?? undefined) !== (b.bib ?? undefined)) return false;
+  if (normStr(a.gn) !== normStr(b.gn)) return false;
+  if (normStr(a.fn) !== normStr(b.fn)) return false;
+  if (normStr(a.cat) !== normStr(b.cat)) return false;
+  if (normStr(a.club) !== normStr(b.club)) return false;
+  if (normStr(a.team) !== normStr(b.team)) return false;
+  if (normStr(a.born) !== normStr(b.born)) return false;
+  if (normStr(a.gender).toLowerCase() !== normStr(b.gender).toLowerCase()) {
+    return false;
+  }
+  if (normStr(a.country).toUpperCase() !== normStr(b.country).toUpperCase()) {
+    return false;
+  }
+  if (normStr(a.group) !== normStr(b.group)) return false;
+  if (normStr(a.startplanned) !== normStr(b.startplanned)) return false;
+  if ((a.status ?? "") !== (b.status ?? "")) return false;
+  if ((a.year ?? undefined) !== (b.year ?? undefined)) return false;
+
+  const tagsA = canonicalTags(a);
+  const tagsB = canonicalTags(b);
+  if (tagsA.length !== tagsB.length) return false;
+  for (let i = 0; i < tagsA.length; i++) {
+    if (tagsA[i] !== tagsB[i]) return false;
+  }
+  return true;
+};
+
+export type ReconciledRowStatus = "new" | "unchanged" | "conflict";
+
+export interface ReconcileImportResult {
+  toInsert: NormalizedStarterFields[];
+  unchanged: NormalizedStarterFields[];
+  conflicts: DuplicateBibConflict[];
+  rowStatuses: ReconciledRowStatus[];
+}
+
+/**
+ * Reconciles incoming normalized starters against the existing roster and
+ * within the same batch. Identical entries (same bib & identical fields, or
+ * identical bib-less entries) are accepted as `unchanged` (no conflict);
+ * differing entries sharing a bib are reported as `conflicts`.
+ */
+export const reconcileIncomingStarters = (
+  existing: Starter[],
+  incoming: NormalizedStarterFields[],
+): ReconcileImportResult => {
+  const existingByBib = new Map<number, Starter>();
+  const existingNoBib: Starter[] = [];
+  for (const s of existing) {
+    if (s.bib === undefined || s.bib === null) {
+      existingNoBib.push(s);
+    } else if (!existingByBib.has(s.bib)) {
+      existingByBib.set(s.bib, s);
+    }
+  }
+
+  const batchByBib = new Map<number, NormalizedStarterFields>();
+  const batchNoBib: NormalizedStarterFields[] = [];
+  const toInsert: NormalizedStarterFields[] = [];
+  const unchanged: NormalizedStarterFields[] = [];
+  const conflicts: DuplicateBibConflict[] = [];
+  const rowStatuses: ReconciledRowStatus[] = [];
+
+  for (const item of incoming) {
+    if (item.bib !== undefined && item.bib !== null) {
+      const bib = item.bib;
+      const existingMatch = existingByBib.get(bib);
+      if (existingMatch) {
+        if (areStartersIdentical(existingMatch, item)) {
+          unchanged.push(item);
+          rowStatuses.push("unchanged");
+        } else {
+          conflicts.push({
+            bib,
+            source: "existing",
+            existing: toDuplicateBibEntry(existingMatch, bib),
+            incoming: toDuplicateBibEntry(item, bib),
+          });
+          rowStatuses.push("conflict");
+        }
+        continue;
+      }
+
+      const batchMatch = batchByBib.get(bib);
+      if (batchMatch) {
+        if (areStartersIdentical(batchMatch, item)) {
+          unchanged.push(item);
+          rowStatuses.push("unchanged");
+        } else {
+          conflicts.push({
+            bib,
+            source: "batch",
+            existing: toDuplicateBibEntry(batchMatch, bib),
+            incoming: toDuplicateBibEntry(item, bib),
+          });
+          rowStatuses.push("conflict");
+        }
+        continue;
+      }
+
+      batchByBib.set(bib, item);
+      toInsert.push(item);
+      rowStatuses.push("new");
+    } else {
+      if (
+        existingNoBib.some((ex) => areStartersIdentical(ex, item)) ||
+        batchNoBib.some((b) => areStartersIdentical(b, item))
+      ) {
+        unchanged.push(item);
+        rowStatuses.push("unchanged");
+        continue;
+      }
+      batchNoBib.push(item);
+      toInsert.push(item);
+      rowStatuses.push("new");
+    }
+  }
+
+  return { toInsert, unchanged, conflicts, rowStatuses };
 };
 
 const toDuplicateBibEntry = (
