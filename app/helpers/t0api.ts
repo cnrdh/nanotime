@@ -181,7 +181,11 @@ export const getRaces = async (fetchFn: typeof fetch = fetch) => {
 
 export const getStartlist = async (id: string) => {
   const startlist = await getNdjson<Starter>(`/athletes/${id}`);
-  return [...startlist].sort((a, b) => a?.bib - b?.bib);
+  return [...startlist].sort(
+    (a, b) =>
+      (a?.bib ?? 999_999) - (b?.bib ?? 999_999) ||
+      (a?.startplanned || "99:99:99").localeCompare(b?.startplanned || "99:99:99"),
+  );
 };
 
 interface RacePrefetchEntry {

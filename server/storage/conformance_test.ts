@@ -280,6 +280,7 @@ async function runConformance(factory: BackendFactory) {
     };
     await storage.saveOrg(org);
     assertEquals(await storage.getOrg("org_1"), org);
+    assertEquals(await storage.listOrgs(), [org]);
 
     // 2. Race CRUD (non-mutating + ZonedDateTime normalization + list + delete)
     assertEquals(await storage.getRace("missing"), null);

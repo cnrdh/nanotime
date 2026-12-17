@@ -36,8 +36,8 @@ const byClub = (athletes: Starter[], lang: string): [string, Starter[]][] => {
     map.set(key, list);
   }
   const sortByStart = (a: Starter, b: Starter) =>
-    (a.startplanned ?? "").localeCompare(b.startplanned ?? "") ||
-    (a.bib ?? 999999) - (b.bib ?? 999999);
+    (a.startplanned || "99:99:99").localeCompare(b.startplanned || "99:99:99") ||
+    (a.bib ?? 999_999) - (b.bib ?? 999_999);
 
   return [...map.entries()]
     .sort(([a], [b]) => a.localeCompare(b, lang))

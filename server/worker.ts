@@ -375,7 +375,7 @@ export default {
         c: Context,
         explicitRaceId?: string,
       ) => {
-        const sessionUser = await readSessionUser(c, authConfig);
+        const sessionUser = await readSessionUser(c, authConfig, storage);
         if (sessionUser?.canPoll) {
           assertSameOriginMutation(c, { requireJson: false });
         } else {
@@ -430,7 +430,7 @@ export default {
         const raceMatch = url.pathname.match(
           /^\/race\/([a-zA-Z0-9_-]+)(?:\/([a-zA-Z0-9_-]+))?\/?$/,
         );
-        if (raceMatch) {
+        if (raceMatch && raceMatch[1] !== "new") {
           const [, raceId] = raceMatch;
           const headers = new Headers(assetRes.headers);
           const base = `https://r2.nanotime.app/v0/race/${raceId}`;

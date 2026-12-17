@@ -21,6 +21,7 @@ Commands (all default to --env=local; pass --env=production for Cloudflare D1/R2
   nt race list [--env=production]       List races (local SQLite, or production D1)
   nt race config <id> [--env=production] Get/set race config via JSON (--json, --get, --set, --schema)
   nt race delete <id> [--env=production] Permanently delete a race (local SQLite, + D1/R2 in prod)
+  nt org <subcommand> [--env=production] Manage orgs & operators (list | create | add-operator | remove-operator)
   nt emit poll [--env=production]       Poll Emit API into local SQLite, or trigger Worker in prod
   nt emit discover <race-id> [opts]     Watch emittiming.cloudapp.net live passes vs startlist tags
   nt wrangler <args...>                 Run Wrangler with repo-local XDG_CONFIG_HOME (.wrangler/xdg)
@@ -38,6 +39,7 @@ Examples:
   nt race config --schema
   nt race config 01m9kc47jfktztms0x6rgpv8h7 --set timing.resolution=1 --env=production
   nt race delete 01m9ntfpvqad5n15c4fk35ezmk --env=production
+  nt org add-operator "Tromsø Skiklubb Langrenn" timer@club.no --env=production
   nt eq import 85443 --env=production
   nt emit poll --eq-event 85443 --match-start-gate
   nt emit poll --env=production --once
@@ -94,6 +96,12 @@ const resolveRoute = (argv: string[]): Route | null => {
       throw new Error(
         `Unknown race subcommand: ${sub ?? "(none)"}. Try: nt race list | nt race config <id> | nt race delete <id>`,
       );
+    case "org":
+      return {
+        script: resolve(cliDir, "org.ts"),
+        cwd: repoRoot,
+        rest: [sub, ...tail].filter((x): x is string => x !== undefined),
+      };
     case "elitetiming":
     case "nsf":
       if (sub === "import") {

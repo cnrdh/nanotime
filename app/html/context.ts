@@ -2,6 +2,13 @@ import { createContext } from "@lit/context";
 import type { Race, Starter } from "t0/server/types.ts";
 import type { RaceStateMachine } from "../timing/race_machine.ts";
 
+export interface AuthOrgSummary {
+  id: string;
+  name: string;
+  country?: string;
+  operators?: string[];
+}
+
 export interface AuthUser {
   sub: string;
   email: string;
@@ -9,6 +16,8 @@ export interface AuthUser {
   picture?: string;
   role: "admin" | "operator" | "viewer";
   canPoll: boolean;
+  canCreateRace?: boolean;
+  orgs?: AuthOrgSummary[];
 }
 
 export interface AuthState {

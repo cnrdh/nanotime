@@ -32,6 +32,11 @@ function preloadFontsPlugin() {
   };
 }
 
+const apiProxyTarget = process.env.VITE_API_PROXY || "http://localhost:8000";
+const isLocalApiProxy = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(
+  apiProxyTarget,
+);
+
 export default defineConfig({
   esbuild: {
     target: "es2022",
@@ -47,8 +52,10 @@ export default defineConfig({
   server: {
     proxy: {
       "/api": {
-        target: process.env.VITE_API_PROXY || "http://localhost:8000",
-        changeOrigin: true,
+        target: apiProxyTarget,
+        // Preserve Host: localhost:5173 for local API so OAuth redirect_uri
+        // and same-origin CSRF checks match the browser origin.
+        changeOrigin: !isLocalApiProxy,
       },
     },
   },

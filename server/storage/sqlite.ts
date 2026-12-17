@@ -456,6 +456,13 @@ export class SqliteStorage implements StorageBackend {
     return Promise.resolve();
   }
 
+  listOrgs(): Promise<Org[]> {
+    const rows = this.#db
+      .prepare("SELECT data FROM orgs ORDER BY id ASC")
+      .all() as { data: string }[];
+    return Promise.resolve(rows.map((r) => parseWithBigInt<Org>(r.data)));
+  }
+
   saveRace(race: Race): Promise<void> {
     const data = serializeRaceJson(race);
     this.#db
