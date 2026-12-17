@@ -47,6 +47,7 @@
     "upcoming": "Kommande",
     "today": "I dag",
     "ongoing": "Pågår",
+    "noRaces": "Ingen renn tilgjengeleg",
     "noRacesMatch": "Ingen renn passar med filtera",
     "loadingRaces": "Lastar renn…",
     "unableToLoadRaces": "Kunne ikkje laste renn",

@@ -83,11 +83,53 @@ export const getX = async <T>(what: string, id?: string) => {
   }
 };
 
+export const parseNdjsonStrict = <T>(text: string): T[] => {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  const lines = trimmed.split("\n");
+  const out: T[] = [];
+  for (const line of lines) {
+    const clean = line.trim();
+    if (!clean) continue;
+    out.push(JSON.parse(clean) as T);
+  }
+  return out;
+};
+
+export const getNdjsonStrict = async <T>(
+  url: URL | string,
+  fetchFn: typeof fetch = fetch,
+): Promise<T[]> => {
+  const r = fetchFn === fetch
+    ? await fetchT0(url)
+    : await fetchFn(apiUrl(url));
+  if (!r.ok) {
+    const status = `${r.status}${r.statusText ? ` ${r.statusText}` : ""}`;
+    if (r.status >= 500) {
+      throw new Error(`Could not reach data server (HTTP ${status})`);
+    }
+    throw new Error(`HTTP ${status}`);
+  }
+  const ct = r.headers.get("content-type")?.toLowerCase() ?? "";
+  if (ct.includes("text/html")) {
+    throw new Error(
+      "Could not reach data server (received HTML instead of NDJSON)",
+    );
+  }
+  const text = await r.text();
+  try {
+    return parseNdjsonStrict<T>(text);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid response from data server (${msg})`);
+  }
+};
+
 export const getNdjson = async <T>(url: URL | string) => {
   const r = await fetchT0(url);
   try {
     if (r?.ok) {
-      return (await r.text()).trim().split("\n").map((o) => JSON.parse(o) as T);
+      return parseNdjsonStrict<T>(await r.text());
     }
   } catch (_) {
     //
@@ -125,8 +167,8 @@ export const getXNdjson = <T>(what: string, id?: string) => {
 //     }
 //   }
 
-export const getRaces = async () => {
-  const races = await getXNdjson<Race>("race/list");
+export const getRaces = async (fetchFn: typeof fetch = fetch) => {
+  const races = await getNdjsonStrict<Race>("race/list", fetchFn);
   for (const race of races) {
     if (false === "org" in race && race.orgs?.length) {
       (race as Race & { org?: unknown }).org = {

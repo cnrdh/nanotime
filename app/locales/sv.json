@@ -47,6 +47,7 @@
     "upcoming": "Kommande",
     "today": "I dag",
     "ongoing": "Pågående",
+    "noRaces": "Inga tävlingar tillgängliga",
     "noRacesMatch": "Inga tävlingar matchar dina filter",
     "loadingRaces": "Laddar tävlingar…",
     "unableToLoadRaces": "Kunde inte ladda tävlingar",

@@ -81,6 +81,11 @@ import {
   athleteProfileHref,
   raceAthleteHref,
 } from "../../app/helpers/links.ts";
+import {
+  getNdjsonStrict,
+  getRaces,
+  parseNdjsonStrict,
+} from "../../app/helpers/t0api.ts";
 import { findRoute, setRoutes } from "../../app/routing/router.ts";
 import { routes } from "../../app/routing/routes.ts";
 
@@ -2076,4 +2081,64 @@ test("wranglerEnv isolates Wrangler auth into repo-local .wrangler/xdg via XDG_C
   // 5. resolveWranglerCmd preserves args
   const cmd = resolveWranglerCmd(["whoami"]);
   assertEquals(cmd.args.at(-1), "whoami");
+});
+
+test("getRaces / getNdjsonStrict surfaces unreachable server, HTTP 5xx, HTML fallback, and invalid JSON instead of returning []", async () => {
+  assertEquals(parseNdjsonStrict(""), []);
+  assertEquals(parseNdjsonStrict("  \n "), []);
+  assertEquals(parseNdjsonStrict('{"id":"r1"}\n{"id":"r2"}\n'), [
+    { id: "r1" },
+    { id: "r2" },
+  ]);
+
+  // 1. HTTP 500/502 (e.g. Vite proxy when local API server is down) -> rejects with clear message
+  await assert.rejects(
+    () =>
+      getRaces(async () =>
+        new Response("Bad Gateway", { status: 502, statusText: "Bad Gateway" })
+      ),
+    /Could not reach data server \(HTTP 502 Bad Gateway\)/,
+  );
+
+  // 2. SPA HTML fallback -> rejects instead of silently returning []
+  await assert.rejects(
+    () =>
+      getRaces(async () =>
+        new Response("<!doctype html><html></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        })
+      ),
+    /Could not reach data server \(received HTML instead of NDJSON\)/,
+  );
+
+  // 3. Network failure -> rejects
+  await assert.rejects(
+    () =>
+      getRaces(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    /Failed to fetch/,
+  );
+
+  // 4. Invalid NDJSON body -> rejects
+  await assert.rejects(
+    () =>
+      getNdjsonStrict("race/list", async () =>
+        new Response("not-json", {
+          status: 200,
+          headers: { "content-type": "application/x-ndjson" },
+        })
+      ),
+    /Invalid response from data server/,
+  );
+
+  // 5. Genuinely empty 200 OK NDJSON -> returns []
+  const empty = await getRaces(async () =>
+    new Response("", {
+      status: 200,
+      headers: { "content-type": "application/x-ndjson" },
+    })
+  );
+  assertEquals(empty, []);
 });
