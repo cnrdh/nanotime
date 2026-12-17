@@ -42,6 +42,14 @@ import {
   runVerifyCli,
 } from "./verify_eq.ts";
 import {
+  parseEmitTimingStatusHtml,
+  parseEmitTimingTagsHtml,
+} from "../ingest/emit/emittiming_live.ts";
+import {
+  parseEmitDiscoverArgs,
+  runEmitDiscover,
+} from "./emit_discover.ts";
+import {
   parseImportEqArgs,
   runImportEqCli,
 } from "./import_eq.ts";
@@ -1813,4 +1821,215 @@ test("nt eq import CLI parses args, imports metadata/flags/Emit, reuses race ide
     log: () => {},
   });
   assertEquals(r3.summary?.emitPolled, false);
+});
+
+test("nt emit discover parses emittiming HTML, matches race startlist tags, deduplicates polls, and attaches stations", async () => {
+  const tagsHtml1 = `<table class="tags_table">
+    <tr><th>Y</th><th>B</th><th>E</th><th>U</th><th>T</th><th>D</th><th>N</th><th>C</th><th>O</th><th>M</th><th>time</th><th>R</th><th>Z</th></tr>
+    <tr class="ulik">
+      <td><div class="Y"><a href="#" onclick="addY(876400206);return false;">876400206</a></div></td>
+      <td><div class="B">M</div></td>
+      <td><div class="E">10:05:12.345</div></td>
+      <td>&nbsp;</td>
+      <td><div class="T">00:05:12.345</div></td>
+      <td>&nbsp;</td>
+      <td><div class="N"><a href="#" onclick="addN(4233292);return false;">4233292</a></div></td>
+      <td><div class="C">70</div></td>
+      <td>&nbsp;</td>
+      <td><div class="M">12</div></td>
+      <td><div class="time">2026-12-18 10:05:13</div></td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+    </tr>
+    <tr class="lik">
+      <td><div class="Y"><a href="#" onclick="addY(876400999);return false;">876400999</a></div></td>
+      <td><div class="B">M</div></td>
+      <td><div class="E">10:05:00.000</div></td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+      <td><div class="N"><a href="#">9999999</a></div></td>
+      <td><div class="C">71</div></td>
+      <td>&nbsp;</td>
+      <td><div class="M">1</div></td>
+      <td><div class="time">2026-12-18 10:05:01</div></td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+    </tr>
+    <tr class="ulik">
+      <td><div class="Y"><a href="#">876400206</a></div></td>
+      <td><div class="B">M</div></td>
+      <td><div class="E">09:00:00.000</div></td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+      <td><div class="N"><a href="#">4233292</a></div></td>
+      <td><div class="C">70</div></td>
+      <td>&nbsp;</td>
+      <td><div class="M">1</div></td>
+      <td><div class="time">2026-12-17 09:00:01</div></td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+    </tr>
+  </table>`;
+
+  const tagsHtml2 = `<table class="tags_table">
+    <tr><th>Y</th><th>B</th><th>E</th><th>U</th><th>T</th><th>D</th><th>N</th><th>C</th><th>O</th><th>M</th><th>time</th><th>R</th><th>Z</th></tr>
+    <tr class="ulik">
+      <td><div class="Y"><a href="#">876400300</a></div></td>
+      <td><div class="B">M</div></td>
+      <td><div class="E">10:15:44.100</div></td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+      <td><div class="N"><a href="#">4233292</a></div></td>
+      <td><div class="C">248</div></td>
+      <td>&nbsp;</td>
+      <td><div class="M">1</div></td>
+      <td><div class="time">2026-12-18 10:15:45</div></td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+    </tr>
+    <tr class="lik">
+      <td><div class="Y"><a href="#">876400206</a></div></td>
+      <td><div class="B">M</div></td>
+      <td><div class="E">10:05:12.345</div></td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+      <td><div class="N"><a href="#">4233292</a></div></td>
+      <td><div class="C">70</div></td>
+      <td>&nbsp;</td>
+      <td><div class="M">12</div></td>
+      <td><div class="time">2026-12-18 10:05:13</div></td>
+      <td>&nbsp;</td>
+      <td>&nbsp;</td>
+    </tr>
+  </table>`;
+
+  const statusHtml = `<table class="status_table">
+    <tr><th></th><th><b>Y</b></th><th><b>B</b></th><th><b>M</b></th><th><b>U</b></th><th><b>W</b></th><th><b>C</b></th><th><b>X</b></th><th><b>A</b></th><th><b>I</b></th><th><b>H</b></th><th><b>G</b></th><th><b>time</b></th><th><b>R</b></th><th><b>Z</b></th><th><b>Tags today</b></th></tr>
+    <tr><td>1<td bgcolor="#ccffcc"><div class="Y"><a href="#">876400206</a></div></td><td bgcolor="#ccffcc"><div class="B">S</div></td><td bgcolor="#ccffcc"><div class="M">1-1</div></td><td bgcolor="#ccffcc">&nbsp;</td><td bgcolor="#ccffcc"><div class="W">10:06:00.000</div></td><td bgcolor="#ccffcc"><div class="C">70</div></td><td bgcolor="#ccffcc">&nbsp;</td><td bgcolor="#ccffcc">&nbsp;</td><td bgcolor="#ccffcc"><div class="I">ETS-V2</div></td><td bgcolor="#ccffcc">&nbsp;</td><td bgcolor="#ccffcc">&nbsp;</td><td bgcolor="#ccffcc"><div class="time">2026-12-18 10:06:00</div></td><td bgcolor="#ccffcc">&nbsp;</td><td bgcolor="#ccffcc">&nbsp;</td><td bgcolor="#ccffcc"><div class="">42</div></td></tr>
+  </table>`;
+
+  const parsedTags = parseEmitTimingTagsHtml(tagsHtml1);
+  assertEquals(parsedTags.length, 3);
+  assertEquals(parsedTags[0], {
+    serial: 876400206,
+    messageType: "M",
+    passTime: "10:05:12.345",
+    elapsed: "00:05:12.345",
+    tag: 4233292,
+    code: 70,
+    seq: 12,
+    serverTime: "2026-12-18 10:05:13",
+  });
+
+  const parsedStatus = parseEmitTimingStatusHtml(statusHtml);
+  assertEquals(parsedStatus, [
+    {
+      serial: 876400206,
+      code: 70,
+      unitTime: "10:06:00.000",
+      firmware: "ETS-V2",
+      serverTime: "2026-12-18 10:06:00",
+      tagsToday: 42,
+      online: true,
+    },
+  ]);
+
+  assertThrows(() => parseEmitDiscoverArgs([]));
+  assertThrows(() => parseEmitDiscoverArgs(["--tags", "4233292", "--attach"]));
+  assertThrows(() => parseEmitDiscoverArgs(["race-1", "--env=production", "--attach"]));
+
+  const storage = new InMemoryStorage();
+  await storage.saveRace({
+    id: "race-nsf-3016",
+    name: "Granåsen Test",
+    where: { venue: { name: "Granåsen" } },
+    orgs: [],
+    active: {
+      from: "2026-12-18T10:00:00+01:00[Europe/Oslo]",
+      until: "2026-12-18T14:00:00+01:00[Europe/Oslo]",
+      timeZone: "Europe/Oslo",
+    },
+    timers: [
+      {
+        id: "nsf-existing",
+        type: "nsftiming",
+        name: "NSF",
+        role: "pass",
+        via: "https://live.nsftiming.no",
+      },
+    ],
+    categories: [],
+  });
+  await storage.saveRaceAthlete("race-nsf-3016", {
+    id: "ath-1",
+    bib: 12,
+    gn: "Birk",
+    fn: "Helgeland",
+    gender: "M",
+    startplanned: "10:00:00",
+    cat: "M Senior",
+    tags: ["4233292"],
+  });
+
+  let tagPollCount = 0;
+  const requests: { url: string; method: string }[] = [];
+  const fetchFn: typeof fetch = async (input, init) => {
+    const url = String(input);
+    requests.push({ url, method: init?.method ?? "GET" });
+    if (url.endsWith("/status.php")) {
+      return new Response(statusHtml, { status: 200 });
+    }
+    if (url.endsWith("/tags.php")) {
+      tagPollCount++;
+      return new Response(tagPollCount === 1 ? tagsHtml1 : tagsHtml2, { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const logs: string[] = [];
+  const opts = parseEmitDiscoverArgs([
+    "race-nsf-3016",
+    "--max-polls",
+    "2",
+    "--interval",
+    "0",
+    "--attach",
+  ]);
+  const summary = await runEmitDiscover(opts, {
+    storage,
+    fetchFn,
+    sleepFn: async () => {},
+    today: "2026-12-18",
+    log: (line) => logs.push(line),
+  });
+
+  // Used fast GET tags.php (not POST) by default when watching a race startlist
+  assertEquals(
+    requests.filter((r) => r.url.endsWith("/tags.php")).map((r) => r.method),
+    ["GET", "GET"],
+  );
+  // Filtered out yesterday's pass (2026-12-17) and unknown tag (9999999) and deduplicated repeated pass on poll 2
+  assertEquals(summary.matchedPasses, 2);
+  assertEquals(summary.polls, 2);
+  assertEquals(summary.stations.length, 2);
+  assertEquals(summary.stations[0].serial, 876400206);
+  assertEquals(summary.stations[0].code, 70);
+  assertEquals(summary.stations[0].role, "pass");
+  assertEquals(summary.stations[0].online, true);
+  assertEquals(summary.stations[0].tagsToday, 42);
+  assertEquals(summary.stations[1].serial, 876400300);
+  assertEquals(summary.stations[1].code, 248);
+  assertEquals(summary.stations[1].role, "finish");
+  assertEquals(summary.attachedSerials, [876400206, 876400300]);
+
+  const updatedRace = await storage.getRace("race-nsf-3016");
+  assertEquals(updatedRace?.timers.length, 3);
+  assertEquals(updatedRace?.timers[0].id, "nsf-existing");
+  assertEquals(updatedRace?.timers[1].id, "876400206");
+  assertEquals(updatedRace?.timers[2].id, "876400300");
+  assertEquals(updatedRace?.timers[2].role, "finish");
 });

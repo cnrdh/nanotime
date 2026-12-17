@@ -18,6 +18,7 @@ Commands (all default to --env=local; pass --env=production for Cloudflare D1/R2
   nt race config <id> [--env=production] Get/set race config via JSON (--json, --get, --set, --schema)
   nt race delete <id> [--env=production] Permanently delete a race (local SQLite, + D1/R2 in prod)
   nt emit poll [--env=production]       Poll Emit API into local SQLite, or trigger Worker in prod
+  nt emit discover <race-id> [opts]     Watch emittiming.cloudapp.net live passes vs startlist tags
   nt flag [--env=production] [opts]     Get or set athlete flags (DNS/DNF/DSQ/LPD/COM)
   nt prune [--delete --env=production]  Preview & delete out-of-range signals/raw incidents
   nt r2 seed [--env=production]         Seed per-race snapshots to local dir/R2, or EU R2 in prod
@@ -35,6 +36,7 @@ Examples:
   nt eq import 85443 --env=production
   nt emit poll --eq-event 85443 --match-start-gate
   nt emit poll --env=production --once
+  nt emit discover 01m9zqa0b2t4059d5ynjw670w1 --attach
   nt flag --race 01m9kc47jfktztms0x6rgpv8h7 --bib 25 --set DNS --env=production
   nt prune --delete --env=production
   nt r2 seed --env=production
@@ -143,23 +145,33 @@ const resolveRoute = (argv: string[]): Route | null => {
         rest: [sub, ...tail].filter((x): x is string => x !== undefined),
       };
     case "emit":
-      if (sub === "poll") {
-        if (tail[0] === "remote" || hasProductionEnvArg(tail)) {
-          const rest = tail[0] === "remote" ? tail.slice(1) : tail;
+      switch (sub) {
+        case "poll":
+          if (tail[0] === "remote" || hasProductionEnvArg(tail)) {
+            const rest = tail[0] === "remote" ? tail.slice(1) : tail;
+            return {
+              script: resolve(cliDir, "trigger_remote_poll.ts"),
+              cwd: repoRoot,
+              envFile: true,
+              rest,
+            };
+          }
           return {
-            script: resolve(cliDir, "trigger_remote_poll.ts"),
-            cwd: repoRoot,
-            envFile: true,
-            rest,
+            script: resolve(cliDir, "poll_race.ts"),
+            cwd: resolve(repoRoot, "server"),
+            rest: tail,
           };
-        }
-        return {
-          script: resolve(cliDir, "poll_race.ts"),
-          cwd: resolve(repoRoot, "server"),
-          rest: tail,
-        };
+        case "discover":
+          return {
+            script: resolve(cliDir, "emit_discover.ts"),
+            cwd: repoRoot,
+            rest: tail,
+          };
+        default:
+          throw new Error(
+            `Unknown emit subcommand: ${sub ?? "(none)"}. Try: nt emit poll --help | nt emit discover --help`,
+          );
       }
-      throw new Error(`Unknown emit subcommand: ${sub ?? "(none)"}. Try: nt emit poll --help`);
     case "poll": {
       const allArgs = [sub, ...tail].filter((x): x is string => x !== undefined);
       if (sub === "remote" || hasProductionEnvArg(allArgs)) {
