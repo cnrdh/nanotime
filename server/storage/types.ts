@@ -48,7 +48,7 @@ export interface RaceResultRecord {
   finishNs: bigint | null;
   usedNs: bigint | null;
   usedDurationIso: string | null;
-  status: "FIN" | "STARTED" | "DNS" | "DNF" | "DSQ" | "LPD" | "COM" | "UNKNOWN";
+  status: "FIN" | "STARTED" | "DNS" | "DNF" | "DSQ" | "LPD" | "UNKNOWN";
   passes: RacePassRecord[];
   updatedAt: string;
 }

@@ -5,7 +5,7 @@ import type { StorageBackend } from "../storage/types.ts";
 import { computePlannedStartNs } from "../timing/engine.ts";
 import type { Race } from "../types.ts";
 
-const TERMINAL_FLAGS = new Set(["DNS", "DNF", "DSQ", "LPD", "COM"]);
+const TERMINAL_FLAGS = new Set(["DNS", "DNF", "DSQ", "LPD", "FIN", "COM"]);
 
 const isTodayRace = (race: Race): boolean => {
   try {

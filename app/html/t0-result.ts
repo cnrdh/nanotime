@@ -948,10 +948,10 @@ interface ResultRow extends Starter {
   }[];
 }
 
-const EXPLICIT_FLAGS = new Set(["DNS", "DNF", "DSQ", "LPD", "COM"]);
+const EXPLICIT_FLAGS = new Set(["DNS", "DNF", "DSQ", "LPD", "FIN", "COM"]);
 
 const formatFlagLabel = (flag: string, lang: string): string => {
-  if (flag === "COM") return t("common.completed", lang);
+  if (flag === "FIN" || flag === "COM") return t("common.completed", lang);
   return flag;
 };
 

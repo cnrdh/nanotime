@@ -63,7 +63,7 @@ const VALID_FLAGS = new Set<StarterStatusFlag | "CLEAR">([
   "DNF",
   "DSQ",
   "LPD",
-  "COM",
+  "FIN",
   "CLEAR",
 ]);
 
@@ -71,9 +71,9 @@ export const formatFlagCliHelp = (): string =>
   `T0 Racer Status Flag CLI
 
 Usage:
-  nt flag [--race <id>] --bib <n[,n2]> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>] [--env=production]
-  nt flag [--race <id>] --name <text> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>] [--env=production]
-  nt flag [--race <id>] --chip <tag[,tag2]> [--set <DNS|DNF|DSQ|LPD|COM|CLEAR>] [--env=production]
+  nt flag [--race <id>] --bib <n[,n2]> [--set <DNS|DNF|DSQ|LPD|FIN|CLEAR>] [--env=production]
+  nt flag [--race <id>] --name <text> [--set <DNS|DNF|DSQ|LPD|FIN|CLEAR>] [--env=production]
+  nt flag [--race <id>] --chip <tag[,tag2]> [--set <DNS|DNF|DSQ|LPD|FIN|CLEAR>] [--env=production]
   nt flag [--race <id>] --from-eq [--eq-event <id>] [--env=production]
   nt flag [--race <id>] --list [--env=production]
 
@@ -85,7 +85,7 @@ Options:
   --chip, --tag <id[,..]> Emit chip/tag number(s) to inspect or flag (comma-separated or repeated)
   --athlete-id <id[,..]>  Athlete ID(s) to inspect or flag (comma-separated or repeated)
   --get                   Explicitly get/show current flag & status (default when --set is omitted)
-  --set <flag>            Flag to set: DNS | DNF | DSQ | LPD | COM | CLEAR (or NONE/OK/FULLFORT)
+  --set <flag>            Flag to set: DNS | DNF | DSQ | LPD | FIN | CLEAR (or NONE/OK/FULLFORT)
   --force                 Allow --set to update multiple athletes matched by --name
   -y, --yes               Skip interactive confirmation prompt when writing changes
   --from-eq               Ingest DNS/DNF/DSQ/LPD flags from EQ Contestants API (metadata only, no timings)
@@ -116,12 +116,15 @@ const normalizeFlag = (raw: string): StarterStatusFlag | "CLEAR" => {
   const upper = raw.trim().toUpperCase();
   if (upper === "NONE" || upper === "OK" || upper === "RESET") return "CLEAR";
   if (upper === "LAP") return "LPD";
-  if (upper === "COMPLETED" || upper === "FULLFORT" || upper === "FULLFØRT") {
-    return "COM";
+  if (
+    upper === "COM" || upper === "COMPLETED" || upper === "FULLFORT" ||
+    upper === "FULLFØRT"
+  ) {
+    return "FIN";
   }
   if (!VALID_FLAGS.has(upper as StarterStatusFlag | "CLEAR")) {
     throw new Error(
-      `Invalid flag "${raw}". Expected one of: DNS, DNF, DSQ, LPD, COM, CLEAR`,
+      `Invalid flag "${raw}". Expected one of: DNS, DNF, DSQ, LPD, FIN, CLEAR`,
     );
   }
   return upper as StarterStatusFlag | "CLEAR";

@@ -240,7 +240,7 @@ const VALID_FLAGS = new Set<StarterStatusFlag>([
   "DNF",
   "DSQ",
   "LPD",
-  "COM",
+  "FIN",
 ]);
 
 /**
@@ -356,12 +356,15 @@ export const createAppendSignalEventHandler = (
           message: "flag event requires athleteId",
         });
       }
-      const statusVal = body.status === null
+      const rawStatus = body.status === null
         ? null
-        : (String(body.status ?? "").toUpperCase() as StarterStatusFlag);
+        : String(body.status ?? "").trim().toUpperCase();
+      const statusVal = rawStatus === null
+        ? null
+        : ((rawStatus === "COM" ? "FIN" : rawStatus) as StarterStatusFlag);
       if (statusVal !== null && !VALID_FLAGS.has(statusVal)) {
         throw new HTTPException(400, {
-          message: "flag status must be DNS, DNF, DSQ, LPD, COM, or null",
+          message: "flag status must be DNS, DNF, DSQ, LPD, FIN, or null",
         });
       }
       event = { ...base, op: "flag", athleteId, status: statusVal };

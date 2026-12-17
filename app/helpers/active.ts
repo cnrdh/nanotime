@@ -1,6 +1,6 @@
 import type { Race, Starter } from "t0/server/types.ts";
 
-const TERMINAL_FLAGS = new Set(["DNS", "DNF", "DSQ", "LPD", "COM"]);
+const TERMINAL_FLAGS = new Set(["DNS", "DNF", "DSQ", "LPD", "FIN", "COM"]);
 
 export interface ActiveCheckRow extends Starter {
   used?: Temporal.Duration | string | null;

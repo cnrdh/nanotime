@@ -481,12 +481,12 @@ export class T0AthleteDialog extends LitElement {
     const stationRows = this.#stationRows;
     const allSignals = td?.allSignals ?? [];
     const status = ath?.status ?? td?.status ?? "";
-    const explicitFlags = new Set(["DNS", "DNF", "DSQ", "LPD", "COM"]);
+    const explicitFlags = new Set(["DNS", "DNF", "DSQ", "LPD", "FIN", "COM"]);
     const resolution = raceResolution(this.#race);
     const displayResult = td?.used
       ? formatDurationAtResolution(td.used, resolution)
       : explicitFlags.has(status)
-      ? (status === "COM" ? t("common.completed", lang) : status)
+      ? (status === "FIN" || status === "COM" ? t("common.completed", lang) : status)
       : "";
 
     const targetTab = racePhaseTab(this.#race);

@@ -128,7 +128,7 @@ export interface Org {
 
 export type OrgMinimal = Pick<Org, "name" | "country">;
 
-export type StarterStatusFlag = "DNS" | "DNF" | "DSQ" | "LPD" | "COM";
+export type StarterStatusFlag = "DNS" | "DNF" | "DSQ" | "LPD" | "FIN";
 
 export interface Starter {
   id: string;

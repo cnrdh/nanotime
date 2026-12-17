@@ -180,7 +180,8 @@ const mapNsfStatus = (
 ): StarterStatusFlag | undefined => {
   const s = (raceStatus ?? "").trim().toUpperCase();
   if (s === "LAP") return "LPD";
-  if (s === "DNS" || s === "DNF" || s === "DSQ" || s === "LPD" || s === "COM") {
+  if (s === "COM") return "FIN";
+  if (s === "DNS" || s === "DNF" || s === "DSQ" || s === "LPD" || s === "FIN") {
     return s;
   }
   switch (statusNum) {

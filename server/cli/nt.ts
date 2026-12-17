@@ -24,7 +24,7 @@ Commands (all default to --env=local; pass --env=production for Cloudflare D1/R2
   nt emit poll [--env=production]       Poll Emit API into local SQLite, or trigger Worker in prod
   nt emit discover <race-id> [opts]     Watch emittiming.cloudapp.net live passes vs startlist tags
   nt wrangler <args...>                 Run Wrangler with repo-local XDG_CONFIG_HOME (.wrangler/xdg)
-  nt flag [--env=production] [opts]     Get or set athlete flags (DNS/DNF/DSQ/LPD/COM)
+  nt flag [--env=production] [opts]     Get or set athlete flags (DNS/DNF/DSQ/LPD/FIN)
   nt prune [--delete --env=production]  Preview & delete out-of-range signals/raw incidents
   nt r2 seed [--env=production]         Seed per-race snapshots to local dir/R2, or EU R2 in prod
   nt d1 export [opts]                   Export local SQLite to D1 SQL dump
