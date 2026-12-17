@@ -3,7 +3,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
 import type { StorageBackend } from "../storage/types.ts";
-import type { Org } from "../types.ts";
+import type { Org, Race } from "../types.ts";
 
 export type AuthRole = "admin" | "operator" | "viewer";
 
@@ -180,6 +180,34 @@ export const canOperateOrg = (
 ): boolean => {
   if (user.role === "admin") return true;
   return isOrgOperator(user.email, org);
+};
+
+export const canOperateRace = async (
+  user: Pick<AuthUser, "email" | "role"> | null | undefined,
+  race: Pick<Race, "orgs"> | null | undefined,
+  storage?: StorageBackend,
+): Promise<boolean> => {
+  if (!user || !race) return false;
+  if (user.role === "admin") return true;
+  for (const rawOrg of race.orgs ?? []) {
+    const org = rawOrg as Partial<Org> | undefined;
+    if (!org) continue;
+    const orgId = typeof org.id === "string" ? org.id.trim() : "";
+    if (orgId && storage) {
+      const stored = await storage.getOrg(orgId);
+      if (stored) {
+        if (canOperateOrg(user, stored)) return true;
+        continue;
+      }
+    }
+    if (
+      Array.isArray(org.operators) &&
+      canOperateOrg(user, { operators: org.operators })
+    ) {
+      return true;
+    }
+  }
+  return false;
 };
 
 export const resolveUserOrgs = async (

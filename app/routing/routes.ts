@@ -40,7 +40,7 @@ export const routes: readonly RouteSpec[] = [
   {
     element: "t0-race",
     matcher: regexRoute(
-      /^\/race\/([^/]+)(?:\/(results|live|startlist|debug))?\/?$/,
+      /^\/race\/([^/]+)(?:\/(results|live|startlist|setup|debug))?\/?$/,
       ["id", "tab"],
     ),
   },
