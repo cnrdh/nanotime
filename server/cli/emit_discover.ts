@@ -5,16 +5,37 @@ import { pathToFileURL } from "node:url";
 import { ndjson } from "../helpers/json.ts";
 import {
   EMITTIMING_BASE_URL,
+  emitTimingRowToIncident,
   type EmitTimingStatusRow,
   type EmitTimingTagRow,
   fetchEmitTimingStatus,
   fetchEmitTimingTags,
 } from "../ingest/emit/emittiming_live.ts";
 import { emitBaseV1 } from "../ingest/emit/incidents_api.ts";
-import { sleep } from "../ingest/emit/poller.ts";
+import {
+  type EmitTransport,
+  FetchEmitTransport,
+  pollEmitIncidents,
+  sleep,
+} from "../ingest/emit/poller.ts";
+import {
+  computePassElapsedSec,
+  guessAndApplyStationsToRace,
+  inferStationRole,
+  medianNumber,
+  type StationObservation,
+  type StationSplitMapping,
+} from "../ingest/emit/station_guess.ts";
 import { SqliteStorage } from "../storage/sqlite.ts";
 import type { StorageBackend } from "../storage/types.ts";
-import type { EmitStation, Race, Starter } from "../types.ts";
+import {
+  buildTagBearerLookup,
+  emitTimerSerials,
+  processIncidentIntoSignals,
+  recomputeRaceResults,
+} from "../timing/engine.ts";
+import { matchStartGateSignalsBatch } from "../timing/start_gate.ts";
+import type { Race, Starter } from "../types.ts";
 import {
   applyEnvSelection,
   type CliEnv,
@@ -28,7 +49,9 @@ export const HELP = `Usage: nt emit discover [race-id] [options]
 
 Watch live Emit passes on emittiming.cloudapp.net and match them against a race
 startlist's emiTag numbers (or explicit --tags) to discover active Emit station
-serials (Y) and post codes (C) in real time.
+serials (Y) and post codes (C), guess split-point assignments, and optionally
+ingest passes from BOTH HTML (emittiming.cloudapp.net) and the Emit API
+(api.emit.se) in real time.
 
 Options:
   --race, --race-id <id>   Race ID whose startlist tags to match (or positional)
@@ -42,7 +65,12 @@ Options:
   --max-polls <n>          Stop after N polls (default: unlimited unless --once)
   --once                   Run a single poll and print summary
   --no-status              Skip fetching status.php online station metadata
-  --attach                 Merge discovered Emit stations into local race.timers
+  --attach                 Immediately attach discovered Emit stations (via Emit
+                           API) to local race.timers and map splits in race.groups
+  --ingest                 Ingest matched HTML tags.php passes into local storage
+  --poll                   Automatically poll api.emit.se for each discovered station
+  --match-start-gate       Match BP start-gate pulses while --poll is active
+  --live                   All-in-one: --attach --ingest --poll --match-start-gate
   --base-url <url>         Override emittiming URL (default: ${EMITTIMING_BASE_URL})
   --env <env>              Target environment for race lookup: local | production
   --d1 <name>              Cloudflare D1 database name for prod (default: nanotime)
@@ -51,7 +79,7 @@ Options:
   -h, --help               Show this help
 
 Examples:
-  nt emit discover 01m9zqa0b2t4059d5ynjw670w1
+  nt emit discover 01m9zqa0b2t4059d5ynjw670w1 --live
   nt emit discover --race 01m9zqa0b2t4059d5ynjw670w1 --attach
   nt emit discover --tags 4233292 --all-dates --once
 `;
@@ -68,6 +96,9 @@ export interface EmitDiscoverOpts {
   once: boolean;
   includeStatus: boolean;
   attach: boolean;
+  ingest: boolean;
+  poll: boolean;
+  matchStartGate: boolean;
   baseUrl: string;
   env: CliEnv;
   sqlite: string;
@@ -106,6 +137,9 @@ export const parseEmitDiscoverArgs = (argv: string[]): EmitDiscoverOpts => {
     once: false,
     includeStatus: true,
     attach: false,
+    ingest: false,
+    poll: false,
+    matchStartGate: false,
     baseUrl: EMITTIMING_BASE_URL,
     env: "local",
     sqlite: DEFAULT_SQLITE,
@@ -195,6 +229,21 @@ export const parseEmitDiscoverArgs = (argv: string[]): EmitDiscoverOpts => {
       case "--attach":
         opts.attach = true;
         break;
+      case "--ingest":
+        opts.ingest = true;
+        break;
+      case "--poll":
+        opts.poll = true;
+        break;
+      case "--match-start-gate":
+        opts.matchStartGate = true;
+        break;
+      case "--live":
+        opts.attach = true;
+        opts.ingest = true;
+        opts.poll = true;
+        opts.matchStartGate = true;
+        break;
       case "--base-url": {
         const val = argv[++i];
         if (!val) throw new Error("Missing value for --base-url");
@@ -239,11 +288,14 @@ export const parseEmitDiscoverArgs = (argv: string[]): EmitDiscoverOpts => {
   if (!opts.raceId && opts.tags.length === 0) {
     throw new Error("Provide a --race <id> and/or --tags <t1,t2,...>");
   }
-  if (opts.attach && !opts.raceId) {
-    throw new Error("--attach requires --race <id>");
+  const mutatesLocalRace = opts.attach || opts.ingest || opts.poll;
+  if (mutatesLocalRace && !opts.raceId) {
+    throw new Error("--attach / --ingest / --poll / --live requires --race <id>");
   }
-  if (opts.attach && opts.env === "production") {
-    throw new Error("--attach only modifies local SQLite (omit --env=production)");
+  if (mutatesLocalRace && opts.env === "production") {
+    throw new Error(
+      "--attach / --ingest / --poll / --live only modifies local SQLite (omit --env=production)",
+    );
   }
 
   return opts;
@@ -261,13 +313,16 @@ export interface TagOwner {
 export interface DiscoveredStation {
   serial: number;
   code: number | null;
-  role: "finish" | "pass";
+  role: "start" | "pass" | "finish";
   hits: number;
   uniqueAthletes: number;
   firstPassTime: string;
   lastPassTime: string;
   firstServerTime: string;
   lastServerTime: string;
+  medianElapsedSec?: number | null;
+  guessedSplit?: string;
+  estimatedKm?: number | null;
   online?: boolean;
   tagsToday?: number;
   firmware?: string;
@@ -281,23 +336,39 @@ export interface EmitDiscoverSummary {
   matchedPasses: number;
   polls: number;
   attachedSerials: number[];
+  htmlSignalsInserted: number;
+  apiIncidentsInserted: number;
+  apiSignalsInserted: number;
+  apiGateSignalsInserted: number;
+  apiPolledSerials: number[];
   stations: DiscoveredStation[];
 }
 
 export interface EmitDiscoverDeps {
   storage?: StorageBackend;
   fetchFn?: typeof fetch;
+  emitTransport?: EmitTransport;
   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
   today?: string;
   log?: (line: string) => void;
 }
 
-const inferStationRole = (code: number | null): "finish" | "pass" =>
-  code === 248 || code === 250 ? "finish" : "pass";
-
 const formatOwnerLabel = (owner: TagOwner): string =>
   owner.bib !== undefined ? `#${owner.bib} ${owner.name}` : owner.name;
+
+const formatElapsedMmSs = (sec: number | null | undefined): string => {
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return "-";
+  const neg = sec < 0 ? "-" : "";
+  const total = Math.round(Math.abs(sec));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${neg}${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${neg}${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+};
 
 const extractStarterTags = (starter: Starter): number[] => {
   const raw = new Set<string>();
@@ -366,43 +437,19 @@ export const attachDiscoveredStationsToRace = async (
   race: Race,
   stations: readonly DiscoveredStation[],
 ): Promise<number[]> => {
-  const existingSerials = new Set<number>();
-  const existingIds = new Set<string>();
-  for (const t of race.timers ?? []) {
-    existingIds.add(t.id);
-    if ("serial" in t && typeof (t as EmitStation).serial === "number") {
-      existingSerials.add((t as EmitStation).serial);
-    }
+  const observations: StationObservation[] = stations.map((st) => ({
+    serial: st.serial,
+    code: st.code,
+    role: st.role,
+    medianElapsedSec: st.medianElapsedSec ?? null,
+    hits: st.hits,
+    uniqueAthletes: st.uniqueAthletes,
+  }));
+  const applied = guessAndApplyStationsToRace(race, observations);
+  if (applied.changed) {
+    await storage.saveRace(applied.race);
   }
-
-  const added: number[] = [];
-  const nextTimers = [...(race.timers ?? [])];
-
-  for (const st of stations) {
-    if (existingSerials.has(st.serial) || existingIds.has(String(st.serial))) {
-      continue;
-    }
-    const code = st.code ?? 0;
-    const role = inferStationRole(st.code);
-    const timer: EmitStation = {
-      id: String(st.serial),
-      type: "emit",
-      name: role === "finish" ? "Mål" : `Emit ${st.serial} (C${code})`,
-      serial: st.serial,
-      code,
-      role,
-      via: emitBaseV1,
-      ...(role === "finish" ? { required: true } : {}),
-    };
-    nextTimers.push(timer);
-    existingSerials.add(st.serial);
-    added.push(st.serial);
-  }
-
-  if (added.length > 0) {
-    await storage.saveRace({ ...race, timers: nextTimers });
-  }
-  return added;
+  return applied.attachedSerials;
 };
 
 const formatDateAndPassTime = (serverTime: string, passTime: string): string => {
@@ -418,11 +465,12 @@ const formatSummaryTable = (summary: EmitDiscoverSummary): string => {
     return "No matching Emit stations discovered yet.";
   }
   const timeColWidth = 23;
+  const splitColWidth = 18;
   const lines: string[] = [
     "",
     `Discovered ${summary.stations.length} Emit station(s) from ${summary.matchedPasses} matching pass(es):`,
-    `${"SERIAL".padEnd(10)} | ${"CODE".padStart(4)} | ${"ROLE".padEnd(6)} | ${"HITS".padStart(4)} | ${"ATH".padStart(3)} | ${"FIRST".padEnd(timeColWidth)} | ${"LAST".padEnd(timeColWidth)} | ${"STATUS".padEnd(7)} | SAMPLE`,
-    `${"-".repeat(10)}-+-${"-".repeat(4)}-+-${"-".repeat(6)}-+-${"-".repeat(4)}-+-${"-".repeat(3)}-+-${"-".repeat(timeColWidth)}-+-${"-".repeat(timeColWidth)}-+-${"-".repeat(7)}-+-${"-".repeat(28)}`,
+    `${"SERIAL".padEnd(10)} | ${"CODE".padStart(4)} | ${"ROLE".padEnd(6)} | ${"SPLIT".padEnd(splitColWidth)} | ${"HITS".padStart(4)} | ${"ATH".padStart(3)} | ${"FIRST".padEnd(timeColWidth)} | ${"LAST".padEnd(timeColWidth)} | ${"STATUS".padEnd(7)} | SAMPLE`,
+    `${"-".repeat(10)}-+-${"-".repeat(4)}-+-${"-".repeat(6)}-+-${"-".repeat(splitColWidth)}-+-${"-".repeat(4)}-+-${"-".repeat(3)}-+-${"-".repeat(timeColWidth)}-+-${"-".repeat(timeColWidth)}-+-${"-".repeat(7)}-+-${"-".repeat(28)}`,
   ];
 
   for (const s of summary.stations) {
@@ -433,8 +481,12 @@ const formatSummaryTable = (summary: EmitDiscoverSummary): string => {
       : "-";
     const first = formatDateAndPassTime(s.firstServerTime, s.firstPassTime);
     const last = formatDateAndPassTime(s.lastServerTime, s.lastPassTime);
+    const med = formatElapsedMmSs(s.medianElapsedSec);
+    const splitLabel = s.guessedSplit
+      ? (med !== "-" ? `${s.guessedSplit} (${med})` : s.guessedSplit)
+      : med;
     lines.push(
-      `${String(s.serial).padEnd(10)} | ${String(s.code ?? "-").padStart(4)} | ${s.role.padEnd(6)} | ${String(s.hits).padStart(4)} | ${String(s.uniqueAthletes).padStart(3)} | ${first.padEnd(timeColWidth)} | ${last.padEnd(timeColWidth)} | ${status.padEnd(7)} | ${s.samples.join(", ")}`,
+      `${String(s.serial).padEnd(10)} | ${String(s.code ?? "-").padStart(4)} | ${s.role.padEnd(6)} | ${splitLabel.slice(0, splitColWidth).padEnd(splitColWidth)} | ${String(s.hits).padStart(4)} | ${String(s.uniqueAthletes).padStart(3)} | ${first.padEnd(timeColWidth)} | ${last.padEnd(timeColWidth)} | ${status.padEnd(7)} | ${s.samples.join(", ")}`,
     );
   }
 
@@ -450,7 +502,17 @@ const formatSummaryTable = (summary: EmitDiscoverSummary): string => {
   }
   if (summary.attachedSerials.length > 0) {
     lines.push(
-      `Attached ${summary.attachedSerials.length} new station(s) to race ${summary.raceId}: ${summary.attachedSerials.join(", ")}`,
+      `Attached ${summary.attachedSerials.length} new station(s) to race ${summary.raceId} (via ${emitBaseV1}): ${summary.attachedSerials.join(", ")}`,
+    );
+  }
+  if (
+    summary.htmlSignalsInserted > 0 ||
+    summary.apiIncidentsInserted > 0 ||
+    summary.apiSignalsInserted > 0 ||
+    summary.apiGateSignalsInserted > 0
+  ) {
+    lines.push(
+      `Ingested: HTML +${summary.htmlSignalsInserted} tag signal(s) | Emit API +${summary.apiIncidentsInserted} incident(s), +${summary.apiSignalsInserted} tag, +${summary.apiGateSignalsInserted} gate`,
     );
   }
   return lines.join("\n");
@@ -461,13 +523,16 @@ export const runEmitDiscover = async (
   deps: EmitDiscoverDeps = {},
 ): Promise<EmitDiscoverSummary> => {
   const fetchFn = deps.fetchFn ?? globalThis.fetch;
+  const emitTransport = deps.emitTransport ?? new FetchEmitTransport(fetchFn);
   const sleepFn = deps.sleepFn ?? sleep;
   const log = deps.log ?? ((line: string) => console.log(line));
   const today = deps.today ?? Temporal.Now.plainDateISO().toString();
   const sinceDate = opts.allDates ? undefined : (opts.since ?? today);
 
   const loaded = await loadRaceAndStarters(opts, deps.storage);
-  const { race, starters, storage, ownsStorage } = loaded;
+  const { starters, storage, ownsStorage } = loaded;
+  let currentRace: Race | undefined = loaded.race;
+  const timeZone = currentRace?.active?.timeZone || "Europe/Oslo";
 
   try {
     const tagMap = new Map<number, TagOwner>();
@@ -499,9 +564,13 @@ export const runEmitDiscover = async (
 
     if (tagMap.size === 0) {
       throw new Error(
-        `No numeric tags found${race ? ` for race ${race.id} (${starters.length} starters)` : ""}. Pass --tags <t1,t2,...> or enrich startlist tags first.`,
+        `No numeric tags found${currentRace ? ` for race ${currentRace.id} (${starters.length} starters)` : ""}. Pass --tags <t1,t2,...> or enrich startlist tags first.`,
       );
     }
+
+    const tagBearers = currentRace && storage && (opts.ingest || opts.poll)
+      ? await buildTagBearerLookup(storage, currentRace.id)
+      : undefined;
 
     const allWatchedTags = [...tagMap.keys()];
     const useQueryTags = opts.queryTags ??
@@ -509,8 +578,8 @@ export const runEmitDiscover = async (
 
     if (!opts.asJson) {
       log(`Discovering Emit stations via ${opts.baseUrl}`);
-      if (race) {
-        log(`  Race:   ${race.id} (${race.name})`);
+      if (currentRace) {
+        log(`  Race:   ${currentRace.id} (${currentRace.name})`);
         log(
           `  Tags:   ${tagMap.size} tag(s) across ${startersWithTags}/${starters.length} starters` +
             (opts.tags.length > 0 ? ` (+${opts.tags.length} manual)` : ""),
@@ -518,15 +587,17 @@ export const runEmitDiscover = async (
       } else {
         log(`  Tags:   ${allWatchedTags.join(", ")}`);
       }
-      log(
-        `  Mode:   ${
-          useQueryTags
-            ? `POST tags.php (N=${allWatchedTags.length} tag(s))`
-            : "live global stream (GET tags.php)"
-        }${opts.once ? ", once" : `, every ${opts.intervalMs} ms`}${
-          sinceDate ? `, since ${sinceDate}` : ", all dates"
-        }`,
-      );
+      const modeFlags = [
+        useQueryTags
+          ? `POST tags.php (N=${allWatchedTags.length} tag(s))`
+          : "live global stream (GET tags.php)",
+        opts.once ? "once" : `every ${opts.intervalMs} ms`,
+        sinceDate ? `since ${sinceDate}` : "all dates",
+        ...(opts.attach ? ["auto-attach"] : []),
+        ...(opts.ingest ? ["html-ingest"] : []),
+        ...(opts.poll ? [`api-poll(${emitBaseV1})`] : []),
+      ];
+      log(`  Mode:   ${modeFlags.join(", ")}`);
       if (useQueryTags && allWatchedTags.length > 50) {
         log(
           `  Note:   --query-tags with ${allWatchedTags.length} tags can be slow on emittiming's server; omit --query-tags for fast live stream matching.`,
@@ -544,16 +615,235 @@ export const runEmitDiscover = async (
       hits: number;
       athletes: Set<string>;
       samples: string[];
+      elapsedSamples: number[];
+      /** Per-athlete elapsed seconds at this station (debounced >=30s) for multi-lap split detection. */
+      elapsedByOwner: Map<string, number[]>;
       firstPassTime: string;
       lastPassTime: string;
       firstServerTime: string;
       lastServerTime: string;
     }
     const stations = new Map<number, StationAccum>();
+    const mappingBySerial = new Map<number, StationSplitMapping>();
+    const attachedSerialSet = new Set<number>();
 
     let matchedPasses = 0;
     let polls = 0;
+    let htmlSignalsInserted = 0;
+    let apiIncidentsInserted = 0;
+    let apiSignalsInserted = 0;
+    let apiGateSignalsInserted = 0;
     const maxPolls = opts.once ? 1 : opts.maxPolls;
+
+    // Serialized write queue so concurrent HTML ingest, live attach, and Emit API
+    // pollers never contend on SQLite writes or race metadata updates.
+    let workChain: Promise<void> = Promise.resolve();
+    const enqueueWork = <T>(fn: () => Promise<T>): Promise<T> => {
+      const next = workChain.then(fn, fn);
+      workChain = next.then(() => undefined, () => undefined);
+      return next;
+    };
+
+    const buildObservations = (): StationObservation[] => {
+      const out: StationObservation[] = [];
+      for (const acc of stations.values()) {
+        const stInfo = statusBySerial.get(acc.serial);
+        const code = acc.code ?? stInfo?.code ?? null;
+        const baseRole = inferStationRole(code, medianNumber(acc.elapsedSamples));
+
+        // For pass stations passed on multiple laps (e.g. 2x5km), emit one
+        // observation per lap index so the same serial maps to each lap's split.
+        const lapBuckets: number[][] = [];
+        if (baseRole === "pass") {
+          for (const times of acc.elapsedByOwner.values()) {
+            const sorted = [...times].sort((a, b) => a - b);
+            sorted.forEach((sec, lapIdx) => {
+              if (!lapBuckets[lapIdx]) lapBuckets[lapIdx] = [];
+              lapBuckets[lapIdx].push(sec);
+            });
+          }
+        }
+
+        if (lapBuckets.length > 1) {
+          lapBuckets.forEach((bucket, lapIdx) => {
+            out.push({
+              serial: acc.serial,
+              code,
+              role: baseRole,
+              lap: lapIdx,
+              medianElapsedSec: medianNumber(bucket),
+              hits: bucket.length,
+              uniqueAthletes: bucket.length,
+            });
+          });
+        } else {
+          const med = lapBuckets.length === 1
+            ? medianNumber(lapBuckets[0])
+            : medianNumber(acc.elapsedSamples);
+          out.push({
+            serial: acc.serial,
+            code,
+            role: inferStationRole(code, med),
+            lap: 0,
+            medianElapsedSec: med,
+            hits: acc.hits,
+            uniqueAthletes: acc.athletes.size,
+          });
+        }
+      }
+      return out;
+    };
+
+    // Background Emit API pollers (one per discovered/existing Emit serial)
+    const pollerAbort = new AbortController();
+    const onExternalAbort = () => pollerAbort.abort();
+    if (deps.signal) {
+      if (deps.signal.aborted) pollerAbort.abort();
+      else deps.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+    const polledSerials = new Set<number>();
+    const activePollTasks: Promise<void>[] = [];
+
+    let raceMinDate = sinceDate;
+    if (!raceMinDate && currentRace?.active?.from) {
+      try {
+        raceMinDate = Temporal.ZonedDateTime.from(String(currentRace.active.from))
+          .withTimeZone(timeZone)
+          .toPlainDate()
+          .toString();
+      } catch {
+        // ignore unparseable active.from
+      }
+    }
+
+    const startApiPollerForSerial = (serial: number) => {
+      if (!opts.poll || !currentRace || !storage) return;
+      if (polledSerials.has(serial)) return;
+      polledSerials.add(serial);
+
+      const pollOnceOnly = opts.once || maxPolls !== undefined;
+      if (!opts.asJson) {
+        log(`  [api] starting ${emitBaseV1}/incidents/${serial}${pollOnceOnly ? " (once)" : ""}`);
+      }
+
+      const task = pollEmitIncidents({
+        serial,
+        storage,
+        transport: emitTransport,
+        from: raceMinDate,
+        once: pollOnceOnly,
+        initialWaitMs: Math.max(500, opts.intervalMs),
+        maxWaitMs: Math.max(5000, opts.intervalMs * 4),
+        signal: pollerAbort.signal,
+        sleepFn,
+        onError: (err) => {
+          if (pollerAbort.signal.aborted) return;
+          if (!opts.asJson) {
+            log(
+              `  [api warn Y=${serial}] ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        },
+        onIncident: ({ incident, inserted: incInserted }) =>
+          enqueueWork(async () => {
+            if (incInserted) apiIncidentsInserted++;
+            if (!currentRace || !storage) return;
+            const outcome = await processIncidentIntoSignals({
+              race: currentRace,
+              incident,
+              storage,
+              tagBearers,
+            });
+            if (outcome.kind === "tag" && outcome.inserted) {
+              apiSignalsInserted++;
+            } else if (outcome.kind === "gate" && outcome.inserted) {
+              apiGateSignalsInserted++;
+              if (opts.matchStartGate) {
+                const batch = await matchStartGateSignalsBatch({
+                  race: currentRace,
+                  storage,
+                  signals: [outcome.signal],
+                });
+                for (const item of batch.results) {
+                  if (
+                    item.outcome.status === "matched" &&
+                    item.outcome.starter &&
+                    tagBearers
+                  ) {
+                    const updatedStarter = item.outcome.starter;
+                    for (const tag of new Set(updatedStarter.tags ?? [])) {
+                      const list = tagBearers.get(String(tag));
+                      if (list) {
+                        const idx = list.findIndex((a) => a.id === updatedStarter.id);
+                        if (idx >= 0) list[idx] = updatedStarter;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }),
+      })
+        .then(() => undefined)
+        .catch((err) => {
+          if (pollerAbort.signal.aborted) return;
+          if (!opts.asJson) {
+            log(
+              `  [api err Y=${serial}] ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        });
+
+      activePollTasks.push(task);
+    };
+
+    const syncRaceAndPollers = async () => {
+      const observations = buildObservations();
+      if (observations.length === 0) return;
+
+      if (currentRace) {
+        const applied = guessAndApplyStationsToRace(currentRace, observations);
+        for (const m of applied.mappings) {
+          mappingBySerial.set(m.serial, m);
+        }
+
+        if (opts.attach && storage && applied.changed) {
+          await enqueueWork(async () => {
+            if (!currentRace) return;
+            const latest = guessAndApplyStationsToRace(
+              currentRace,
+              buildObservations(),
+            );
+            for (const m of latest.mappings) {
+              mappingBySerial.set(m.serial, m);
+            }
+            if (!latest.changed) return;
+            currentRace = latest.race;
+            await storage.saveRace(currentRace);
+            for (const s of latest.attachedSerials) {
+              attachedSerialSet.add(s);
+            }
+            if (!opts.asJson) {
+              for (const m of latest.mappings) {
+                const med = formatElapsedMmSs(m.medianElapsedSec);
+                log(
+                  `  [attach] Y=${m.serial} (C${m.code}) -> ${m.name} [${m.role}${med !== "-" ? `, med ${med}` : ""}] via ${m.via}`,
+                );
+              }
+            }
+            if (opts.ingest || opts.poll) {
+              await recomputeRaceResults(currentRace, storage);
+            }
+          });
+        }
+
+        if (opts.poll) {
+          for (const obs of observations) {
+            startApiPollerForSerial(obs.serial);
+          }
+        }
+      }
+    };
 
     const refreshStatus = async () => {
       if (!opts.includeStatus) return;
@@ -577,16 +867,16 @@ export const runEmitDiscover = async (
       }
     };
 
-    const recordPass = (row: EmitTimingTagRow) => {
-      if (serialFilter && !serialFilter.has(row.serial)) return;
+    const recordPass = async (row: EmitTimingTagRow): Promise<boolean> => {
+      if (serialFilter && !serialFilter.has(row.serial)) return false;
       const owner = tagMap.get(row.tag);
-      if (!owner) return;
+      if (!owner) return false;
 
       const day = row.serverTime.slice(0, 10);
-      if (sinceDate && day && day < sinceDate) return;
+      if (sinceDate && day && day < sinceDate) return false;
 
       const passKey = `${row.serial}:${row.tag}:${row.passTime}:${row.seq ?? ""}:${row.serverTime}`;
-      if (seenPasses.has(passKey)) return;
+      if (seenPasses.has(passKey)) return false;
       seenPasses.add(passKey);
       matchedPasses++;
 
@@ -600,6 +890,8 @@ export const runEmitDiscover = async (
           hits: 0,
           athletes: new Set(),
           samples: [],
+          elapsedSamples: [],
+          elapsedByOwner: new Map(),
           firstPassTime: row.passTime,
           lastPassTime: row.passTime,
           firstServerTime: row.serverTime,
@@ -613,6 +905,20 @@ export const runEmitDiscover = async (
       if (!acc.athletes.has(ownerLabel)) {
         acc.athletes.add(ownerLabel);
         if (acc.samples.length < 3) acc.samples.push(ownerLabel);
+      }
+      const elapsedSec = computePassElapsedSec(
+        row.passTime,
+        row.serverTime,
+        owner.startplanned,
+        timeZone,
+      );
+      if (elapsedSec !== null) {
+        acc.elapsedSamples.push(elapsedSec);
+        const ownerTimes = acc.elapsedByOwner.get(ownerLabel) ?? [];
+        if (!ownerTimes.some((prev) => Math.abs(prev - elapsedSec) < 30)) {
+          ownerTimes.push(elapsedSec);
+          acc.elapsedByOwner.set(ownerLabel, ownerTimes);
+        }
       }
       if (
         row.serverTime &&
@@ -633,13 +939,31 @@ export const runEmitDiscover = async (
       const code = row.code ?? stInfo?.code ?? acc.code;
       if (acc.code === null && code !== null) acc.code = code;
 
+      if (opts.ingest && currentRace && storage) {
+        const incident = emitTimingRowToIncident(row);
+        if (incident) {
+          await enqueueWork(async () => {
+            if (!currentRace) return;
+            const outcome = await processIncidentIntoSignals({
+              race: currentRace,
+              incident,
+              storage,
+              tagBearers,
+            });
+            if (outcome.kind === "tag" && outcome.inserted) {
+              htmlSignalsInserted++;
+            }
+          });
+        }
+      }
+
       if (opts.asJson) {
         if (isNewStation) {
           ndjson({
             kind: "station",
             serial: row.serial,
             code,
-            role: inferStationRole(code),
+            role: inferStationRole(code, medianNumber(acc.elapsedSamples)),
             online: stInfo?.online,
             tagsToday: stInfo?.tagsToday,
             firstPassTime: row.passTime,
@@ -662,58 +986,106 @@ export const runEmitDiscover = async (
           ? `[NEW Y=${row.serial} C=${code ?? "?"}]`
           : ` pass Y=${row.serial} C=${code ?? "?"} `;
         const tagSuffix = ownerLabel === `tag ${row.tag}` ? "" : ` (tag ${row.tag})`;
+        const elapsedSuffix = elapsedSec !== null
+          ? ` (+${formatElapsedMmSs(elapsedSec)})`
+          : "";
         log(
-          `${prefix}  ${row.passTime.padEnd(12)}  ${ownerLabel}${tagSuffix}  [${row.serverTime}]`,
+          `${prefix}  ${row.passTime.padEnd(12)}  ${ownerLabel}${tagSuffix}${elapsedSuffix}  [${row.serverTime}]`,
         );
       }
+
+      return true;
     };
+
+    // Start Emit API pollers immediately for any Emit stations already attached to race
+    if (opts.poll && currentRace) {
+      for (const existingSerial of emitTimerSerials(currentRace)) {
+        startApiPollerForSerial(existingSerial);
+      }
+    }
 
     await refreshStatus();
 
-    while (!deps.signal?.aborted) {
-      polls++;
-      try {
-        const rows = await fetchEmitTimingTags({
-          tags: useQueryTags ? allWatchedTags : undefined,
-          serials: opts.serials.length > 0 ? opts.serials : undefined,
-          baseUrl: opts.baseUrl,
-          fetchFn,
-          signal: deps.signal,
-        });
-        // Process oldest -> newest within the page so live stream reads chronologically
-        for (let i = rows.length - 1; i >= 0; i--) {
-          recordPass(rows[i]);
+    try {
+      while (!deps.signal?.aborted) {
+        polls++;
+        let hadNewMatches = false;
+        try {
+          const rows = await fetchEmitTimingTags({
+            tags: useQueryTags ? allWatchedTags : undefined,
+            serials: opts.serials.length > 0 ? opts.serials : undefined,
+            baseUrl: opts.baseUrl,
+            fetchFn,
+            signal: deps.signal,
+          });
+          // Process oldest -> newest within the page so live stream reads chronologically
+          for (let i = rows.length - 1; i >= 0; i--) {
+            if (await recordPass(rows[i])) {
+              hadNewMatches = true;
+            }
+          }
+          if (hadNewMatches) {
+            await syncRaceAndPollers();
+          }
+          if (polls > 1 && polls % 10 === 0) {
+            await refreshStatus();
+          }
+        } catch (err) {
+          if (deps.signal?.aborted) break;
+          if (!opts.asJson) {
+            log(
+              `  [warn] poll #${polls} failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
-        if (polls > 1 && polls % 10 === 0) {
-          await refreshStatus();
-        }
-      } catch (err) {
-        if (deps.signal?.aborted) break;
-        if (!opts.asJson) {
-          log(
-            `  [warn] poll #${polls} failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
 
-      if (maxPolls !== undefined && polls >= maxPolls) break;
-      await sleepFn(opts.intervalMs, deps.signal);
+        if (maxPolls !== undefined && polls >= maxPolls) break;
+        await sleepFn(opts.intervalMs, deps.signal);
+      }
+    } finally {
+      const pollOnceOnly = opts.once || maxPolls !== undefined;
+      if (!pollOnceOnly) {
+        pollerAbort.abort();
+      }
+      if (activePollTasks.length > 0) {
+        await Promise.allSettled(activePollTasks);
+      }
+      await workChain;
+      if (deps.signal) {
+        deps.signal.removeEventListener("abort", onExternalAbort);
+      }
+    }
+
+    // Finalize guessed mappings (even when --attach wasn't passed, so summary displays guessed splits)
+    const finalObservations = buildObservations();
+    if (currentRace && finalObservations.length > 0) {
+      const finalGuess = guessAndApplyStationsToRace(
+        currentRace,
+        finalObservations,
+      );
+      for (const m of finalGuess.mappings) {
+        mappingBySerial.set(m.serial, m);
+      }
     }
 
     const discoveredList: DiscoveredStation[] = [...stations.values()]
       .map((acc) => {
         const stInfo = statusBySerial.get(acc.serial);
         const code = acc.code ?? stInfo?.code ?? null;
+        const med = medianNumber(acc.elapsedSamples);
+        const mapped = mappingBySerial.get(acc.serial);
         return {
           serial: acc.serial,
           code,
-          role: inferStationRole(code),
+          role: mapped?.role ?? inferStationRole(code, med),
           hits: acc.hits,
           uniqueAthletes: acc.athletes.size,
           firstPassTime: acc.firstPassTime,
           lastPassTime: acc.lastPassTime,
           firstServerTime: acc.firstServerTime,
           lastServerTime: acc.lastServerTime,
+          medianElapsedSec: med,
+          ...(mapped ? { guessedSplit: mapped.name, estimatedKm: mapped.estimatedKm } : {}),
           ...(stInfo
             ? {
               online: stInfo.online,
@@ -730,22 +1102,18 @@ export const runEmitDiscover = async (
           a.serial - b.serial,
       );
 
-    let attachedSerials: number[] = [];
-    if (opts.attach && race && storage && discoveredList.length > 0) {
-      attachedSerials = await attachDiscoveredStationsToRace(
-        storage,
-        race,
-        discoveredList,
-      );
-    }
-
     const summary: EmitDiscoverSummary = {
-      raceId: race?.id,
-      raceName: race?.name,
+      raceId: currentRace?.id,
+      raceName: currentRace?.name,
       watchedTags: tagMap.size,
       matchedPasses,
       polls,
-      attachedSerials,
+      attachedSerials: [...attachedSerialSet],
+      htmlSignalsInserted,
+      apiIncidentsInserted,
+      apiSignalsInserted,
+      apiGateSignalsInserted,
+      apiPolledSerials: [...polledSerials],
       stations: discoveredList,
     };
 

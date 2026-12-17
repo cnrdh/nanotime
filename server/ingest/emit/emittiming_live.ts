@@ -1,3 +1,5 @@
+import type { EmitIncident } from "./types.ts";
+
 export const EMITTIMING_BASE_URL = "http://emittiming.cloudapp.net";
 
 export interface EmitTimingTagRow {
@@ -201,4 +203,49 @@ export const fetchEmitTimingStatus = async (
   }
   const html = await res.text();
   return parseEmitTimingStatusHtml(html);
+};
+
+/**
+ * Converts a live `emittiming.cloudapp.net/tags.php` HTML pass row into an
+ * `EmitIncident` compatible with `processIncidentIntoSignals()`.
+ *
+ * Because `race_tag_signals` is keyed by `(race_id, tag, timer, seq)` using the
+ * Emit unit's own incident sequence `M`, signals ingested from HTML deduplicate
+ * automatically with canonical `api.emit.se` incidents.
+ */
+export const emitTimingRowToIncident = (
+  row: EmitTimingTagRow,
+): EmitIncident | null => {
+  if (!row.passTime?.trim() || !row.serverTime?.trim()) return null;
+  const seq = row.seq ?? 0;
+  // Positive deterministic synthetic ID (never written to emit_incidents table)
+  const syntheticId = Math.max(
+    1,
+    ((row.serial % 100_000) * 100_000 + (seq % 100_000)) || 1,
+  );
+  const parts = [
+    `!${syntheticId}`,
+    `Y${row.serial}`,
+    `B${row.messageType || "M"}`,
+    `E${row.passTime.trim()}`,
+  ];
+  if (row.elapsed?.trim()) parts.push(`T${row.elapsed.trim()}`);
+  parts.push(`N${row.tag}`);
+  if (row.code !== null && Number.isInteger(row.code)) {
+    parts.push(`C${row.code}`);
+  }
+  parts.push(`M${seq}`);
+  parts.push(`z${row.serverTime.trim()}`);
+
+  return {
+    Id: syntheticId,
+    UnitId: row.serial,
+    MessageType: row.messageType === "P" ? "PortMessage" : "TagPassMessage",
+    OriginalMessage: `${parts.join("\t")}\t`,
+    IncidentTimeStamp: row.passTime.trim(),
+    TransponderNumber: row.tag,
+    PostCode: row.code ?? 0,
+    IncidentNumber: seq,
+    ServerTimeStamp: row.serverTime.trim().replace(" ", "T"),
+  };
 };

@@ -34,6 +34,10 @@ import {
   processIncidentIntoSignals,
 } from "../timing/engine.ts";
 import {
+  guessAndApplyStationsToRace,
+} from "../ingest/emit/station_guess.ts";
+import { emitBaseV1 } from "../ingest/emit/incidents_api.ts";
+import {
   parseOrgCliArgs,
   runOrgCli,
 } from "./org.ts";
@@ -2289,4 +2293,231 @@ test("nt org CLI creates, lists, adds/removes operators in SQLite and production
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
+});
+
+test("guessAndApplyStationsToRace maps multi-lap splits, dual finish, and sets via to Emit API", () => {
+  const race = {
+    id: "race-granasen",
+    name: "Granåsen 2x5km",
+    where: { venue: { name: "Granåsen" } },
+    orgs: [],
+    active: {
+      from: Temporal.ZonedDateTime.from("2026-12-18T09:30:00+01:00[Europe/Oslo]"),
+      until: Temporal.ZonedDateTime.from("2026-12-18T18:00:00+01:00[Europe/Oslo]"),
+      timeZone: "Europe/Oslo",
+    },
+    timers: [
+      { id: "nsf_14", type: "nsftiming", name: "1.4 km", role: "pass" as const, via: "https://live.api.nsftiming.no" },
+      { id: "nsf_20", type: "nsftiming", name: "2.0 km", role: "pass" as const, via: "https://live.api.nsftiming.no" },
+      { id: "nsf_50", type: "nsftiming", name: "5.0 km", role: "pass" as const, via: "https://live.api.nsftiming.no" },
+      { id: "nsf_65", type: "nsftiming", name: "6.5 km", role: "pass" as const, via: "https://live.api.nsftiming.no" },
+      { id: "nsf_fin", type: "nsftiming", name: "Mål", role: "finish" as const, via: "https://live.api.nsftiming.no" },
+    ],
+    groups: [
+      {
+        name: "5km",
+        timers: [
+          { id: "nsf_14", name: "1.4 km", role: "pass", ids: ["nsf_14"], km: 1.4 },
+          { id: "nsf_20", name: "2.0 km", role: "pass", ids: ["nsf_20"], km: 2.0 },
+          { id: "nsf_50", name: "5.0 km", role: "pass", ids: ["nsf_50"], km: 5.0 },
+          { id: "nsf_65", name: "6.5 km", role: "pass", ids: ["nsf_65"], km: 6.5 },
+          { id: "nsf_fin", name: "Mål", role: "finish", ids: ["nsf_fin"], km: 10.3 },
+        ],
+      },
+    ],
+    categories: [],
+  };
+
+  const applied = guessAndApplyStationsToRace(race, [
+    // Station 876400206 passed on Lap 1 (~1.4 km) AND Lap 2 (~6.5 km)
+    { serial: 876400206, code: 70, lap: 0, medianElapsedSec: 250, hits: 10, uniqueAthletes: 10 },
+    { serial: 876400206, code: 70, lap: 1, medianElapsedSec: 1170, hits: 10, uniqueAthletes: 10 },
+    // Station 876400207 passed at 5.0 km lap passage
+    { serial: 876400207, code: 71, lap: 0, medianElapsedSec: 900, hits: 10, uniqueAthletes: 10 },
+    // Dual finish stations (primary C248 + backup C249) at Mål 10.3 km
+    { serial: 876400300, code: 248, lap: 0, medianElapsedSec: 1860, hits: 10, uniqueAthletes: 10 },
+    { serial: 876400301, code: 249, lap: 0, medianElapsedSec: 1861, hits: 10, uniqueAthletes: 10 },
+  ]);
+
+  assertEquals(applied.changed, true);
+  assertEquals(applied.attachedSerials, [876400206, 876400207, 876400300, 876400301]);
+
+  // Every discovered station uses Emit API via (never nsftiming)
+  const emitTimers = applied.race.timers.filter((t) => t.type === "emit");
+  assertEquals(emitTimers.length, 4);
+  for (const t of emitTimers) {
+    assertEquals(t.via, emitBaseV1);
+  }
+  // Matched NSF placeholders were upgraded/removed; unmapped nsf_20 stays until matched
+  assertEquals(applied.race.timers.some((t) => t.id === "nsf_14"), false);
+  assertEquals(applied.race.timers.some((t) => t.id === "nsf_fin"), false);
+  assertEquals(applied.race.timers.some((t) => t.id === "nsf_20"), true);
+
+  // Group splits wire 876400206 into BOTH 1.4 km and 6.5 km, 876400207 into 5.0 km, and dual finish into Mål
+  const gTimers = applied.race.groups![0].timers!;
+  assertEquals(gTimers.find((g) => g.name === "1.4 km")?.ids, ["876400206"]);
+  assertEquals(gTimers.find((g) => g.name === "6.5 km")?.ids, ["876400206"]);
+  assertEquals(gTimers.find((g) => g.name === "5.0 km")?.ids, ["876400207"]);
+  assertEquals(gTimers.find((g) => g.name === "Mål")?.ids, ["876400300", "876400301"]);
+});
+
+test("nt emit discover --live combines HTML tags.php + Emit API polling with deduplication and start-gate matching", async () => {
+  const storage = new InMemoryStorage();
+  await storage.saveRace({
+    id: "race-live-dual",
+    name: "Granåsen Live",
+    where: { venue: { name: "Granåsen" } },
+    orgs: [],
+    active: {
+      from: Temporal.ZonedDateTime.from("2026-12-18T10:00:00+01:00[Europe/Oslo]"),
+      until: Temporal.ZonedDateTime.from("2026-12-18T16:00:00+01:00[Europe/Oslo]"),
+      timeZone: "Europe/Oslo",
+    },
+    timers: [
+      { id: "nsf_14", type: "nsftiming", name: "1.4 km", role: "pass", via: "https://live.api.nsftiming.no" },
+      { id: "nsf_fin", type: "nsftiming", name: "Mål", role: "finish", via: "https://live.api.nsftiming.no" },
+    ],
+    groups: [
+      {
+        name: "5km",
+        timers: [
+          { id: "nsf_14", name: "1.4 km", role: "pass", ids: ["nsf_14"], km: 1.4 },
+          { id: "nsf_fin", name: "Mål", role: "finish", ids: ["nsf_fin"], km: 5.0 },
+        ],
+      },
+    ],
+    categories: [],
+  });
+  await storage.saveRaceAthlete("race-live-dual", {
+    id: "8466964",
+    bib: 532,
+    gn: "Birk",
+    fn: "Helgeland",
+    gender: "m",
+    startplanned: "10:00:00",
+    cat: "Menn junior",
+    group: "5km",
+    tags: ["4348504"],
+  });
+
+  // HTML tags.php has Lap 1 split (seq 12) + Finish (seq 1)
+  const tagsHtml = `<table class="tags_table">
+    <tr><th>Y</th><th>B</th><th>E</th><th>U</th><th>T</th><th>D</th><th>N</th><th>C</th><th>O</th><th>M</th><th>time</th><th>R</th><th>Z</th></tr>
+    <tr>
+      <td><div class="Y">876400300</div></td>
+      <td><div class="B">M</div></td>
+      <td><div class="E">10:15:00.500</div></td>
+      <td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td>
+      <td><div class="N">4348504</div></td>
+      <td><div class="C">248</div></td>
+      <td>&nbsp;</td>
+      <td><div class="M">1</div></td>
+      <td><div class="time">2026-12-18 10:15:01</div></td>
+      <td>&nbsp;</td><td>&nbsp;</td>
+    </tr>
+    <tr>
+      <td><div class="Y">876400206</div></td>
+      <td><div class="B">M</div></td>
+      <td><div class="E">10:04:10.000</div></td>
+      <td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td>
+      <td><div class="N">4348504</div></td>
+      <td><div class="C">70</div></td>
+      <td>&nbsp;</td>
+      <td><div class="M">12</div></td>
+      <td><div class="time">2026-12-18 10:04:11</div></td>
+      <td>&nbsp;</td><td>&nbsp;</td>
+    </tr>
+  </table>`;
+
+  const fetchFn: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/tags.php")) return new Response(tagsHtml, { status: 200 });
+    if (url.endsWith("/status.php")) return new Response("<table></table>", { status: 200 });
+    return new Response("not found", { status: 404 });
+  };
+
+  // Emit API returns:
+  // - For 876400206: the EXACT SAME seq=12 pass (must dedupe!) + an earlier/extra pass seq=13
+  // - For 876400300: BP start gate pulse at 10:00:00.400 (which HTML never has!)
+  const emitTransport: EmitTransport = {
+    async fetchPage(url: string): Promise<EmitIncidentApiV1> {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith("/876400206")) {
+        return {
+          NextRequest: url,
+          Incidents: [
+            {
+              Id: 9001,
+              UnitId: 876400206,
+              MessageType: "TagPassMessage",
+              OriginalMessage: "!9001\tY876400206\tBM\tE10:04:10.000\tN4348504\tC70\tM12\tz2026-12-18 10:04:11\t",
+              IncidentTimeStamp: "10:04:10.000",
+              TransponderNumber: 4348504,
+              PostCode: 70,
+              IncidentNumber: 12,
+              ServerTimeStamp: "2026-12-18T10:04:11",
+            },
+          ],
+        };
+      }
+      if (parsed.pathname.endsWith("/876400300")) {
+        return {
+          NextRequest: url,
+          Incidents: [
+            {
+              Id: 9002,
+              UnitId: 876400300,
+              MessageType: "PortMessage",
+              OriginalMessage: "!9002\tY876400300\tBP\tF0-1 10:00:00.400\tC248\tM1\tz2026-12-18 10:00:00\t",
+              IncidentTimeStamp: "10:00:00.400",
+              PostCode: 248,
+              IncidentNumber: 1,
+              ServerTimeStamp: "2026-12-18T10:00:00",
+            },
+          ],
+        };
+      }
+      return { NextRequest: url, Incidents: [] };
+    },
+  };
+
+  const summary = await runEmitDiscover(
+    parseEmitDiscoverArgs(["race-live-dual", "--live", "--once"]),
+    {
+      storage,
+      fetchFn,
+      emitTransport,
+      sleepFn: async () => {},
+      today: "2026-12-18",
+      log: () => {},
+    },
+  );
+
+  assertEquals(summary.attachedSerials.sort(), [876400206, 876400300]);
+  assertEquals(summary.apiPolledSerials.sort(), [876400206, 876400300]);
+  assertEquals(summary.htmlSignalsInserted, 2);
+  // API seq=12 pass was deduplicated against HTML; only the BP gate pulse was newly inserted as a signal
+  assertEquals(summary.apiIncidentsInserted, 2);
+  assertEquals(summary.apiSignalsInserted, 0);
+  assertEquals(summary.apiGateSignalsInserted, 1);
+
+  // Race timers now point to Emit API (not nsftiming)
+  const race = await storage.getRace("race-live-dual");
+  assertExists(race);
+  for (const t of race.timers) {
+    assertEquals(t.type, "emit");
+    assertEquals(t.via, emitBaseV1);
+  }
+
+  // Athlete has gate start + split 1.4 km + finish Mål
+  const ath = await storage.getRaceAthlete("race-live-dual", "8466964");
+  assertExists(ath?.start);
+  const results = await storage.listRaceResults("race-live-dual");
+  assertEquals(results.length, 1);
+  assertEquals(results[0].status, "FIN");
+  assertEquals(results[0].startSource, "gate");
+  assertEquals(
+    results[0].passes.map((p) => p.name),
+    ["1.4 km", "Mål"],
+  );
 });

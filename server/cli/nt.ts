@@ -43,7 +43,7 @@ Examples:
   nt eq import 85443 --env=production
   nt emit poll --eq-event 85443 --match-start-gate
   nt emit poll --env=production --once
-  nt emit discover 01m9zqa0b2t4059d5ynjw670w1 --attach
+  nt emit discover 01m9zqa0b2t4059d5ynjw670w1 --live
   nt wrangler whoami
   nt wrangler login
   nt flag --race 01m9kc47jfktztms0x6rgpv8h7 --bib 25 --set DNS --env=production
