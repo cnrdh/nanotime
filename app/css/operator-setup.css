@@ -8,7 +8,7 @@ t0-race-setup {
 
 .t0-setup-stack {
   display: grid;
-  gap: 1.15rem;
+  gap: 1.1rem;
   width: 100%;
 }
 
@@ -16,16 +16,6 @@ t0-race-setup {
   display: grid;
   gap: 0.55rem;
   width: 100%;
-}
-
-.t0-setup-group-label {
-  margin: 0;
-  padding-inline: 0.15rem;
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted-foreground);
 }
 
 .t0-switch-card {

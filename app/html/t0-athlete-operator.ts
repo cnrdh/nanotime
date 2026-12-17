@@ -333,7 +333,9 @@ export class T0AthleteOperator extends LitElement {
           <span class="t0-oplive-task-icon">${t0Icon(opts.icon)}</span>
           <span class="t0-oplive-task-meta">
             <span class="t0-oplive-task-title">${opts.title}</span>
-            <span class="t0-oplive-task-summary">${opts.summary}</span>
+            ${opts.summary
+              ? html`<span class="t0-oplive-task-summary mono">${opts.summary}</span>`
+              : null}
           </span>
           <span class="t0-oplive-task-chevron" aria-hidden="true">
             ${isOpen ? "−" : "+"}
@@ -362,11 +364,20 @@ export class T0AthleteOperator extends LitElement {
       machine?.getAthleteAuditEntries(ath.id) ?? [];
 
     const chipsSummary = tags.length > 0
-      ? tags.map((tag) => `#${tag}`).join(", ")
-      : msg.noChips;
+      ? tags.map((tag) => `#${tag}`).join(" · ")
+      : "";
     const startSummary = liveAth.start !== undefined && liveAth.start !== null
       ? formatNsClock(liveAth.start, tz)
-      : (liveAth.startplanned || msg.startPlanned);
+      : (liveAth.startplanned || "");
+    const latestPass = auditEntries.find((e) => !e.voided && e.event.op === "pass");
+    const passSummary = liveAth.finish !== undefined && liveAth.finish !== null
+      ? formatNsClock(liveAth.finish, tz)
+      : latestPass
+      ? formatNsClock(latestPass.event.ns, tz)
+      : "";
+    const auditSummary = auditEntries.length > 0
+      ? `${msg.auditCount(auditEntries.length)} · ${formatNsClock(auditEntries[0].event.ns, tz)}`
+      : "";
 
     return html`
       <section class="t0-oplive-panel" aria-label="${msg.panelTitle}">
@@ -385,7 +396,7 @@ export class T0AthleteOperator extends LitElement {
             task: "flag",
             icon: "flag",
             title: msg.flagTitle,
-            summary: currentStatus ?? msg.flagNone,
+            summary: currentStatus ?? "",
             body: () => html`
               <div class="t0-oplive-flags-grid">
                 ${STATUS_FLAGS.map((flag) =>
@@ -477,7 +488,7 @@ export class T0AthleteOperator extends LitElement {
             task: "pass",
             icon: "activity",
             title: msg.passTitle,
-            summary: msg.passSummary,
+            summary: passSummary,
             body: () => html`
               <form class="t0-oplive-task-form" @submit="${this.#submitPass}">
                 <div class="t0-oplive-form-grid-2">
@@ -643,7 +654,7 @@ export class T0AthleteOperator extends LitElement {
             task: "audit",
             icon: "history",
             title: msg.auditTitle,
-            summary: msg.auditCount(auditEntries.length),
+            summary: auditSummary,
             body: () =>
               auditEntries.length === 0
                 ? html`

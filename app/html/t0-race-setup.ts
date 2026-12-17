@@ -1256,6 +1256,7 @@ export class T0RaceSetup extends LitElement {
     icon: string;
     title: string;
     summary?: string;
+    summaryMono?: boolean;
     hint?: string;
     body: () => unknown;
   }) {
@@ -1281,7 +1282,14 @@ export class T0RaceSetup extends LitElement {
                 : null}
             </span>
             ${opts.summary
-              ? html`<span class="t0-task-summary">${opts.summary}</span>`
+              ? html`
+                <span
+                  class="t0-task-summary${opts.summaryMono ? " mono" : ""}"
+                  title="${opts.summary}"
+                >
+                  ${opts.summary}
+                </span>
+              `
               : null}
           </span>
           <span class="t0-task-chevron" aria-hidden="true">
@@ -1298,6 +1306,7 @@ export class T0RaceSetup extends LitElement {
   override render() {
     if (!this.race?.id) return null;
     const lang = this.context?.lang ?? "nb";
+    const isNo = lang === "nb" || lang === "nn" || lang === "no";
     const msg = copy(lang);
     const stationMeta = computeCanonicalStationIds(this.#stations);
     const canonicalIds = stationMeta.ids;
@@ -1314,18 +1323,94 @@ export class T0RaceSetup extends LitElement {
       resolutionChoices.sort((a, b) => a - b);
     }
 
-    const athleteCount = this.race.athletes?.length ?? 0;
-    const totalSplits = this.#courses.reduce((n, c) => n + c.splits.length, 0);
+    const athletes = this.race.athletes ?? [];
+    const athleteCount = athletes.length;
+    const classCount = new Set(athletes.map((a) => a.cat).filter(Boolean)).size;
+    const chipCount = athletes.filter(
+      (a) => (a.tags?.length ?? 0) > 0 || Boolean(a.tag1),
+    ).length;
+    const athletesSummary = athleteCount > 0
+      ? [
+        `${athleteCount} ${isNo ? "deltakere" : "starters"}`,
+        classCount > 0 ? `${classCount} ${isNo ? "klasser" : "classes"}` : "",
+        chipCount > 0 ? `${chipCount} emiTag` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ")
+      : "";
+
     const whereSummary = [this.#venue.trim(), this.#name.trim()]
       .filter(Boolean)
       .join(" · ");
-    const whenSummary = [
-      this.#fromDate,
-      this.#fromTime ? this.#fromTime.slice(0, 5) : "",
-      this.#timeZone,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+
+    const fromClock = this.#fromTime ? this.#fromTime.slice(0, 5) : "";
+    const untilClock = this.#untilTime ? this.#untilTime.slice(0, 5) : "";
+    const dateRange = this.#fromDate && this.#untilDate && this.#untilDate !== this.#fromDate
+      ? `${this.#fromDate} ${fromClock} – ${this.#untilDate} ${untilClock}`.trim()
+      : [
+        this.#fromDate,
+        fromClock && untilClock ? `${fromClock}–${untilClock}` : fromClock,
+      ]
+        .filter(Boolean)
+        .join(" ");
+    const whenSummary = [dateRange, this.#timeZone].filter(Boolean).join(" · ");
+
+    const effectiveLinks = this.#linksCustom
+      ? this.#links
+      : defaultRaceLinks(this.race, lang).map((l) => ({
+        label: l.label ?? "",
+        title: l.title ?? "",
+        href: l.href ?? "",
+      }));
+    const linkLabels = effectiveLinks
+      .map((l) => {
+        const text = l.label.trim() || l.title.trim();
+        if (text) return text;
+        try {
+          return new URL(l.href).host;
+        } catch {
+          return l.href.trim();
+        }
+      })
+      .filter(Boolean);
+    const linksSummary = linkLabels.length > 0
+      ? linkLabels.length <= 4
+        ? linkLabels.join(" · ")
+        : `${linkLabels.slice(0, 4).join(" · ")} · +${linkLabels.length - 4}`
+      : "";
+
+    const stationCodes = this.#stations
+      .map((st) => {
+        const serial = st.serial.trim();
+        const code = st.code.trim();
+        if (serial && code !== "") return `${serial}:${code}`;
+        if (serial) return serial;
+        return st.name.trim() || this.#roleLabel(st.role, msg);
+      })
+      .filter(Boolean);
+    const stationsSummary = stationCodes.length > 0
+      ? stationCodes.length <= 4
+        ? stationCodes.join(" · ")
+        : `${stationCodes.slice(0, 4).join(" · ")} · +${stationCodes.length - 4}`
+      : "";
+
+    const courseLabels = this.#courses
+      .map((c) => {
+        const name = c.name.trim() || msg.courseName;
+        const meta = [
+          c.splits.length > 0 ? `${c.splits.length}` : "",
+          c.rounds ? `${c.rounds}×` : "",
+        ]
+          .filter(Boolean)
+          .join(", ");
+        return meta ? `${name} (${meta})` : name;
+      })
+      .filter(Boolean);
+    const coursesSummary = courseLabels.length > 0
+      ? courseLabels.length <= 4
+        ? courseLabels.join(" · ")
+        : `${courseLabels.slice(0, 4).join(" · ")} · +${courseLabels.length - 4}`
+      : "";
 
     return html`
       <div class="t0-setup-stack">
@@ -1360,16 +1445,14 @@ export class T0RaceSetup extends LitElement {
             : null}
         </section>
 
-        <!-- Group 1: Event -->
+        <!-- Event tasks -->
         <div class="t0-setup-group">
-          <h2 class="t0-setup-group-label">${msg.groupEvent}</h2>
-
           <!-- Manage athletes -->
           ${this.#renderTaskCard({
             task: "athletes",
             icon: "users",
             title: msg.athletesTitle,
-            summary: athleteCount > 0 ? String(athleteCount) : "",
+            summary: athletesSummary,
             body: () => html`
               <div class="t0-setup-actions-bar">
                 <button
@@ -1557,7 +1640,7 @@ export class T0RaceSetup extends LitElement {
             icon: "external-link",
             title: msg.linksTitle,
             hint: msg.linksHint,
-            summary: this.#links.length > 0 ? String(this.#links.length) : "",
+            summary: linksSummary,
             body: () => html`
               <form class="t0-setup-form" @submit="${this.#onSubmitLinks}" novalidate>
                 <div class="t0-setup-actions-bar">
@@ -1703,17 +1786,16 @@ export class T0RaceSetup extends LitElement {
           })}
         </div>
 
-        <!-- Group 2: Timing -->
+        <!-- Timing tasks -->
         <div class="t0-setup-group">
-          <h2 class="t0-setup-group-label">${msg.groupTiming}</h2>
-
           <!-- Setup timer stations -->
           ${this.#renderTaskCard({
             task: "stations",
             icon: "building-broadcast-tower",
             title: msg.stationsTitle,
             hint: msg.stationsHint,
-            summary: this.#stations.length > 0 ? String(this.#stations.length) : "",
+            summary: stationsSummary,
+            summaryMono: true,
             body: () => html`
               <form class="t0-setup-form" @submit="${this.#onSubmit}" novalidate>
                 <div class="t0-setup-actions-bar">
@@ -1734,8 +1816,9 @@ export class T0RaceSetup extends LitElement {
                         const isEditing = this.#editingStationUid === st.uid;
                         const label = st.name.trim() || this.#roleLabel(st.role, msg);
                         const meta = [
-                          st.serial.trim() ? `#${st.serial.trim()}` : "",
-                          st.code.trim() ? `C${st.code.trim()}` : "",
+                          st.serial.trim()
+                            ? `${st.serial.trim()}${st.code.trim() !== "" ? `:${st.code.trim()}` : ""}`
+                            : "",
                           this.#roleLabel(st.role, msg),
                         ]
                           .filter(Boolean)
@@ -1873,9 +1956,7 @@ export class T0RaceSetup extends LitElement {
             icon: "route",
             title: msg.coursesTitle,
             hint: msg.coursesHint,
-            summary: this.#courses.length > 0
-              ? `${this.#courses.length}${totalSplits > 0 ? ` · ${totalSplits}` : ""}`
-              : "",
+            summary: coursesSummary,
             body: () => html`
               <form class="t0-setup-form" @submit="${this.#onSubmit}" novalidate>
                 <div class="t0-setup-actions-bar">
