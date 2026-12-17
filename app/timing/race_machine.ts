@@ -106,8 +106,8 @@ export const inferRacePhase = (
  * — via the exact shared pure `reduceRaceState()` reducer used on the server.
  */
 export class RaceStateMachine {
-  readonly race: Race;
-  readonly timeZone: string;
+  race: Race;
+  timeZone: string;
   phase: RacePhase;
   hydrated = false;
   lastChunkSeq = 0;
@@ -303,6 +303,29 @@ export class RaceStateMachine {
       }
       return false;
     });
+  }
+
+  /** Update race metadata in place without tearing down live polling or subscribers. */
+  updateRace(nextRace: Race): void {
+    const prevPhase = this.phase;
+    this.race = nextRace;
+    this.timeZone = nextRace.active?.timeZone || "Europe/Oslo";
+    this.phase = inferRacePhase(nextRace);
+    this.#hasSignalChunks = Array.isArray(nextRace.signalChunks) &&
+      nextRace.signalChunks.length > 0;
+    this.#reduced = null;
+    this.#reducedVersion = -1;
+    this.#resultsCacheVersion = -1;
+    this.version++;
+    this.rebuildGeneration++;
+    const becameActiveOrLive =
+      (prevPhase === "upcoming" && this.phase !== "upcoming") ||
+      (prevPhase !== "live" && this.phase === "live");
+    if (becameActiveOrLive && this.#fetchers) {
+      this.hydrated = false;
+      this.start(this.#fetchers);
+    }
+    this.#notify();
   }
 
   subscribe(listener: () => void): () => void {

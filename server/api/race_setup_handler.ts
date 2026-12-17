@@ -1,0 +1,751 @@
+import type { Context } from "hono";
+import {
+  publishRaceSnapshots,
+  type R2BucketLike,
+} from "../storage/r2_snapshots.ts";
+import type { StorageBackend } from "../storage/types.ts";
+import type {
+  EmitStation,
+  Group,
+  GroupTimerSpec,
+  Race,
+  RaceFisMetadata,
+  RaceTimingConfig,
+  Timer,
+  Where,
+} from "../types.ts";
+import {
+  assertSameOriginMutation,
+  type AuthConfig,
+  canOperateRace,
+  isValidRaceId,
+  readJsonBodyBounded,
+  readSessionUser,
+} from "./auth.ts";
+
+const MAX_BODY_BYTES = 65_536;
+const MAX_NAME_LEN = 160;
+const VALID_RESOLUTIONS = [
+  1,
+  10,
+  100,
+  1_000,
+  10_000,
+  100_000,
+  1_000_000,
+  10_000_000,
+  100_000_000,
+  1_000_000_000,
+] as const;
+const VALID_RESOLUTION_SET = new Set<number>(VALID_RESOLUTIONS);
+
+const LOCAL_ISO_DT_RE =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?$/;
+
+class ValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ValidationError";
+  }
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const parseTimerRole = (
+  raw: unknown,
+  label: string,
+): Timer["role"] => {
+  if (typeof raw !== "string") {
+    throw new ValidationError(`${label} role must be start, pass, or finish`);
+  }
+  switch (raw) {
+    case "start":
+    case "pass":
+    case "finish":
+      return raw;
+    default:
+      throw new ValidationError(
+        `${label} role must be one of "start", "pass", or "finish"`,
+      );
+  }
+};
+
+const assertValidTimeZone = (raw: unknown): string => {
+  if (typeof raw !== "string") {
+    throw new ValidationError("active.timeZone must be a valid IANA time zone");
+  }
+  const tz = raw.trim();
+  if (!tz || /^[+-]\d/.test(tz)) {
+    throw new ValidationError("active.timeZone must be a valid IANA time zone");
+  }
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    Temporal.PlainDateTime.from("2026-01-01T00:00:00").toZonedDateTime(tz);
+    return tz;
+  } catch {
+    throw new ValidationError(`Invalid IANA time zone: ${tz}`);
+  }
+};
+
+const parseZonedInput = (
+  raw: unknown,
+  timeZone: string,
+  field: string,
+): Temporal.ZonedDateTime => {
+  if (typeof raw !== "string") {
+    throw new ValidationError(`active.${field} must be a date-time string`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new ValidationError(`active.${field} is required`);
+  }
+  try {
+    if (trimmed.includes("[")) {
+      return Temporal.ZonedDateTime.from(trimmed).withTimeZone(timeZone);
+    }
+    if (/(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(trimmed)) {
+      return Temporal.Instant.from(trimmed).toZonedDateTimeISO(timeZone);
+    }
+    if (!LOCAL_ISO_DT_RE.test(trimmed)) {
+      throw new ValidationError(`Invalid active.${field} date-time`);
+    }
+    const normalized = trimmed.replace(" ", "T");
+    return Temporal.PlainDateTime.from(normalized).toZonedDateTime(timeZone);
+  } catch (err) {
+    if (err instanceof ValidationError) throw err;
+    throw new ValidationError(`Invalid active.${field} date-time`);
+  }
+};
+
+const toZonedString = (
+  val:
+    | Temporal.ZonedDateTime
+    | Temporal.ZonedDateTimeLike
+    | string
+    | undefined,
+  timeZone: string,
+): string => {
+  if (!val) return "";
+  if (typeof val === "string") {
+    return val;
+  }
+  if (val instanceof Temporal.ZonedDateTime) {
+    return val.toString();
+  }
+  return Temporal.ZonedDateTime.from({
+    ...val,
+    timeZone: val.timeZone ?? timeZone,
+  }).toString();
+};
+
+export const serializeRaceForApi = (race: Race): Record<string, unknown> => {
+  const timeZone = race.active?.timeZone || "Europe/Oslo";
+  return {
+    ...race,
+    active: {
+      from: toZonedString(race.active?.from, timeZone),
+      until: toZonedString(race.active?.until, timeZone),
+      timeZone,
+    },
+  };
+};
+
+const parseWhereUpdate = (
+  raw: unknown,
+  currentWhere: Where | undefined,
+): Where => {
+  if (!isPlainObject(raw)) {
+    throw new ValidationError("where must be an object");
+  }
+  const baseVenue = currentWhere?.venue ?? { name: "" };
+  if (!("venue" in raw) || raw.venue === undefined) {
+    return {
+      ...currentWhere,
+      venue: { ...baseVenue },
+    };
+  }
+  if (!isPlainObject(raw.venue)) {
+    throw new ValidationError("where.venue must be an object");
+  }
+  const v = raw.venue;
+  let venueName = baseVenue.name ?? "";
+  if (v.name !== undefined) {
+    if (typeof v.name !== "string") {
+      throw new ValidationError("where.venue.name must be a string");
+    }
+    venueName = v.name.trim();
+    if (venueName.length > MAX_NAME_LEN) {
+      throw new ValidationError(
+        `where.venue.name must be at most ${MAX_NAME_LEN} characters`,
+      );
+    }
+  }
+  let venueId = baseVenue.id;
+  if ("id" in v) {
+    if (v.id === null || v.id === undefined) {
+      venueId = undefined;
+    } else if (typeof v.id === "string") {
+      const trimmedId = v.id.trim();
+      venueId = trimmedId || undefined;
+    } else {
+      throw new ValidationError("where.venue.id must be a string");
+    }
+  }
+  return {
+    ...currentWhere,
+    venue: {
+      ...(venueId ? { id: venueId } : {}),
+      name: venueName,
+    },
+  };
+};
+
+const parseTimingUpdate = (
+  raw: unknown,
+  currentTiming: RaceTimingConfig | undefined,
+): RaceTimingConfig | undefined => {
+  if (raw === null) {
+    return undefined;
+  }
+  if (!isPlainObject(raw)) {
+    throw new ValidationError("timing must be an object or null");
+  }
+  if (!("resolution" in raw)) {
+    if (currentTiming?.resolution !== undefined) {
+      return { resolution: currentTiming.resolution };
+    }
+    return undefined;
+  }
+  const res = raw.resolution;
+  if (res === null || res === undefined) {
+    return undefined;
+  }
+  if (
+    typeof res !== "number" ||
+    !Number.isInteger(res) ||
+    !VALID_RESOLUTION_SET.has(res)
+  ) {
+    throw new ValidationError(
+      "timing.resolution must be one of 1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000",
+    );
+  }
+  return { resolution: res };
+};
+
+const parseGroupsUpdate = (raw: unknown): Group[] => {
+  if (!Array.isArray(raw)) {
+    throw new ValidationError("groups must be an array");
+  }
+  return raw.map((item, idx): Group => {
+    if (!isPlainObject(item)) {
+      throw new ValidationError(`groups[${idx}] must be an object`);
+    }
+    if (typeof item.name !== "string" || !item.name.trim()) {
+      throw new ValidationError(`groups[${idx}].name is required`);
+    }
+    const name = item.name.trim();
+    if (name.length > MAX_NAME_LEN) {
+      throw new ValidationError(
+        `groups[${idx}].name must be at most ${MAX_NAME_LEN} characters`,
+      );
+    }
+
+    const group: Group = { name };
+
+    if (item.track !== undefined && item.track !== null) {
+      if (
+        typeof item.track !== "number" ||
+        !Number.isInteger(item.track) ||
+        item.track < 0
+      ) {
+        throw new ValidationError(
+          `groups[${idx}].track must be a non-negative integer`,
+        );
+      }
+      group.track = item.track;
+    }
+
+    if (item.rounds !== undefined && item.rounds !== null) {
+      if (
+        typeof item.rounds !== "number" ||
+        !Number.isInteger(item.rounds) ||
+        item.rounds < 1
+      ) {
+        throw new ValidationError(
+          `groups[${idx}].rounds must be an integer >= 1`,
+        );
+      }
+      group.rounds = item.rounds;
+    }
+
+    if (item.timers !== undefined) {
+      if (!Array.isArray(item.timers)) {
+        throw new ValidationError(`groups[${idx}].timers must be an array`);
+      }
+      group.timers = item.timers.map((specRaw, sIdx): GroupTimerSpec => {
+        if (!isPlainObject(specRaw)) {
+          throw new ValidationError(
+            `groups[${idx}].timers[${sIdx}] must be an object`,
+          );
+        }
+        if (typeof specRaw.name !== "string" || !specRaw.name.trim()) {
+          throw new ValidationError(
+            `groups[${idx}].timers[${sIdx}].name is required`,
+          );
+        }
+        const specName = specRaw.name.trim();
+        if (specName.length > MAX_NAME_LEN) {
+          throw new ValidationError(
+            `groups[${idx}].timers[${sIdx}].name must be at most ${MAX_NAME_LEN} characters`,
+          );
+        }
+        const role = parseTimerRole(
+          specRaw.role,
+          `groups[${idx}].timers[${sIdx}]`,
+        );
+        if (!Array.isArray(specRaw.ids)) {
+          throw new ValidationError(
+            `groups[${idx}].timers[${sIdx}].ids must be an array of strings`,
+          );
+        }
+        const ids: string[] = [];
+        for (let k = 0; k < specRaw.ids.length; k++) {
+          const idVal = specRaw.ids[k];
+          if (typeof idVal !== "string") {
+            throw new ValidationError(
+              `groups[${idx}].timers[${sIdx}].ids[${k}] must be a string`,
+            );
+          }
+          const trimmedId = idVal.trim();
+          if (trimmedId) ids.push(trimmedId);
+        }
+
+        const spec: GroupTimerSpec = {
+          name: specName,
+          role,
+          ids,
+        };
+
+        if (specRaw.id !== undefined && specRaw.id !== null) {
+          if (typeof specRaw.id !== "string" || !specRaw.id.trim()) {
+            throw new ValidationError(
+              `groups[${idx}].timers[${sIdx}].id must be a non-empty string`,
+            );
+          }
+          spec.id = specRaw.id.trim();
+        }
+
+        if (specRaw.km !== undefined && specRaw.km !== null) {
+          if (
+            typeof specRaw.km !== "number" ||
+            !Number.isFinite(specRaw.km) ||
+            specRaw.km < 0
+          ) {
+            throw new ValidationError(
+              `groups[${idx}].timers[${sIdx}].km must be a finite number >= 0`,
+            );
+          }
+          spec.km = specRaw.km;
+        }
+
+        if (specRaw.rule !== undefined && specRaw.rule !== null) {
+          if (typeof specRaw.rule !== "string") {
+            throw new ValidationError(
+              `groups[${idx}].timers[${sIdx}].rule must be a string`,
+            );
+          }
+          const trimmedRule = specRaw.rule.trim();
+          if (trimmedRule) spec.rule = trimmedRule;
+        }
+
+        return spec;
+      });
+    }
+
+    return group;
+  });
+};
+
+const parseTimersUpdate = (raw: unknown): Timer[] => {
+  if (!Array.isArray(raw)) {
+    throw new ValidationError("timers must be an array");
+  }
+
+  type ParsedTimerDraft =
+    | {
+      kind: "emit";
+      explicitId?: string;
+      serial: number;
+      code: number;
+      role: Timer["role"];
+      name?: string;
+      via: string;
+      required?: boolean;
+    }
+    | {
+      kind: "other";
+      id: string;
+      type: string;
+      role: Timer["role"];
+      name?: string;
+      via: string;
+      required?: boolean;
+    };
+
+  const serialCounts = new Map<number, number>();
+  const drafts: ParsedTimerDraft[] = raw.map((item, idx) => {
+    if (!isPlainObject(item)) {
+      throw new ValidationError(`timers[${idx}] must be an object`);
+    }
+
+    const role = parseTimerRole(item.role, `timers[${idx}]`);
+
+    let name: string | undefined;
+    if (item.name !== undefined && item.name !== null) {
+      if (typeof item.name !== "string") {
+        throw new ValidationError(`timers[${idx}].name must be a string`);
+      }
+      const trimmedName = item.name.trim();
+      if (trimmedName.length > MAX_NAME_LEN) {
+        throw new ValidationError(
+          `timers[${idx}].name must be at most ${MAX_NAME_LEN} characters`,
+        );
+      }
+      if (trimmedName) name = trimmedName;
+    }
+
+    let required: boolean | undefined;
+    if (item.required !== undefined) {
+      if (typeof item.required !== "boolean") {
+        throw new ValidationError(`timers[${idx}].required must be a boolean`);
+      }
+      required = item.required;
+    }
+
+    if (item.type !== undefined && item.type !== "emit") {
+      if (typeof item.type !== "string" || !item.type.trim()) {
+        throw new ValidationError(`timers[${idx}].type must be a non-empty string`);
+      }
+      const timerType = item.type.trim();
+      if (typeof item.id !== "string" || !item.id.trim()) {
+        throw new ValidationError(`timers[${idx}].id must be a non-empty string`);
+      }
+      const id = item.id.trim();
+
+      let via = timerType;
+      if (item.via !== undefined && item.via !== null) {
+        if (typeof item.via !== "string" || !item.via.trim()) {
+          throw new ValidationError(
+            `timers[${idx}].via must be a non-empty string`,
+          );
+        }
+        via = item.via.trim();
+      }
+
+      return {
+        kind: "other",
+        id,
+        type: timerType,
+        role,
+        name,
+        via,
+        required,
+      };
+    }
+
+    if (
+      typeof item.serial !== "number" ||
+      !Number.isSafeInteger(item.serial) ||
+      item.serial <= 0
+    ) {
+      throw new ValidationError(
+        `timers[${idx}].serial must be a positive safe integer`,
+      );
+    }
+    if (
+      typeof item.code !== "number" ||
+      !Number.isInteger(item.code) ||
+      item.code < 0 ||
+      item.code > 65_535
+    ) {
+      throw new ValidationError(
+        `timers[${idx}].code must be an integer between 0 and 65535`,
+      );
+    }
+
+    let via = "emittiming";
+    if (item.via !== undefined && item.via !== null) {
+      if (typeof item.via !== "string" || !item.via.trim()) {
+        throw new ValidationError(
+          `timers[${idx}].via must be a non-empty string`,
+        );
+      }
+      via = item.via.trim();
+    }
+
+    let explicitId: string | undefined;
+    if (item.id !== undefined && item.id !== null) {
+      if (typeof item.id !== "string" || !item.id.trim()) {
+        throw new ValidationError(
+          `timers[${idx}].id must be a non-empty string`,
+        );
+      }
+      explicitId = item.id.trim();
+    }
+
+    serialCounts.set(item.serial, (serialCounts.get(item.serial) ?? 0) + 1);
+    return {
+      kind: "emit",
+      explicitId,
+      serial: item.serial,
+      code: item.code,
+      role,
+      name,
+      via,
+      required,
+    };
+  });
+
+  const seenIds = new Set<string>();
+  const seenSerialCodes = new Set<string>();
+  return drafts.map((d, idx): Timer => {
+    if (d.kind === "other") {
+      if (seenIds.has(d.id)) {
+        throw new ValidationError(
+          `Duplicate station id "${d.id}" at timers[${idx}]`,
+        );
+      }
+      seenIds.add(d.id);
+
+      const timer: Timer = {
+        id: d.id,
+        type: d.type,
+        role: d.role,
+        via: d.via,
+      };
+      if (d.name !== undefined) timer.name = d.name;
+      if (d.required !== undefined) timer.required = d.required;
+      return timer;
+    }
+
+    const serialCodeKey = `${d.serial}:${d.code}`;
+    if (seenSerialCodes.has(serialCodeKey)) {
+      throw new ValidationError(
+        `Duplicate station (serial, code) "${serialCodeKey}" at timers[${idx}]`,
+      );
+    }
+    seenSerialCodes.add(serialCodeKey);
+
+    const id = d.explicitId ??
+      ((serialCounts.get(d.serial) ?? 0) > 1
+        ? `${d.serial}:${d.code}`
+        : String(d.serial));
+    if (seenIds.has(id)) {
+      throw new ValidationError(
+        `Duplicate station id "${id}" at timers[${idx}]`,
+      );
+    }
+    seenIds.add(id);
+
+    const station: EmitStation = {
+      id,
+      type: "emit",
+      serial: d.serial,
+      code: d.code,
+      role: d.role,
+      via: d.via,
+    };
+    if (d.name !== undefined) station.name = d.name;
+    if (d.required !== undefined) station.required = d.required;
+    return station;
+  });
+};
+
+const parseFisUpdate = (raw: unknown): RaceFisMetadata | undefined => {
+  if (raw === null) return undefined;
+  if (!isPlainObject(raw)) {
+    throw new ValidationError("fis must be an object or null");
+  }
+  const out: RaceFisMetadata = {};
+  for (const [key, val] of Object.entries(raw)) {
+    if (val === undefined || val === null) continue;
+    switch (key) {
+      case "codex":
+      case "discipline":
+      case "technique":
+      case "airTemp":
+      case "snowTemp":
+      case "td":
+      case "tdNation":
+      case "chiefOfResults": {
+        if (typeof val !== "string") {
+          throw new ValidationError(`fis.${key} must be a string`);
+        }
+        const trimmed = val.trim();
+        if (trimmed.length > MAX_NAME_LEN) {
+          throw new ValidationError(
+            `fis.${key} must be at most ${MAX_NAME_LEN} characters`,
+          );
+        }
+        if (trimmed) out[key] = trimmed;
+        break;
+      }
+      case "hd":
+      case "mc":
+      case "tc": {
+        if (typeof val !== "number" || !Number.isFinite(val)) {
+          throw new ValidationError(`fis.${key} must be a finite number`);
+        }
+        out[key] = val;
+        break;
+      }
+      case "official": {
+        if (typeof val !== "boolean") {
+          throw new ValidationError("fis.official must be a boolean");
+        }
+        out.official = val;
+        break;
+      }
+      default:
+        throw new ValidationError(`Unknown fis field: ${key}`);
+    }
+  }
+  return out;
+};
+
+/**
+ * PATCH /api/race/:id
+ * Updates editable race setup fields (`name`, `where`, `active`, `timing`,
+ * `groups`, `timers`, `fis`) while preserving immutable race fields.
+ */
+export const createRaceSetupHandler = (
+  storage: StorageBackend,
+  authConfig: AuthConfig = {},
+  r2?: R2BucketLike,
+) => {
+  return async (c: Context) => {
+    assertSameOriginMutation(c, { requireJson: true });
+
+    const user = await readSessionUser(c, authConfig, storage);
+    if (!user) {
+      return c.json({ error: "Authentication required" }, 401);
+    }
+
+    const raceId = c.req.param("id");
+    if (!isValidRaceId(raceId)) {
+      return c.json({ error: "Invalid race ID" }, 400);
+    }
+
+    const race = await storage.getRace(raceId);
+    if (!race) {
+      return c.json({ error: "Race not found" }, 404);
+    }
+
+    if (!(await canOperateRace(user, race, storage))) {
+      return c.json(
+        { error: "You do not have operator access to this race" },
+        403,
+      );
+    }
+
+    const body = await readJsonBodyBounded<unknown>(c, MAX_BODY_BYTES);
+    if (!isPlainObject(body)) {
+      return c.json({ error: "Request body must be a JSON object" }, 400);
+    }
+
+    const updated: Race = {
+      ...race,
+      // Explicitly preserve immutable fields
+      id: race.id,
+      orgs: race.orgs,
+      ...(race.signalChunks !== undefined
+        ? { signalChunks: race.signalChunks }
+        : {}),
+      ...(race.eqEventId !== undefined ? { eqEventId: race.eqEventId } : {}),
+      ...(race.dbUrl !== undefined ? { dbUrl: race.dbUrl } : {}),
+      categories: race.categories,
+    };
+
+    try {
+      if ("name" in body && body.name !== undefined) {
+        if (typeof body.name !== "string") {
+          throw new ValidationError("name must be a string");
+        }
+        const trimmedName = body.name.trim();
+        if (!trimmedName || trimmedName.length > MAX_NAME_LEN) {
+          throw new ValidationError(
+            `name is required (1-${MAX_NAME_LEN} characters)`,
+          );
+        }
+        updated.name = trimmedName;
+      }
+
+      if ("where" in body && body.where !== undefined) {
+        updated.where = parseWhereUpdate(body.where, race.where);
+      }
+
+      if ("active" in body && body.active !== undefined) {
+        if (!isPlainObject(body.active)) {
+          throw new ValidationError("active must be an object");
+        }
+        const timeZone = assertValidTimeZone(body.active.timeZone);
+        const fromZdt = parseZonedInput(body.active.from, timeZone, "from");
+        const untilZdt = parseZonedInput(body.active.until, timeZone, "until");
+        if (
+          Temporal.Instant.compare(fromZdt.toInstant(), untilZdt.toInstant()) >
+          0
+        ) {
+          throw new ValidationError("active.from must be <= active.until");
+        }
+        updated.active = {
+          from: fromZdt,
+          until: untilZdt,
+          timeZone,
+        };
+      }
+
+      if ("timing" in body && body.timing !== undefined) {
+        const nextTiming = parseTimingUpdate(body.timing, race.timing);
+        if (nextTiming === undefined) {
+          delete updated.timing;
+        } else {
+          updated.timing = nextTiming;
+        }
+      }
+
+      if ("groups" in body && body.groups !== undefined) {
+        updated.groups = parseGroupsUpdate(body.groups);
+      }
+
+      if ("timers" in body && body.timers !== undefined) {
+        updated.timers = parseTimersUpdate(body.timers);
+      }
+
+      if ("fis" in body && body.fis !== undefined) {
+        const nextFis = parseFisUpdate(body.fis);
+        if (nextFis === undefined) {
+          delete updated.fis;
+        } else {
+          updated.fis = nextFis;
+        }
+      }
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return c.json({ error: err.message }, 400);
+      }
+      throw err;
+    }
+
+    await storage.saveRace(updated);
+
+    if (r2) {
+      await publishRaceSnapshots(updated, storage, r2, {
+        only: ["meta", "times", "live"],
+        persistManifest: false,
+      });
+    }
+
+    return c.json({ ok: true, race: serializeRaceForApi(updated) }, 200);
+  };
+};

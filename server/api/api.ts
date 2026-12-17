@@ -13,6 +13,7 @@ import {
   createRaceCreateHandler,
 } from "./race_create_handler.ts";
 import { createRaceEmitsHandler } from "./race_emits_handler.ts";
+import { createRaceSetupHandler } from "./race_setup_handler.ts";
 import {
   createAddRaceAthletesHandler,
   createDeleteRaceAthleteHandler,
@@ -65,6 +66,7 @@ export const createNanotimeApi = (
       createDeleteRaceAthleteHandler(storage, authConfig, r2),
     )
     .get("/race/:id", createRaceGetHandler(storage))
+    .patch("/race/:id", createRaceSetupHandler(storage, authConfig, r2))
     .get("/emits/:raceid/:serial", createRaceEmitsHandler(storage))
     .get("/athletes/:raceid", createRaceAthletesHandler(storage))
     .get("/times/:raceid/:athleteid?", createTimesHandler(storage))

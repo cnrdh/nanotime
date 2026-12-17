@@ -12,6 +12,6 @@ export const canEditRace = (
   );
   if (userOrgIds.size === 0) return false;
   return (race.orgs ?? []).some(
-    (o) => "id" in o && Boolean(o.id) && userOrgIds.has(o.id),
+    (org) => "id" in org && Boolean(org.id) && userOrgIds.has(org.id),
   );
 };

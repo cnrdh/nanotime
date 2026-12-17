@@ -91,7 +91,9 @@ export class N0App extends LitElement {
     globalThis.addEventListener("message", this.handleAuthMessage);
     if (
       initialMatch?.element === "t0-account" ||
-      initialMatch?.element === "t0-race-new"
+      initialMatch?.element === "t0-race-new" ||
+      (initialMatch?.element === "t0-race" &&
+        initialMatch.params.tab === "setup")
     ) {
       void this.#loadAuth();
     } else if (typeof globalThis.requestIdleCallback === "function") {
@@ -120,23 +122,31 @@ export class N0App extends LitElement {
     }
   };
 
-  async #loadAuth() {
-    try {
-      const res = await fetch("/api/auth/me", { credentials: "same-origin" });
-      if (!res.ok) return;
-      const data = await res.json();
-      this.context = {
-        ...this.context,
-        auth: {
-          loaded: true,
-          authenticated: Boolean(data.authenticated),
-          configured: Boolean(data.configured),
-          user: data.user ?? null,
-        },
-      };
-    } catch {
-      // ignore offline/dev errors
-    }
+  #authLoadPromise: Promise<void> | null = null;
+
+  #loadAuth(): Promise<void> {
+    if (this.#authLoadPromise) return this.#authLoadPromise;
+    this.#authLoadPromise = (async () => {
+      try {
+        const res = await fetch("/api/auth/me", { credentials: "same-origin" });
+        if (!res.ok) return;
+        const data = await res.json();
+        this.context = {
+          ...this.context,
+          auth: {
+            loaded: true,
+            authenticated: Boolean(data.authenticated),
+            configured: Boolean(data.configured),
+            user: data.user ?? null,
+          },
+        };
+      } catch {
+        // ignore offline/dev errors
+      } finally {
+        this.#authLoadPromise = null;
+      }
+    })();
+    return this.#authLoadPromise;
   }
 
   handleLogout = async () => {
@@ -208,6 +218,15 @@ export class N0App extends LitElement {
   };
 
   createAndInjectComponentForUrl(url: URL, push = false) {
+    const match = findRoute(url);
+    if (
+      !this.context.auth?.loaded &&
+      (match?.element === "t0-account" ||
+        match?.element === "t0-race-new" ||
+        (match?.element === "t0-race" && match.params.tab === "setup"))
+    ) {
+      void this.#loadAuth();
+    }
     const component = componentForUrl(url) ?? notFound({ url });
     component.lang = this.lang;
     this.inject(component);
