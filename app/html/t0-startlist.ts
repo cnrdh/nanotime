@@ -15,6 +15,7 @@ import {
 import { byCat, byGroup } from "../helpers/t0api.ts";
 import { raceAthleteHref } from "../helpers/links.ts";
 import { t } from "../helpers/language.ts";
+import { canEditRace } from "../helpers/race_auth.ts";
 import {
   chipCheck,
   compareClassByAge,
@@ -59,6 +60,64 @@ export class T0Startlist extends LitElement {
 
   @state()
   accessor #selectedClub = "";
+
+  @state()
+  accessor #editingStarterId: string | null = null;
+
+  @state()
+  accessor #deletingStarterId: string | null = null;
+
+  @state()
+  accessor #deleteError = "";
+
+  #editorPromise: Promise<typeof import("./t0-startlist-editor.ts")> | null =
+    null;
+
+  #ensureEditorLoaded(): Promise<typeof import("./t0-startlist-editor.ts")> {
+    if (!this.#editorPromise) {
+      this.#editorPromise = import("./t0-startlist-editor.ts");
+    }
+    return this.#editorPromise;
+  }
+
+  #toggleEditStarter = (starter: Starter) => {
+    this.#deleteError = "";
+    this.#editingStarterId =
+      this.#editingStarterId === starter.id ? null : starter.id;
+  };
+
+  #closeEditStarter = () => {
+    this.#editingStarterId = null;
+  };
+
+  async #deleteStarter(starter: Starter) {
+    const raceId = this.race?.id;
+    if (!raceId || this.#deletingStarterId) return;
+    this.#deleteError = "";
+    this.#deletingStarterId = starter.id;
+    try {
+      const mod = await this.#ensureEditorLoaded();
+      const nextAthletes = await mod.deleteRaceStarter(
+        raceId,
+        starter.id,
+        this.race?.athletes ?? [],
+      );
+      if (this.#editingStarterId === starter.id) {
+        this.#editingStarterId = null;
+      }
+      this.dispatchEvent(
+        new CustomEvent("t0-startlist-updated", {
+          bubbles: true,
+          composed: true,
+          detail: { athletes: nextAthletes },
+        }),
+      );
+    } catch (err) {
+      this.#deleteError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.#deletingStarterId = null;
+    }
+  }
 
   get #genderFilter(): "" | "f" | "m" {
     return this.race?.filters?.gender ?? "";
@@ -194,6 +253,10 @@ export class T0Startlist extends LitElement {
       }))).filter((s) => s.athletes.length > 0);
 
     const shownCount = sections.reduce((sum, s) => sum + s.athletes.length, 0);
+    const canEdit = canEditRace(this.context?.auth?.user, race);
+    if (canEdit) {
+      void this.#ensureEditorLoaded();
+    }
 
     const activeFilters: string[] = [];
     if (this.#genderFilter === "f") {
@@ -206,6 +269,22 @@ export class T0Startlist extends LitElement {
     if (this.#selectedClub) activeFilters.push(this.#selectedClub);
 
     return html`
+      ${canEdit
+        ? html`
+          <t0-startlist-editor
+            .race="${race}"
+            .lang="${lang}"
+          ></t0-startlist-editor>
+          ${this.#deleteError
+            ? html`
+              <div class="t0-op-alert" role="alert">
+                <p class="t0-op-alert-title">${this.#deleteError}</p>
+              </div>
+            `
+            : null}
+        `
+        : null}
+
       ${raceSearchBox({
         query: this.#query,
         placeholder: t("search.racersPlaceholder", lang),
@@ -480,6 +559,9 @@ export class T0Startlist extends LitElement {
                       <col class="t0-compact-col-name" />
                       <col class="t0-compact-col-club" />
                       <col class="t0-compact-col-start" />
+                      ${canEdit
+                        ? html`<col class="t0-compact-col-actions" />`
+                        : null}
                     </colgroup>
                     <tbody>
                       ${athletes.map((m, i) =>
@@ -490,6 +572,17 @@ export class T0Startlist extends LitElement {
                           this.#groupBy,
                           this.race?.active?.timeZone ?? "Europe/Oslo",
                           this.race?.id,
+                          canEdit
+                            ? {
+                              race,
+                              isEditing: this.#editingStarterId === m.id,
+                              isDeleting: this.#deletingStarterId === m.id,
+                              onEdit: this.#toggleEditStarter,
+                              onDelete: (s) => void this.#deleteStarter(s),
+                              onEditDone: this.#closeEditStarter,
+                              onEditCancel: this.#closeEditStarter,
+                            }
+                            : undefined,
                         )
                       )}
                     </tbody>
@@ -506,6 +599,17 @@ export class T0Startlist extends LitElement {
                       this.#groupBy,
                       this.race?.active?.timeZone ?? "Europe/Oslo",
                       this.race?.id,
+                      canEdit
+                        ? {
+                          race,
+                          isEditing: this.#editingStarterId === m.id,
+                          isDeleting: this.#deletingStarterId === m.id,
+                          onEdit: this.#toggleEditStarter,
+                          onDelete: (s) => void this.#deleteStarter(s),
+                          onEditDone: this.#closeEditStarter,
+                          onEditCancel: this.#closeEditStarter,
+                        }
+                        : undefined,
                     )
                   )}
                 </div>
@@ -591,6 +695,16 @@ const formatGateDiff = (
   }
 };
 
+interface StartlistOperatorRowOpts {
+  race: T0RaceContext;
+  isEditing: boolean;
+  isDeleting: boolean;
+  onEdit: (starter: Starter) => void;
+  onDelete: (starter: Starter) => void;
+  onEditDone: () => void;
+  onEditCancel: () => void;
+}
+
 const startlistRow = (
   starter: Starter,
   _i: number,
@@ -598,6 +712,7 @@ const startlistRow = (
   groupBy: StartlistGroupBy,
   timeZone = "Europe/Oslo",
   raceId?: string,
+  op?: StartlistOperatorRowOpts,
 ) => {
   const { bib, gn, fn, club, team, country, cat, group, startplanned, start } =
     starter;
@@ -642,7 +757,7 @@ const startlistRow = (
 
   const startTip = gate ? gate.diff : "";
 
-  return html`
+  const card = html`
     <div
       class="t0-athlete-card"
       style="grid-template-columns: 1fr auto;"
@@ -663,21 +778,71 @@ const startlistRow = (
         </span>
         ${subtitle}
       </div>
-      <div
-        class="mono"
-        title="${startTip}"
-        style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.35rem; justify-self: end; font-variant-numeric: tabular-nums;"
-      >
-        ${hh_mm_ss
-          ? html`${
-            t0Icon("clock", {
-              style: `font-size: 0.9rem; color: ${
-                gate ? "var(--color-live)" : "var(--muted-foreground)"
-              }; opacity: ${gate ? "0.9" : "0.65"};`,
-            })
-          }<span class="text-sm sm:text-base">${hh_mm_ss}</span>`
+      <div class="${op ? "t0-op-row-right" : ""}">
+        <div
+          class="mono"
+          title="${startTip}"
+          style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.35rem; justify-self: end; font-variant-numeric: tabular-nums;"
+        >
+          ${hh_mm_ss
+            ? html`${
+              t0Icon("clock", {
+                style: `font-size: 0.9rem; color: ${
+                  gate ? "var(--color-live)" : "var(--muted-foreground)"
+                }; opacity: ${gate ? "0.9" : "0.65"};`,
+              })
+            }<span class="text-sm sm:text-base">${hh_mm_ss}</span>`
+            : null}
+        </div>
+        ${op
+          ? html`
+            <span class="t0-op-row-actions">
+              <button
+                type="button"
+                class="t0-op-btn-secondary"
+                aria-expanded="${op.isEditing}"
+                @click="${(e: Event) => {
+                  e.stopPropagation();
+                  op.onEdit(starter);
+                }}"
+              >
+                ${op.isEditing ? (lang === "nb" ? "Lukk" : "Close") : (lang === "nb" ? "Rediger" : "Edit")}
+              </button>
+              <button
+                type="button"
+                class="t0-op-btn-danger"
+                ?disabled="${op.isDeleting}"
+                @click="${(e: Event) => {
+                  e.stopPropagation();
+                  op.onDelete(starter);
+                }}"
+              >
+                ${op.isDeleting ? "…" : (lang === "nb" ? "Slett" : "Delete")}
+              </button>
+            </span>
+          `
           : null}
       </div>
+    </div>
+  `;
+
+  if (!op) return card;
+
+  return html`
+    <div class="t0-op-card-wrap">
+      ${card}
+      ${op.isEditing
+        ? html`
+          <t0-startlist-editor
+            mode="edit"
+            .starter="${starter}"
+            .race="${op.race}"
+            .lang="${lang}"
+            @t0-edit-done="${op.onEditDone}"
+            @t0-edit-cancel="${op.onEditCancel}"
+          ></t0-startlist-editor>
+        `
+        : null}
     </div>
   `;
 };
@@ -689,6 +854,7 @@ const startlistCompactRow = (
   groupBy: StartlistGroupBy,
   timeZone = "Europe/Oslo",
   raceId?: string,
+  op?: StartlistOperatorRowOpts,
 ) => {
   const { bib, gn, fn, club, team, country, cat, group, startplanned, start } =
     starter;
@@ -745,6 +911,52 @@ const startlistCompactRow = (
           `
           : ""}
       </td>
+      ${op
+        ? html`
+          <td class="t0-col-nowrap" style="text-align: right;">
+            <span class="t0-op-row-actions">
+              <button
+                type="button"
+                class="t0-op-btn-secondary"
+                aria-expanded="${op.isEditing}"
+                @click="${(e: Event) => {
+                  e.stopPropagation();
+                  op.onEdit(starter);
+                }}"
+              >
+                ${op.isEditing ? (lang === "nb" ? "Lukk" : "Close") : (lang === "nb" ? "Rediger" : "Edit")}
+              </button>
+              <button
+                type="button"
+                class="t0-op-btn-danger"
+                ?disabled="${op.isDeleting}"
+                @click="${(e: Event) => {
+                  e.stopPropagation();
+                  op.onDelete(starter);
+                }}"
+              >
+                ${op.isDeleting ? "…" : (lang === "nb" ? "Slett" : "Delete")}
+              </button>
+            </span>
+          </td>
+        `
+        : null}
     </tr>
+    ${op?.isEditing
+      ? html`
+        <tr class="t0-op-inline-edit-row">
+          <td colspan="5">
+            <t0-startlist-editor
+              mode="edit"
+              .starter="${starter}"
+              .race="${op.race}"
+              .lang="${lang}"
+              @t0-edit-done="${op.onEditDone}"
+              @t0-edit-cancel="${op.onEditCancel}"
+            ></t0-startlist-editor>
+          </td>
+        </tr>
+      `
+      : null}
   `;
 };

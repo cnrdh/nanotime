@@ -348,6 +348,12 @@ export class InMemoryStorage implements StorageBackend {
     );
   }
 
+  deleteRaceAthlete(raceId: string, athleteId: string): Promise<boolean> {
+    const raceMap = this.#athletes.get(raceId);
+    if (!raceMap) return Promise.resolve(false);
+    return Promise.resolve(raceMap.delete(athleteId));
+  }
+
   saveIncident(incident: EmitIncident): Promise<{ inserted: boolean }> {
     const { year, month, day } = parseServerDateParts(incident.ServerTimeStamp);
     const key = `${incident.UnitId}:${year}:${month}:${day}:${incident.Id}`;

@@ -435,6 +435,16 @@ export class D1Storage implements StorageBackend {
     );
   }
 
+  async deleteRaceAthlete(raceId: string, athleteId: string): Promise<boolean> {
+    const res = await this.#db
+      .prepare(
+        "DELETE FROM race_athletes WHERE race_id = ? AND athlete_id = ?",
+      )
+      .bind(raceId, athleteId)
+      .run();
+    return Number(res.meta?.changes ?? 0) > 0;
+  }
+
   async saveIncident(incident: EmitIncident): Promise<{ inserted: boolean }> {
     const { year, month, day } = parseServerDateParts(incident.ServerTimeStamp);
     const norm = normalizeIncidentRecord(incident.OriginalMessage, {

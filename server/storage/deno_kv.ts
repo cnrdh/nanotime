@@ -395,6 +395,14 @@ export class DenoKvStorage implements StorageBackend {
     return out;
   }
 
+  async deleteRaceAthlete(raceId: string, athleteId: string): Promise<boolean> {
+    const key: Deno.KvKey = [k0_race_athlete, raceId, athleteId];
+    const existing = await this.#kv.get<Starter>(key);
+    if (!existing.value) return false;
+    await this.#kv.delete(key);
+    return true;
+  }
+
   async saveIncident(incident: EmitIncident): Promise<{ inserted: boolean }> {
     const { year, month, day } = parseServerDateParts(incident.ServerTimeStamp);
     const key: Deno.KvKey = [

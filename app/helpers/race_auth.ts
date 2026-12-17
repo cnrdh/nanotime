@@ -1,0 +1,17 @@
+import type { Race } from "t0/server/types.ts";
+import type { AuthUser } from "../html/context.ts";
+
+export const canEditRace = (
+  user: AuthUser | null | undefined,
+  race: Partial<Pick<Race, "orgs">> | null | undefined,
+): boolean => {
+  if (!user || !race) return false;
+  if (user.role === "admin") return true;
+  const userOrgIds = new Set(
+    (user.orgs ?? []).map((o) => o.id).filter(Boolean),
+  );
+  if (userOrgIds.size === 0) return false;
+  return (race.orgs ?? []).some(
+    (o) => "id" in o && Boolean(o.id) && userOrgIds.has(o.id),
+  );
+};

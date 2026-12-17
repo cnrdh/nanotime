@@ -116,7 +116,7 @@ export class RaceStateMachine {
   /** Incremented whenever retroactive edits or out-of-order passes alter prior event order/contents. */
   rebuildGeneration = 0;
 
-  readonly #initialStarters: readonly Starter[];
+  #initialStarters: readonly Starter[];
   readonly #seenEventIds = new Set<string>();
   readonly #seenChunkNames = new Set<string>();
   readonly #listeners = new Set<() => void>();
@@ -362,6 +362,20 @@ export class RaceStateMachine {
     const applied = this.applySignalEvents(events);
     if (applied > 0) this.#notify();
     return applied;
+  }
+
+  /** Replace the baseline startlist in place and recompute derived views. */
+  updateInitialStarters(starters: Starter[]): void {
+    this.#initialStarters = starters.map((a) => ({
+      ...a,
+      tags: [...(a.tags ?? [])],
+    }));
+    this.#reduced = null;
+    this.#reducedVersion = -1;
+    this.#resultsCacheVersion = -1;
+    this.rebuildGeneration++;
+    this.version++;
+    this.#notify();
   }
 
   applySignalNdjson(text: string): number {

@@ -86,6 +86,14 @@ export class DualStorage implements StorageBackend {
     return this.#primary.listRaceAthletes(raceId, athleteId);
   }
 
+  async deleteRaceAthlete(raceId: string, athleteId: string): Promise<boolean> {
+    const [primaryDeleted] = await Promise.all([
+      this.#primary.deleteRaceAthlete(raceId, athleteId),
+      this.#secondary.deleteRaceAthlete(raceId, athleteId),
+    ]);
+    return primaryDeleted;
+  }
+
   async saveIncident(
     incident: EmitIncident,
   ): Promise<{ inserted: boolean }> {

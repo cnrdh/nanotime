@@ -13,6 +13,11 @@ import {
   createRaceCreateHandler,
 } from "./race_create_handler.ts";
 import { createRaceEmitsHandler } from "./race_emits_handler.ts";
+import {
+  createAddRaceAthletesHandler,
+  createDeleteRaceAthleteHandler,
+  createPatchRaceAthleteHandler,
+} from "./race_startlist_handler.ts";
 import { createTimesHandler } from "./race_times_handlers.ts";
 import { createRacelistHandler } from "./racelist_handlers.ts";
 import {
@@ -50,6 +55,15 @@ export const createNanotimeApi = (
     .get("/race/:id/signal/:name", createSignalChunkNdjsonHandler(storage))
     .get("/race/:id/raw/emit/:name", createRawEmitChunkTextHandler(storage))
     .post("/race/:id/signal", createAppendSignalEventHandler(storage, authConfig, r2))
+    .post("/race/:id/athletes", createAddRaceAthletesHandler(storage, authConfig, r2))
+    .patch(
+      "/race/:id/athletes/:athleteId",
+      createPatchRaceAthleteHandler(storage, authConfig, r2),
+    )
+    .delete(
+      "/race/:id/athletes/:athleteId",
+      createDeleteRaceAthleteHandler(storage, authConfig, r2),
+    )
     .get("/race/:id", createRaceGetHandler(storage))
     .get("/emits/:raceid/:serial", createRaceEmitsHandler(storage))
     .get("/athletes/:raceid", createRaceAthletesHandler(storage))

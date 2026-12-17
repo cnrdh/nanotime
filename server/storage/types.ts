@@ -70,6 +70,7 @@ export interface StorageBackend {
   saveRaceAthletes(raceId: string, starters: Starter[]): Promise<number>;
   getRaceAthlete(raceId: string, athleteId: string): Promise<Starter | null>;
   listRaceAthletes(raceId: string, athleteId?: string): Promise<Starter[]>;
+  deleteRaceAthlete(raceId: string, athleteId: string): Promise<boolean>;
 
   // Incidents (Idempotent)
   saveIncident(incident: EmitIncident): Promise<{ inserted: boolean }>;

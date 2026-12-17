@@ -29,6 +29,10 @@ import { html, LitElement } from "lit";
 import { consume, provide } from "@lit/context";
 import { customElement, query, state } from "lit/decorators.js";
 import type { Race, Starter } from "t0/server/types.ts";
+import {
+  parseTimeSignal,
+  type TimeSignalJson,
+} from "t0/server/timing/signal_event.ts";
 import type { T0AthleteDialog } from "./t0-athlete-dialog.ts";
 
 export const racePhaseTab = (
@@ -242,6 +246,22 @@ export class T0Race extends LitElement {
     this.#selectTab(detail.tab ?? racePhaseTab(this.race));
   };
 
+  #handleStartlistUpdated = (e: Event) => {
+    const detail = (
+      e as CustomEvent<{
+        athletes?: Starter[];
+        tagEvent?: TimeSignalJson;
+      }>
+    ).detail;
+    if (!detail || !this.#machine) return;
+    if (detail.tagEvent) {
+      this.#machine.ingestLocalEvents([parseTimeSignal(detail.tagEvent)]);
+    }
+    if (Array.isArray(detail.athletes)) {
+      this.#machine.updateInitialStarters(detail.athletes);
+    }
+  };
+
   #syncPrintPageStyle() {
     if (typeof document === "undefined" || !this.race?.name) return;
     const lang = this.context?.lang ?? this.lang ?? "nb";
@@ -312,6 +332,7 @@ export class T0Race extends LitElement {
     this.addEventListener("t0-open-athlete", this.#handleOpenAthlete);
     this.addEventListener("t0-close-athlete", this.#handleCloseAthlete);
     this.addEventListener("t0-navigate-filter", this.#handleNavigateFilter);
+    this.addEventListener("t0-startlist-updated", this.#handleStartlistUpdated);
     globalThis.addEventListener?.("beforeprint", this.#handleBeforePrint);
     globalThis.addEventListener?.("afterprint", this.#handleAfterPrint);
     if (typeof globalThis.matchMedia === "function") {
@@ -620,6 +641,7 @@ export class T0Race extends LitElement {
     this.removeEventListener("t0-open-athlete", this.#handleOpenAthlete);
     this.removeEventListener("t0-close-athlete", this.#handleCloseAthlete);
     this.removeEventListener("t0-navigate-filter", this.#handleNavigateFilter);
+    this.removeEventListener("t0-startlist-updated", this.#handleStartlistUpdated);
   }
   protected override createRenderRoot() {
     return this;

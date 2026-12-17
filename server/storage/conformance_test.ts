@@ -359,6 +359,23 @@ async function runConformance(factory: BackendFactory) {
     assertEquals(await storage.listRaceAthletes("race_a", "ath_2"), [s2]);
     assertEquals(await storage.listRaceAthletes("race_a", "missing"), []);
 
+    const s3: Starter = {
+      id: "ath_3",
+      bib: 103,
+      gn: "Temp",
+      fn: "Starter",
+      gender: "m",
+      startplanned: "11:06:00",
+      cat: "M senior",
+      tags: [],
+    };
+    await storage.saveRaceAthlete("race_a", s3);
+    assertEquals(await storage.deleteRaceAthlete("race_a", "ath_3"), true);
+    assertEquals(await storage.deleteRaceAthlete("race_a", "ath_3"), false);
+    assertEquals(await storage.deleteRaceAthlete("race_a", "missing"), false);
+    assertEquals(await storage.getRaceAthlete("race_a", "ath_3"), null);
+    assertEquals(await storage.listRaceAthletes("race_a"), [s1, s2]);
+
     // 4. Incidents (idempotency + normalized EmitIncidentRecord)
     const bmIncident: EmitIncident = {
       MessageType: "TagPassMessage",

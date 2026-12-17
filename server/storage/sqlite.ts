@@ -559,6 +559,15 @@ export class SqliteStorage implements StorageBackend {
     );
   }
 
+  deleteRaceAthlete(raceId: string, athleteId: string): Promise<boolean> {
+    const res = this.#db
+      .prepare(
+        "DELETE FROM race_athletes WHERE race_id = ? AND athlete_id = ?",
+      )
+      .run(raceId, athleteId);
+    return Promise.resolve(Number(res.changes) > 0);
+  }
+
   saveIncident(incident: EmitIncident): Promise<{ inserted: boolean }> {
     const { year, month, day } = parseServerDateParts(incident.ServerTimeStamp);
     const norm = normalizeIncidentRecord(incident.OriginalMessage, {
