@@ -88,7 +88,13 @@ export class N0App extends LitElement {
     globalThis.addEventListener("popstate", this.handlePopState);
     globalThis.addEventListener("languagechange", this.handleLanguageChange);
     globalThis.addEventListener("message", this.handleAuthMessage);
-    void this.#loadAuth();
+    if (typeof globalThis.requestIdleCallback === "function") {
+      globalThis.requestIdleCallback(() => void this.#loadAuth(), {
+        timeout: 1200,
+      });
+    } else {
+      setTimeout(() => void this.#loadAuth(), 300);
+    }
   }
 
   override disconnectedCallback() {
