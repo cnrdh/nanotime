@@ -232,11 +232,24 @@ describe("R2 per-race snapshots", () => {
   it("appends incremental dual chunks + operator camera/blame events and serves ?after= deltas", async () => {
     const storage = new InMemoryStorage();
     const bucket = new MockR2Bucket();
-    await storage.saveRace(sampleRace);
-    await storage.saveRaceAthlete(sampleRace.id, sampleStarter);
+    await storage.saveOrg({
+      id: "org_r2_test",
+      name: "Test IL",
+      country: "NO",
+      adm1: "",
+      adm2: "",
+      venues: [],
+      operators: ["op@nanotime.app"],
+    });
+    const raceWithOrg: Race = {
+      ...sampleRace,
+      orgs: [{ id: "org_r2_test", name: "Test IL", country: "NO" }],
+    };
+    await storage.saveRace(raceWithOrg);
+    await storage.saveRaceAthlete(raceWithOrg.id, sampleStarter);
 
     const c1 = await appendLiveSignalChunk(
-      sampleRace,
+      raceWithOrg,
       {
         rawEmitLines: [
           "!1\tY1001\tBM\tE10:10:00.123\tN555111\tC66\tM1\tz2026-12-12 10:10:00",

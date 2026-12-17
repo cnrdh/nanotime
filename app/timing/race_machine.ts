@@ -44,6 +44,11 @@ export interface ClientAthleteTimeEntry {
   allSignals: ClientAthleteSignal[];
 }
 
+export interface AthleteAuditEntry {
+  event: TimeSignalEvent;
+  voided: boolean;
+}
+
 export interface ChunkManifestResponse {
   raceId: string;
   status: RacePhase;
@@ -282,27 +287,40 @@ export class RaceStateMachine {
     return this.getResults().get(athleteId) ?? null;
   }
 
-  /** All immutable signal events affecting an athlete (passes, starts, tags, flags, voids). */
+  /** All immutable signal events affecting an athlete (passes, starts, tags, flags). */
   getAthleteAudit(athleteId: string): TimeSignalEvent[] {
     const reduced = this.#getReduced();
     const athlete = reduced.athletesById.get(athleteId);
     const tagSet = new Set((athlete?.tags ?? []).map(String));
     const bib = athlete?.bib;
     return reduced.signalLog.filter((ev) => {
-      if (ev.op === "pass") {
-        if (ev.athleteId === athleteId) return true;
-        if (bib !== undefined && ev.bib === bib) return true;
-        if (ev.tag && tagSet.has(ev.tag)) return true;
-        return false;
+      switch (ev.op) {
+        case "pass":
+        case "start":
+          if (ev.athleteId) {
+            return ev.athleteId === athleteId;
+          }
+          if (ev.bib !== undefined && ev.bib !== null) {
+            return bib !== undefined && ev.bib === bib;
+          }
+          return Boolean(ev.tag && tagSet.has(ev.tag));
+        case "tag":
+        case "flag":
+          return ev.athleteId === athleteId;
+        default:
+          return false;
       }
-      if (ev.op === "start") {
-        return ev.athleteId === athleteId || (bib !== undefined && ev.bib === bib);
-      }
-      if (ev.op === "tag" || ev.op === "flag") {
-        return ev.athleteId === athleteId;
-      }
-      return false;
     });
+  }
+
+  /** Audit entries paired with their active `voided` status from `voidedTargets`. */
+  getAthleteAuditEntries(athleteId: string): AthleteAuditEntry[] {
+    const reduced = this.#getReduced();
+    const voidedTargets = reduced.voidedTargets;
+    return this.getAthleteAudit(athleteId).map((event) => ({
+      event,
+      voided: voidedTargets.has(event.id),
+    }));
   }
 
   subscribe(listener: () => void): () => void {

@@ -13,6 +13,7 @@ import {
 import { isSectionActiveNow } from "../helpers/active.ts";
 import { raceAthleteHref } from "../helpers/links.ts";
 import { t } from "../helpers/language.ts";
+import { canEditRace } from "../helpers/race_auth.ts";
 import { t0Icon } from "./icon.ts";
 import {
   chipCheck,
@@ -199,8 +200,57 @@ export class T0Live extends LitElement {
   @state()
   accessor #replayDone = false;
 
+  @state()
+  accessor #operatorReady = false;
+
+  @state()
+  accessor #voidBusyId = "";
+
+  #operatorLoadPromise: Promise<void> | null = null;
+
   override createRenderRoot() {
     return this;
+  }
+
+  #canEdit(): boolean {
+    return canEditRace(this.context?.auth?.user, this.race);
+  }
+
+  #maybeLoadOperator() {
+    if (!this.#canEdit() || this.#operatorReady || this.#operatorLoadPromise) {
+      return;
+    }
+    this.#operatorLoadPromise = import("./t0-live-operator.ts")
+      .then(() => {
+        this.#operatorReady = true;
+      })
+      .catch((err) => {
+        this.#operatorLoadPromise = null;
+        console.error("[t0-live] Failed to load operator toolbar:", err);
+      });
+  }
+
+  async #voidLiveMessage(m: LiveMessage) {
+    const raceId = this.race?.id;
+    if (!raceId || !this.#canEdit() || this.#voidBusyId) return;
+    const suffix = `:${m.athlete.id}`;
+    const targetId = m.id.endsWith(suffix)
+      ? m.id.slice(0, -suffix.length)
+      : m.id;
+    if (!targetId) return;
+    this.#voidBusyId = m.id;
+    try {
+      const { postRaceSignal } = await import("../helpers/operator_signal.ts");
+      await postRaceSignal(
+        raceId,
+        { op: "void", target: targetId, src: "operator" },
+        { machine: this.race?.machine ?? null, dispatchTarget: this },
+      );
+    } catch (err) {
+      console.error("[t0-live] Failed to void live pass:", err);
+    } finally {
+      this.#voidBusyId = "";
+    }
   }
 
   #isPastRace(): boolean {
@@ -216,6 +266,7 @@ export class T0Live extends LitElement {
   }
 
   override willUpdate(_p: PropertyValueMap<this>) {
+    this.#maybeLoadOperator();
     if (this.race?.id && this.#startedRaceId !== this.race.id) {
       this.#startedRaceId = this.race.id;
       this.#mode = this.#isPastRace() ? "sim" : "live";
@@ -270,7 +321,7 @@ export class T0Live extends LitElement {
     if (evId) this.#received.add(evId);
 
     const athlete = payload.athlete as Starter | undefined;
-    if (!(athlete && "bib" in athlete && athlete.cat)) return false;
+    if (!athlete || (!athlete.id && athlete.bib === undefined)) return false;
 
     const used: string | null = (payload.used as string | null) ?? null;
     const station = (payload.station as LiveMessage["station"]) ??
@@ -295,13 +346,14 @@ export class T0Live extends LitElement {
       athlete,
     };
 
-    let catList = this.#messages.get(athlete.cat);
+    const catKey = athlete.cat ?? "";
+    let catList = this.#messages.get(catKey);
     if (!catList) {
       catList = [];
-      this.#messages.set(athlete.cat, catList);
+      this.#messages.set(catKey, catList);
     }
     catList.unshift(msg);
-    this.#catRanksCache.delete(athlete.cat);
+    this.#catRanksCache.delete(catKey);
     this.#allMessages.unshift(msg);
 
     this.#total++;
@@ -402,8 +454,52 @@ export class T0Live extends LitElement {
     // Local replay directly from shared RaceStateMachine (0 Worker SSE connections!)
     const sharedForSim = this.race?.machine;
     if (sharedForSim) {
+      let lastRebuildGen = sharedForSim.rebuildGeneration;
+      let replayStarted = false;
+
+      const syncSimTail = () => {
+        const events = sharedForSim.events;
+        if (
+          sharedForSim.rebuildGeneration !== lastRebuildGen ||
+          events.length < this.#machineCursor
+        ) {
+          lastRebuildGen = sharedForSim.rebuildGeneration;
+          if (this.#burstTimer !== null) {
+            clearTimeout(this.#burstTimer);
+            this.#burstTimer = null;
+          }
+          this.#replayDone = true;
+          this.#connected = false;
+          this.#received.clear();
+          this.#messages = new Map();
+          this.#allMessages = [];
+          this.#catRanksCache.clear();
+          this.#total = 0;
+          this.#machineCursor = 0;
+        }
+        let added = 0;
+        while (this.#machineCursor < events.length) {
+          const ev = events[this.#machineCursor++];
+          if (
+            this.#ingestPayload(
+              ev as unknown as Record<string, unknown>,
+              ev.eventId,
+            )
+          ) {
+            added++;
+          }
+        }
+        if (added > 0) {
+          this.#scheduleFlush();
+        }
+      };
+
       const beginLocalReplay = () => {
+        if (replayStarted) return;
+        replayStarted = true;
+        lastRebuildGen = sharedForSim.rebuildGeneration;
         if (sharedForSim.events.length === 0) {
+          this.#machineCursor = 0;
           this.#replayDone = true;
           this.#connected = false;
           this.#scheduleFlush();
@@ -414,10 +510,12 @@ export class T0Live extends LitElement {
         let idx = 0;
         const step = () => {
           if (idx >= snapshot.length) {
+            this.#machineCursor = snapshot.length;
             this.#replayDone = true;
             this.#connected = false;
             this.#burstTimer = null;
             this.#scheduleFlush();
+            syncSimTail();
             return;
           }
           const ev = snapshot[idx++];
@@ -431,16 +529,20 @@ export class T0Live extends LitElement {
         step();
       };
 
+      this.#machine = sharedForSim;
+      this.#machineUnsub = sharedForSim.subscribe(() => {
+        if (!sharedForSim.hydrated) return;
+        if (!replayStarted) {
+          beginLocalReplay();
+          return;
+        }
+        if (this.#replayDone || sharedForSim.rebuildGeneration !== lastRebuildGen) {
+          syncSimTail();
+        }
+      });
+
       if (sharedForSim.hydrated) {
         beginLocalReplay();
-      } else {
-        this.#machine = sharedForSim;
-        this.#machineUnsub = sharedForSim.subscribe(() => {
-          if (!sharedForSim.hydrated) return;
-          this.#machineUnsub?.();
-          this.#machineUnsub = null;
-          beginLocalReplay();
-        });
       }
       return;
     }
@@ -689,6 +791,13 @@ export class T0Live extends LitElement {
       }
       return ranks;
     };
+
+    const canEdit = this.#canEdit();
+    const onVoid = canEdit
+      ? (m: LiveMessage) => {
+        void this.#voidLiveMessage(m);
+      }
+      : null;
 
     return html`
       ${raceSearchBox({
@@ -991,6 +1100,9 @@ export class T0Live extends LitElement {
             : null}
         `
         : html`<div style="margin-bottom: 0.75rem;"></div>`}
+      ${canEdit && this.#operatorReady
+        ? html`<t0-live-operator .race="${race}" .lang="${lang}"></t0-live-operator>`
+        : null}
       ${this.#groupBy === "flat"
         ? (this.#viewMode === "compact"
           ? html`
@@ -1002,6 +1114,7 @@ export class T0Live extends LitElement {
                   <col class="t0-compact-col-station" />
                   <col class="t0-compact-col-behind" />
                   <col class="t0-compact-col-time" />
+                  ${canEdit ? html`<col class="t0-compact-col-action" />` : null}
                 </colgroup>
                 <tbody>
                   ${repeat(
@@ -1011,8 +1124,10 @@ export class T0Live extends LitElement {
                       liveCompactRow(
                         lang,
                         true,
-                        getCatRanks(m.athlete.cat).get(m.id) ?? null,
+                        getCatRanks(m.athlete.cat ?? "").get(m.id) ?? null,
                         race.id,
+                        onVoid,
+                        this.#voidBusyId,
                       )(m),
                   )}
                 </tbody>
@@ -1028,8 +1143,10 @@ export class T0Live extends LitElement {
                   liveEmitRow(
                     lang,
                     true,
-                    getCatRanks(m.athlete.cat).get(m.id) ?? null,
+                    getCatRanks(m.athlete.cat ?? "").get(m.id) ?? null,
                     race.id,
+                    onVoid,
+                    this.#voidBusyId,
                   )(m, i),
               )}
             </div>
@@ -1082,6 +1199,7 @@ export class T0Live extends LitElement {
                         <col class="t0-compact-col-station" />
                         <col class="t0-compact-col-behind" />
                         <col class="t0-compact-col-time" />
+                        ${canEdit ? html`<col class="t0-compact-col-action" />` : null}
                       </colgroup>
                       <tbody>
                         ${repeat(
@@ -1093,6 +1211,8 @@ export class T0Live extends LitElement {
                               showCat,
                               rankByMsgId.get(m.id) ?? null,
                               race.id,
+                              onVoid,
+                              this.#voidBusyId,
                             )(m),
                         )}
                       </tbody>
@@ -1110,6 +1230,8 @@ export class T0Live extends LitElement {
                           showCat,
                           rankByMsgId.get(m.id) ?? null,
                           race.id,
+                          onVoid,
+                          this.#voidBusyId,
                         )(
                           m,
                           i,
@@ -1157,11 +1279,14 @@ const liveEmitRow = (
   showCat = false,
   standing: StationStanding | null = null,
   raceId?: string,
+  onVoid: ((m: LiveMessage) => void) | null = null,
+  voidBusyId = "",
 ) =>
 (
-  { isNew, time, usedFormatted, station, athlete }: LiveMessage,
+  m: LiveMessage,
   i: number,
 ) => {
+  const { isNew, time, usedFormatted, station, athlete } = m;
   const rank = standing?.rank ?? null;
   const behind = standing?.behind ?? null;
   const { bib, cat, gn, fn, club, country } = athlete;
@@ -1175,7 +1300,7 @@ const liveEmitRow = (
     <div
       class="t0-athlete-card ${isNew ? "t0-debug-row-new" : ""}"
       ?data-last="${i === 0}"
-      style="grid-template-columns: 3ch 1fr auto auto;"
+      style="grid-template-columns: ${onVoid ? "3ch 1fr auto auto auto" : "3ch 1fr auto auto"};"
       @click="${(e: Event) => openAthlete(e, athlete, rank)}"
     >
       <div
@@ -1225,6 +1350,25 @@ const liveEmitRow = (
           ? html`<span class="text-xs text-muted-foreground">${behind}</span>`
           : null}
       </div>
+      ${onVoid
+        ? html`
+          <div class="t0-oplive-void-cell">
+            <button
+              type="button"
+              class="t0-oplive-void-btn"
+              title="Void pass"
+              aria-label="Void pass"
+              ?disabled="${voidBusyId === m.id}"
+              @click="${(e: Event) => {
+                e.stopPropagation();
+                onVoid(m);
+              }}"
+            >
+              Void
+            </button>
+          </div>
+        `
+        : null}
     </div>
   `;
 };
@@ -1234,10 +1378,13 @@ const liveCompactRow = (
   showCat = false,
   standing: StationStanding | null = null,
   raceId?: string,
+  onVoid: ((m: LiveMessage) => void) | null = null,
+  voidBusyId = "",
 ) =>
 (
-  { isNew, time, usedFormatted, station, athlete }: LiveMessage,
+  m: LiveMessage,
 ) => {
+  const { isNew, time, usedFormatted, station, athlete } = m;
   const rank = standing?.rank ?? null;
   const behind = standing?.behind ?? null;
   const { bib, cat, gn, fn } = athlete;
@@ -1292,6 +1439,25 @@ const liveCompactRow = (
         title="${time}"
         style="font-variant-numeric: tabular-nums;"
       >${usedFormatted}</td>
+      ${onVoid
+        ? html`
+          <td class="t0-col-nowrap">
+            <button
+              type="button"
+              class="t0-oplive-void-btn"
+              title="Void pass"
+              aria-label="Void pass"
+              ?disabled="${voidBusyId === m.id}"
+              @click="${(e: Event) => {
+                e.stopPropagation();
+                onVoid(m);
+              }}"
+            >
+              Void
+            </button>
+          </td>
+        `
+        : null}
     </tr>
   `;
 };

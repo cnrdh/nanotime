@@ -221,26 +221,40 @@ export const resolveTimerIdForPass = (
   athlete: Starter,
   ev: TimeSignalPass,
 ): string => {
+  const hint = typeof ev.station === "string" ? ev.station.trim() : "";
+  if (hint) {
+    const hintLower = hint.toLowerCase();
+    const group = (race.groups ?? []).find((g) => g.name === athlete.group);
+    const matchedSpec = (group?.timers ?? []).find(
+      (gt) =>
+        gt.id === hint ||
+        gt.role === hint ||
+        gt.name?.toLowerCase() === hintLower,
+    );
+    if (matchedSpec) {
+      if (matchedSpec.ids?.length) {
+        return String(matchedSpec.ids[0]);
+      }
+      if (matchedSpec.id) {
+        return String(matchedSpec.id);
+      }
+      if (matchedSpec.name) {
+        return matchedSpec.name;
+      }
+    }
+    const raceTimer = (race.timers ?? []).find(
+      (t) =>
+        t.role === hint ||
+        t.id === hint ||
+        t.name?.toLowerCase() === hintLower,
+    );
+    if (raceTimer) {
+      return String((raceTimer as Partial<EmitStation>).serial ?? raceTimer.id);
+    }
+  }
   const dev = signalDevice(ev);
   if (dev) return String(dev);
-  const group = (race.groups ?? []).find((g) => g.name === athlete.group);
-  const hint = ev.station ?? "finish";
-  const matchedSpec = (group?.timers ?? []).find(
-    (gt) =>
-      gt.id === hint ||
-      gt.role === hint ||
-      gt.name?.toLowerCase() === hint.toLowerCase(),
-  );
-  if (matchedSpec?.ids?.length) {
-    return String(matchedSpec.ids[0]);
-  }
-  const raceTimer = (race.timers ?? []).find(
-    (t) => t.role === hint || t.id === hint,
-  );
-  if (raceTimer) {
-    return String((raceTimer as Partial<EmitStation>).serial ?? raceTimer.id);
-  }
-  return hint;
+  return hint || "finish";
 };
 
 /**
