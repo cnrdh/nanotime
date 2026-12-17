@@ -34,6 +34,9 @@ import type { T0AthleteDialog } from "./t0-athlete-dialog.ts";
 export const racePhaseTab = (
   race: T0RaceContext | null | undefined,
 ): "startlist" | "live" | "results" => {
+  if (Array.isArray(race?.athletes) && race.athletes.length === 0) {
+    return "startlist";
+  }
   const rawFrom = race?.active?.from;
   if (!rawFrom) return "results";
   try {
@@ -51,15 +54,15 @@ export const racePhaseTab = (
   }
 };
 
-const isFutureRace = (race: T0RaceContext): boolean =>
+const hideTimingTabs = (race: T0RaceContext): boolean =>
   racePhaseTab(race) === "startlist";
 
-const nav = (lang: string, showDebug = false, isFuture = false) => {
+const nav = (lang: string, showDebug = false, startlistOnly = false) => {
   const items: {
     key: "results" | "live" | "startlist" | "debug";
     text: string;
     icon: string;
-  }[] = isFuture
+  }[] = startlistOnly
     ? [
       { key: "startlist", text: t("nav.startlist", lang), icon: "clock" },
     ]
@@ -242,9 +245,9 @@ export class T0Race extends LitElement {
   #syncPrintPageStyle() {
     if (typeof document === "undefined" || !this.race?.name) return;
     const lang = this.context?.lang ?? this.lang ?? "nb";
-    const isFuture = isFutureRace(this.race);
+    const startlistOnly = hideTimingTabs(this.race);
     const activeTab: PrintTab =
-      isFuture && (this.activeTab === "results" || this.activeTab === "live")
+      startlistOnly && (this.activeTab === "results" || this.activeTab === "live")
         ? "startlist"
         : this.activeTab;
     const headerRight = escapeCssString(
@@ -283,9 +286,9 @@ export class T0Race extends LitElement {
       this.#savedDocumentTitle = document.title;
     }
     const lang = this.context?.lang ?? this.lang ?? "nb";
-    const isFuture = isFutureRace(this.race);
+    const startlistOnly = hideTimingTabs(this.race);
     const activeTab: PrintTab =
-      isFuture && (this.activeTab === "results" || this.activeTab === "live")
+      startlistOnly && (this.activeTab === "results" || this.activeTab === "live")
         ? "startlist"
         : this.activeTab;
     const filename = formatPrintFilename(this.race, activeTab, lang);
@@ -366,7 +369,7 @@ export class T0Race extends LitElement {
           const raceObj = buildContext();
           this.race = raceObj;
           if (
-            isFutureRace(raceObj) &&
+            hideTimingTabs(raceObj) &&
             (this.activeTab === "results" || this.activeTab === "live")
           ) {
             this.activeTab = "startlist";
@@ -455,7 +458,7 @@ export class T0Race extends LitElement {
     const tabs = nav(
       this.context?.lang ?? this.lang ?? "nb",
       this.#debugEnabled,
-      isFutureRace(this.race),
+      hideTimingTabs(this.race),
     ).map((item) => item.key);
     let nextIdx = currentIdx;
     if (e.key === "ArrowRight") nextIdx = (currentIdx + 1) % tabs.length;
@@ -496,8 +499,8 @@ export class T0Race extends LitElement {
     }
     const { race } = this;
     const lang = this.context?.lang ?? this.lang ?? "nb";
-    const isFuture = isFutureRace(race);
-    const activeTab = isFuture && (this.activeTab === "results" || this.activeTab === "live")
+    const startlistOnly = hideTimingTabs(race);
+    const activeTab = startlistOnly && (this.activeTab === "results" || this.activeTab === "live")
       ? "startlist"
       : this.activeTab;
 
@@ -516,7 +519,7 @@ export class T0Race extends LitElement {
           })}
           <div class="t0-tabs-bar">
             <nav class="t0-tabs" role="tablist">
-              ${nav(lang, this.#debugEnabled, isFuture).map(({ key, text, icon }, idx) => {
+              ${nav(lang, this.#debugEnabled, startlistOnly).map(({ key, text, icon }, idx) => {
                 const isActive = activeTab === key;
                 return html`
                   <button

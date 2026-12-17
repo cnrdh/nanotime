@@ -43,7 +43,7 @@ const isRaceOngoingNow = (
 
   const activeStarters = meta.activeStarters ?? 0;
   const finishedStarters = meta.finishedStarters ?? 0;
-  if (activeStarters > 0 && finishedStarters >= activeStarters) {
+  if (activeStarters === 0 || finishedStarters >= activeStarters) {
     return false;
   }
 
