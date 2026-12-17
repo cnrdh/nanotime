@@ -110,6 +110,11 @@
     line-height: 1.3;
   }
 
+  .t0-athlete-card {
+    content-visibility: visible !important;
+    contain-intrinsic-size: auto !important;
+  }
+
   select,
   input,
   button,
@@ -1237,6 +1242,8 @@ t0-header {
   background: var(--card);
   border: 1px solid var(--border);
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
   transition: border-color 140ms ease;
 }
 

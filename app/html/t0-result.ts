@@ -37,6 +37,9 @@ import {
   raceSearchBox,
 } from "./filter_bar.ts";
 
+const INITIAL_RENDER_LIMIT = 48;
+const RENDER_BATCH_STEP = 160;
+
 @customElement("t0-result")
 export class T0Result extends LitElement {
   @consume({ context: raceContext, subscribe: true })
@@ -70,6 +73,9 @@ export class T0Result extends LitElement {
 
   @state()
   accessor #topN: 0 | 3 | 6 = 0;
+
+  @state()
+  accessor #renderLimit = INITIAL_RENDER_LIMIT;
 
   get #selectedCat(): string {
     return this.race?.filters?.cat ?? "";
@@ -116,11 +122,55 @@ export class T0Result extends LitElement {
   #lastFiltersRef: unknown = null;
   #lastMachineVersion = -1;
   #loadedRaceId = "";
+  #renderRaf = 0;
+  #pendingMoreRows = false;
+  #printMql: MediaQueryList | null = null;
+
+  #cancelRenderBatch() {
+    if (this.#renderRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.#renderRaf);
+    }
+    this.#renderRaf = 0;
+  }
+
+  #resetRenderLimit() {
+    this.#cancelRenderBatch();
+    this.#renderLimit = INITIAL_RENDER_LIMIT;
+  }
+
+  #flushAllRowsForPrint = () => {
+    this.#cancelRenderBatch();
+    if (this.#renderLimit < Number.MAX_SAFE_INTEGER) {
+      this.#renderLimit = Number.MAX_SAFE_INTEGER;
+      this.performUpdate();
+    }
+  };
+
+  #handlePrintMediaChange = (e: MediaQueryListEvent) => {
+    if (e.matches) this.#flushAllRowsForPrint();
+  };
+
+  override connectedCallback() {
+    super.connectedCallback();
+    globalThis.addEventListener?.("beforeprint", this.#flushAllRowsForPrint);
+    if (typeof globalThis.matchMedia === "function") {
+      this.#printMql = globalThis.matchMedia("print");
+      this.#printMql.addEventListener?.("change", this.#handlePrintMediaChange);
+    }
+  }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.#cancelRenderBatch();
+    globalThis.removeEventListener?.("beforeprint", this.#flushAllRowsForPrint);
+    this.#printMql?.removeEventListener?.(
+      "change",
+      this.#handlePrintMediaChange,
+    );
+    this.#printMql = null;
     this.#loadedRaceId = "";
     this.#lastMachineVersion = -1;
+    this.#renderLimit = INITIAL_RENDER_LIMIT;
   }
 
   #syncFromMachine() {
@@ -159,10 +209,25 @@ export class T0Result extends LitElement {
   override willUpdate(_p: PropertyValues<this>) {
     const machine = this.race?.machine;
     if (machine) {
+      const raceChanged = this.#loadedRaceId !== (this.race.id ?? "");
+      if (raceChanged) {
+        this.#resetRenderLimit();
+      }
+      if (!machine.hydrated) {
+        this.#loadedRaceId = this.race.id ?? "";
+        this.#lastFiltersRef = this.race?.filters ?? null;
+        if (this.groups.size === 0 && (this.race.athletes?.length ?? 0) > 0) {
+          this.groups = new Map(
+            [...byGroup(this.race.athletes)].map(([g, c]) => [
+              g,
+              new Set(c.map(({ cat }) => cat)),
+            ]),
+          );
+        }
+        return;
+      }
       const ver = this.race.machineVersion ?? machine.version;
-      if (
-        this.#loadedRaceId !== this.race.id || this.#lastMachineVersion !== ver
-      ) {
+      if (raceChanged || this.#lastMachineVersion !== ver) {
         this.#loadedRaceId = this.race.id ?? "";
         this.#lastMachineVersion = ver;
         this.#syncFromMachine();
@@ -172,6 +237,7 @@ export class T0Result extends LitElement {
     }
     if (this.race?.filters && this.race.filters !== this.#lastFiltersRef) {
       this.#lastFiltersRef = this.race.filters;
+      this.#resetRenderLimit();
       if (this.times.length > 0) {
         this.#recomputeView(false);
       }
@@ -184,7 +250,17 @@ export class T0Result extends LitElement {
       this.#loadedRaceId !== this.race.id
     ) {
       this.#loadedRaceId = this.race.id;
+      this.#resetRenderLimit();
       void this.getTimes();
+    }
+    if (
+      this.#pendingMoreRows && !this.#renderRaf &&
+      typeof requestAnimationFrame === "function"
+    ) {
+      this.#renderRaf = requestAnimationFrame(() => {
+        this.#renderRaf = 0;
+        this.#renderLimit += RENDER_BATCH_STEP;
+      });
     }
   }
 
@@ -273,7 +349,10 @@ export class T0Result extends LitElement {
       }
     }
     this.#finished = withSelectedTime.filter((t) => t.used).length;
-    if (triggerUpdate) this.requestUpdate();
+    if (triggerUpdate) {
+      this.#resetRenderLimit();
+      this.requestUpdate();
+    }
   }
 
   #toggleGender(g: "f" | "m") {
@@ -353,9 +432,12 @@ export class T0Result extends LitElement {
       if (timer.name) stationNames.add(timer.name);
     }
 
+    const sourceRows = this.times.length > 0
+      ? this.times
+      : ((this.race?.athletes ?? []) as ResultRow[]);
     const genderTimes = this.#genderFilter
-      ? this.times.filter((t) => t.gender === this.#genderFilter)
-      : this.times;
+      ? sourceRows.filter((t) => t.gender === this.#genderFilter)
+      : sourceRows;
     const distanceTimes = this.#selectedGroup
       ? genderTimes.filter((t) => (t.group ?? "") === this.#selectedGroup)
       : genderTimes;
@@ -677,6 +759,18 @@ export class T0Result extends LitElement {
         : html`<div style="margin-bottom: 0.75rem;"></div>`}
 
       ${(() => {
+        if (this.race?.machine && !this.race.machine.hydrated) {
+          this.#pendingMoreRows = false;
+          return html`
+            <div
+              class="text-sm text-muted-foreground"
+              aria-busy="true"
+              style="padding: 1.5rem 0.25rem;"
+            >
+              …
+            </div>
+          `;
+        }
         const q = this.#query.trim().toLowerCase();
         const matchesQuery = (a: ResultRow) => {
           if (!q) return true;
@@ -687,7 +781,15 @@ export class T0Result extends LitElement {
           } ${a.status ?? ""}`.toLowerCase();
           return hay.includes(q);
         };
-        return [...this.#results ?? []].map(([sectionKey, athletes]) => {
+        let renderedRows = 0;
+        let hasMoreRows = false;
+        const limit = this.#renderLimit;
+        const resolution = raceResolution(this.race);
+        const isFinishView = !this.#selectedStation ||
+          this.#selectedStation.toLowerCase() === "mål" ||
+          this.#selectedStation.toLowerCase() === "finish";
+
+        const sections = [...this.#results ?? []].map(([sectionKey, athletes]) => {
           const leaderUsed = athletes.find((a) => a.used)?.used ?? null;
           const visibleRows = athletes.filter((a) => {
             if (
@@ -699,6 +801,19 @@ export class T0Result extends LitElement {
             return matchesQuery(a);
           });
           if (visibleRows.length === 0) return null;
+          if (renderedRows >= limit) {
+            hasMoreRows = true;
+            return null;
+          }
+          const remaining = limit - renderedRows;
+          const batchRows = visibleRows.length > remaining
+            ? visibleRows.slice(0, remaining)
+            : visibleRows;
+          if (batchRows.length < visibleRows.length) {
+            hasMoreRows = true;
+          }
+          renderedRows += batchRows.length;
+
           const isActive = isSectionActiveNow(athletes, this.race);
           const filteredCount = Boolean(q || this.#topN > 0);
           return html`
@@ -736,7 +851,7 @@ export class T0Result extends LitElement {
                     ? sectionKey
                     : athletes.at(0)?.group,
                   sectionAthletes: athletes,
-                  visibleRows,
+                  visibleRows: batchRows,
                   leaderUsed,
                   lang,
                   showCat: this.#groupBy === "group",
@@ -754,61 +869,51 @@ export class T0Result extends LitElement {
                         <col class="t0-compact-col-time" />
                       </colgroup>
                       <tbody>
-                        ${(() => {
-                          const resolution = raceResolution(this.race);
-                          const isFinishView = !this.#selectedStation ||
-                            this.#selectedStation.toLowerCase() === "mål" ||
-                            this.#selectedStation.toLowerCase() === "finish";
-                          return visibleRows.map((m) =>
-                            resultCompactRow(
-                              m,
-                              lang,
-                              leaderUsed,
-                              this.#groupBy === "group",
-                              isFinishView,
-                              resolveResultKm(
-                                this.race,
-                                m.group,
-                                this.#selectedStation,
-                              ),
-                              resolution,
-                              this.race?.id,
-                            )
-                          );
-                        })()}
+                        ${batchRows.map((m) =>
+                          resultCompactRow(
+                            m,
+                            lang,
+                            leaderUsed,
+                            this.#groupBy === "group",
+                            isFinishView,
+                            resolveResultKm(
+                              this.race,
+                              m.group,
+                              this.#selectedStation,
+                            ),
+                            resolution,
+                            this.race?.id,
+                          )
+                        )}
                       </tbody>
                     </table>
                   </div>
                 `
                 : html`
                   <div class="t0-athlete-list text-sm sm:text-base">
-                    ${(() => {
-                      const resolution = raceResolution(this.race);
-                      const isFinishView = !this.#selectedStation ||
-                        this.#selectedStation.toLowerCase() === "mål" ||
-                        this.#selectedStation.toLowerCase() === "finish";
-                      return visibleRows.map((m) =>
-                        resultRow(
-                          m,
-                          lang,
-                          leaderUsed,
-                          this.#groupBy === "group",
-                          isFinishView,
-                          resolveResultKm(
-                            this.race,
-                            m.group,
-                            this.#selectedStation,
-                          ),
-                          resolution,
-                          this.race?.id,
-                        )
-                      );
-                    })()}
+                    ${batchRows.map((m) =>
+                      resultRow(
+                        m,
+                        lang,
+                        leaderUsed,
+                        this.#groupBy === "group",
+                        isFinishView,
+                        resolveResultKm(
+                          this.race,
+                          m.group,
+                          this.#selectedStation,
+                        ),
+                        resolution,
+                        this.race?.id,
+                      )
+                    )}
                   </div>
                 `}
             </div>
           `;
         });
+        this.#pendingMoreRows = hasMoreRows;
+        return sections;
       })()}
     `;
   }

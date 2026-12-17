@@ -6,6 +6,7 @@ import {
   fetchT0,
   getStartlist,
   getX,
+  prefetchSignalChunks,
   readSignalChunkResponse,
 } from "../helpers/t0api.ts";
 import {
@@ -335,8 +336,12 @@ export class T0Race extends LitElement {
     const id = this.getAttribute("id");
     try {
       if (id) {
+        const metaPromise = consumePrefetchedRace(id) ?? getX<Race>("race", id);
+        void metaPromise.then((meta) => {
+          prefetchSignalChunks(id, meta?.signalChunks);
+        }).catch(() => {});
         const [meta, athletes] = await Promise.all([
-          consumePrefetchedRace(id) ?? getX<Race>("race", id),
+          metaPromise,
           consumePrefetchedStartlist(id) ?? getStartlist(id),
         ]);
         if (meta) {

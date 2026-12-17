@@ -212,9 +212,32 @@ interface SignalChunkPrefetchEntry {
 const racePrefetch = new Map<string, RacePrefetchEntry>();
 const signalChunkPrefetch = new Map<string, SignalChunkPrefetchEntry>();
 
+export const prefetchSignalChunks = (
+  id: string,
+  chunks: readonly { name: string }[] | undefined,
+) => {
+  if (!id || !chunks?.length) return;
+  const now = Date.now();
+  const existing = signalChunkPrefetch.get(id);
+  const chunkEntry: SignalChunkPrefetchEntry =
+    existing && existing.expiresAt > now
+      ? existing
+      : { chunks: new Map(), expiresAt: now + 10_000 };
+  for (const chunk of chunks) {
+    if (chunkEntry.chunks.has(chunk.name)) continue;
+    chunkEntry.chunks.set(
+      chunk.name,
+      fetchT0(`/race/${id}/signal/${chunk.name}`)
+        .then((res) => readSignalChunkResponse(chunk.name, res))
+        .catch(() => null),
+    );
+  }
+  signalChunkPrefetch.set(id, chunkEntry);
+};
+
 /**
  * Kick off parallel fetches for meta.json + startlist.ndjson, and immediately
- * start prefetching immutable `signal/*.ndjson` chunks the instant `meta.json`
+ * start prefetching immutable `signal/*` chunks the instant `meta.json`
  * resolves (overlapping startlist, locale, and Lit mount instead of waterfalling).
  */
 export const prefetchRaceData = (id: string, includeTimes = false) => {
@@ -227,20 +250,7 @@ export const prefetchRaceData = (id: string, includeTimes = false) => {
   if (!entry.race) {
     entry.race = getX<Race>("race", id);
     void entry.race.then((race) => {
-      if (!race?.signalChunks?.length) return;
-      const chunkEntry: SignalChunkPrefetchEntry = {
-        chunks: new Map(),
-        expiresAt: Date.now() + 10_000,
-      };
-      for (const chunk of race.signalChunks) {
-        chunkEntry.chunks.set(
-          chunk.name,
-          fetchT0(`/race/${id}/signal/${chunk.name}`)
-            .then((res) => readSignalChunkResponse(chunk.name, res))
-            .catch(() => null),
-        );
-      }
-      signalChunkPrefetch.set(id, chunkEntry);
+      prefetchSignalChunks(id, race?.signalChunks);
     }).catch(() => {});
   }
   if (!entry.startlist) entry.startlist = getStartlist(id);
