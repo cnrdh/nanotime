@@ -326,6 +326,13 @@ export class D1Storage implements StorageBackend {
       .run();
   }
 
+  async listOrgs(): Promise<Org[]> {
+    const res = await this.#db
+      .prepare("SELECT data FROM orgs ORDER BY id ASC")
+      .all<{ data: string }>();
+    return (res.results ?? []).map((r) => parseWithBigInt<Org>(r.data));
+  }
+
   async saveRace(race: Race): Promise<void> {
     const data = serializeRaceJson(race);
     await this.#db

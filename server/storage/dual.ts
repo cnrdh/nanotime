@@ -33,6 +33,10 @@ export class DualStorage implements StorageBackend {
     ]);
   }
 
+  listOrgs(): Promise<Org[]> {
+    return this.#primary.listOrgs();
+  }
+
   async saveRace(race: Race): Promise<void> {
     await Promise.all([
       this.#primary.saveRace(race),

@@ -7,6 +7,8 @@ setRoutes(routes);
 
 import "./html/n0-app.ts";
 import "./html/t0-home.ts";
+import "./html/t0-account.ts";
+import "./html/t0-race-new.ts";
 import "./html/t0-race.ts";
 import "./html/t0-not-found.ts";
 

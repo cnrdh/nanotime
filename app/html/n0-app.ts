@@ -84,11 +84,17 @@ export class N0App extends LitElement {
       this.lang = next;
     });
     this.addEventListener("t0-auth-logout", this.handleLogout);
+    this.addEventListener("t0-navigate", this.handleNavigate);
     this.addEventListener("click", this.handleInject);
     globalThis.addEventListener("popstate", this.handlePopState);
     globalThis.addEventListener("languagechange", this.handleLanguageChange);
     globalThis.addEventListener("message", this.handleAuthMessage);
-    if (typeof globalThis.requestIdleCallback === "function") {
+    if (
+      initialMatch?.element === "t0-account" ||
+      initialMatch?.element === "t0-race-new"
+    ) {
+      void this.#loadAuth();
+    } else if (typeof globalThis.requestIdleCallback === "function") {
       globalThis.requestIdleCallback(() => void this.#loadAuth(), {
         timeout: 1200,
       });
@@ -100,6 +106,7 @@ export class N0App extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.removeEventListener("t0-auth-logout", this.handleLogout);
+    this.removeEventListener("t0-navigate", this.handleNavigate);
     this.removeEventListener("click", this.handleInject);
     globalThis.removeEventListener("popstate", this.handlePopState);
     globalThis.removeEventListener("languagechange", this.handleLanguageChange);
@@ -156,6 +163,14 @@ export class N0App extends LitElement {
     const next = getBrowserLang(navigator);
     await loadLocale(next);
     this.lang = next;
+  };
+
+  handleNavigate = (e: Event) => {
+    const path = (e as CustomEvent<{ path?: string }>).detail?.path;
+    if (!path) return;
+    const targetUrl = new URL(path, document.location.origin);
+    if (targetUrl.origin !== document.location.origin) return;
+    this.createAndInjectComponentForUrl(targetUrl, true);
   };
 
   handlePopState = () => {

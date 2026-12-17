@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { StorageBackend } from "../storage/types.ts";
+import { publicOrg } from "./auth.ts";
 
 export const createRaceGetHandler = (storage: StorageBackend) => {
   return async (c: Context) => {
@@ -20,7 +21,7 @@ export const createOrgGetHandler = (storage: StorageBackend) => {
     if (!org) {
       throw new HTTPException(404, { message: "Not found" });
     }
-    return c.json({ org });
+    return c.json({ org: publicOrg(org) });
   };
 };
 
@@ -37,7 +38,7 @@ export const createGetXIdHandler = (storage: StorageBackend) => {
     if (entity === "org") {
       const org = await storage.getOrg(id);
       if (!org) throw new HTTPException(404, { message: "Not found" });
-      return c.json({ org });
+      return c.json({ org: publicOrg(org) });
     }
     throw new HTTPException(404, { message: "Not found" });
   };

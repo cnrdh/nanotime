@@ -33,6 +33,9 @@ export interface RouteSpec {
 
 export const routes: readonly RouteSpec[] = [
   { element: "t0-home", matcher: regexRoute(/^\/$/, []) },
+  { element: "t0-account", matcher: regexRoute(/^\/account\/?$/, []) },
+  // Explicit /race/new MUST precede /race/:id so "new" is not parsed as a race ID
+  { element: "t0-race-new", matcher: regexRoute(/^\/race\/new\/?$/, []) },
   // Explicit race tabs first so /race/:id/:athlete matches any other 2nd segment
   {
     element: "t0-race",

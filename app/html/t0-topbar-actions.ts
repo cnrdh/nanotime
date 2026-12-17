@@ -59,9 +59,13 @@ export class T0TopbarActions extends LitElement {
     }
   }
 
-  #onLogout() {
+  #closeUserMenu() {
     const details = this.querySelector<HTMLDetailsElement>("details.t0-user-menu");
     if (details) details.open = false;
+  }
+
+  #onLogout() {
+    this.#closeUserMenu();
     this.dispatchEvent(
       new CustomEvent("t0-auth-logout", { bubbles: true, composed: true }),
     );
@@ -177,6 +181,28 @@ export class T0TopbarActions extends LitElement {
                       ? html`<span class="t0-role-pill mono">${user.role}</span>`
                       : null}
                   </div>
+                  <hr class="t0-user-menu-sep" />
+                  <a
+                    href="/account"
+                    class="t0-user-menu-btn"
+                    @click="${() => this.#closeUserMenu()}"
+                  >
+                    ${t0Icon("user", { style: "font-size: 0.95rem;" })}
+                    <span>${t("auth.account", lang)}</span>
+                  </a>
+                  ${user.canCreateRace || user.role === "admin"
+                    ? html`
+                      <a
+                        href="/race/new"
+                        class="t0-user-menu-btn"
+                        @click="${() => this.#closeUserMenu()}"
+                      >
+                        ${t0Icon("plus", { style: "font-size: 0.95rem;" })}
+                        <span>${t("auth.newRace", lang)}</span>
+                      </a>
+                    `
+                    : null}
+                  <hr class="t0-user-menu-sep" />
                   <button
                     type="button"
                     class="t0-user-menu-btn"

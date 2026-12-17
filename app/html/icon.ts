@@ -16,6 +16,7 @@ export type IconName =
   | "layout-rows"
   | "list"
   | "logout"
+  | "plus"
   | "printer"
   | "route"
   | "search"

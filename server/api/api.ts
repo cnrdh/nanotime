@@ -8,6 +8,10 @@ import { type AuthConfig, createAuthRoutes } from "./auth.ts";
 import { createOrgGetHandler, createRaceGetHandler } from "./kv_handlers.ts";
 import { createLiveSimHandler } from "./live_sim_handler.ts";
 import { createRaceAthletesHandler } from "./race_athletes_handler.ts";
+import {
+  createOrgListHandler,
+  createRaceCreateHandler,
+} from "./race_create_handler.ts";
 import { createRaceEmitsHandler } from "./race_emits_handler.ts";
 import { createTimesHandler } from "./race_times_handlers.ts";
 import { createRacelistHandler } from "./racelist_handlers.ts";
@@ -36,15 +40,17 @@ export const createNanotimeApi = (
 ) => {
   return new Hono()
     .use("/*", cors())
-    .route("/auth", createAuthRoutes(authConfig))
+    .route("/auth", createAuthRoutes(authConfig, storage))
     .get("/", nanotimeRootHandler)
+    .get("/org/list", createOrgListHandler(storage))
+    .get("/org/:id", createOrgGetHandler(storage))
     .get("/race/list", createRacelistHandler(storage))
+    .post("/race", createRaceCreateHandler(storage, authConfig, r2))
     .get("/race/:id/chunks", createSignalChunksHandler(storage))
     .get("/race/:id/signal/:name", createSignalChunkNdjsonHandler(storage))
     .get("/race/:id/raw/emit/:name", createRawEmitChunkTextHandler(storage))
     .post("/race/:id/signal", createAppendSignalEventHandler(storage, authConfig, r2))
     .get("/race/:id", createRaceGetHandler(storage))
-    .get("/org/:id", createOrgGetHandler(storage))
     .get("/emits/:raceid/:serial", createRaceEmitsHandler(storage))
     .get("/athletes/:raceid", createRaceAthletesHandler(storage))
     .get("/times/:raceid/:athleteid?", createTimesHandler(storage))

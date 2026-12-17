@@ -2,8 +2,16 @@ import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
+import type { StorageBackend } from "../storage/types.ts";
+import type { Org } from "../types.ts";
 
 export type AuthRole = "admin" | "operator" | "viewer";
+
+export interface AuthOrgSummary {
+  id: string;
+  name: string;
+  country?: string;
+}
 
 export interface AuthUser {
   sub: string;
@@ -12,6 +20,8 @@ export interface AuthUser {
   picture?: string;
   role: AuthRole;
   canPoll: boolean;
+  canCreateRace: boolean;
+  orgs: AuthOrgSummary[];
 }
 
 export interface AuthConfig {
@@ -147,6 +157,47 @@ export const resolveRole = (email: string, config: AuthConfig): AuthRole => {
   if (parseEmailSet(config.adminEmails).has(normalized)) return "admin";
   if (parseEmailSet(config.operatorEmails).has(normalized)) return "operator";
   return "viewer";
+};
+
+export const publicOrg = (org: Org): Omit<Org, "operators"> => {
+  const { operators: _operators, ...rest } = org;
+  return rest;
+};
+
+export const isOrgOperator = (
+  email: string,
+  org: Pick<Org, "operators">,
+): boolean => {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized || !Array.isArray(org.operators)) return false;
+  return org.operators.some((e) => e.trim().toLowerCase() === normalized);
+};
+
+export const canOperateOrg = (
+  user: Pick<AuthUser, "email" | "role">,
+  org: Pick<Org, "operators">,
+): boolean => {
+  if (user.role === "admin") return true;
+  return isOrgOperator(user.email, org);
+};
+
+export const resolveUserOrgs = async (
+  email: string,
+  role: AuthRole,
+  storage?: StorageBackend,
+): Promise<AuthOrgSummary[]> => {
+  if (!storage) return [];
+  const allOrgs = await storage.listOrgs();
+  const matched = role === "admin"
+    ? allOrgs
+    : allOrgs.filter((org) => isOrgOperator(email, org));
+  return matched
+    .map((org): AuthOrgSummary => ({
+      id: org.id,
+      name: org.name,
+      ...(org.country ? { country: org.country } : {}),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 };
 
 const ROLE_RANK: Record<AuthRole, number> = {
@@ -319,13 +370,18 @@ const POPUP_HEADERS = {
 export const readSessionUser = async (
   c: Context,
   config: AuthConfig,
+  storage?: StorageBackend,
 ): Promise<AuthUser | null> => {
   const secret = resolveSigningSecret(c, config);
   if (!secret) return null;
   const raw = getCookie(c, SESSION_COOKIE);
   const payload = await verifyPayload<SessionTokenPayload>(raw, secret);
   if (!payload?.email || payload.typ !== "session") return null;
-  const role = resolveRole(payload.email, config);
+  const baseRole = resolveRole(payload.email, config);
+  const orgs = await resolveUserOrgs(payload.email, baseRole, storage);
+  const role: AuthRole = baseRole === "viewer" && orgs.length > 0
+    ? "operator"
+    : baseRole;
   return {
     sub: payload.sub,
     email: payload.email,
@@ -333,15 +389,18 @@ export const readSessionUser = async (
     picture: payload.picture,
     role,
     canPoll: role === "admin" || role === "operator",
+    canCreateRace: role === "admin" || orgs.length > 0,
+    orgs,
   };
 };
 
 export const requireRole = (
   config: AuthConfig,
   minRole: AuthRole,
+  storage?: StorageBackend,
 ): MiddlewareHandler =>
 async (c, next) => {
-  const user = await readSessionUser(c, config);
+  const user = await readSessionUser(c, config, storage);
   if (!user) {
     return c.json({ error: "Authentication required" }, 401);
   }
@@ -352,14 +411,17 @@ async (c, next) => {
   await next();
 };
 
-export const createAuthRoutes = (config: AuthConfig = {}) => {
+export const createAuthRoutes = (
+  config: AuthConfig = {},
+  storage?: StorageBackend,
+) => {
   const app = new Hono();
   const isConfigured = Boolean(
     config.googleClientId?.trim() && config.googleClientSecret?.trim(),
   );
 
   app.get("/me", async (c) => {
-    const user = await readSessionUser(c, config);
+    const user = await readSessionUser(c, config, storage);
     return c.json({
       authenticated: Boolean(user),
       configured: isConfigured,

@@ -273,6 +273,11 @@ export class InMemoryStorage implements StorageBackend {
     return Promise.resolve();
   }
 
+  listOrgs(): Promise<Org[]> {
+    const ids = [...this.#orgs.keys()].sort((a, b) => a.localeCompare(b));
+    return Promise.resolve(ids.map((id) => cloneWithBigInt(this.#orgs.get(id)!)));
+  }
+
   saveRace(race: Race): Promise<void> {
     this.#races.set(race.id, serializeRace(race));
     return Promise.resolve();

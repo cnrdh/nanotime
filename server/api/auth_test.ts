@@ -1,6 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
+import "../helpers/temporal_polyfill.ts";
+import { createNanotimeApi } from "./api.ts";
+import { InMemoryStorage } from "../storage/memory.ts";
+import type { R2BucketLike } from "../storage/r2_snapshots.ts";
+import { LiveEventBus } from "../timing/live_bus.ts";
+import { routes } from "../../app/routing/routes.ts";
 import {
   assertSameOriginMutation,
   createAuthRoutes,
@@ -246,5 +252,226 @@ describe("auth & ACL", () => {
       body: JSON.stringify({ ok: true }),
     });
     assert.equal(okMut.status, 200);
+  });
+
+  it("enforces org-scoped operator rights on /auth/me, /org/list, and POST /race", async () => {
+    const storage = new InMemoryStorage();
+    await storage.saveOrg({
+      id: "org_a",
+      name: "Tromsø Skiklubb Langrenn",
+      country: "NO",
+      adm1: "Troms",
+      adm2: "Tromsø",
+      venues: [{ id: "v1", name: "Tromsø Skistadion" }],
+      operators: ["multi@club.no"],
+    });
+    await storage.saveOrg({
+      id: "org_b",
+      name: "Kvaløysletta Skilag",
+      country: "NO",
+      adm1: "Troms",
+      adm2: "Tromsø",
+      venues: [],
+      operators: ["multi@club.no"],
+    });
+    await storage.saveOrg({
+      id: "org_c",
+      name: "Other Club IL",
+      country: "NO",
+      adm1: "Nordland",
+      adm2: "Bodø",
+      venues: [],
+      operators: ["someone-else@other.no"],
+    });
+
+    const writtenR2Keys: string[] = [];
+    const fakeR2: R2BucketLike = {
+      async put(key) {
+        writtenR2Keys.push(key);
+      },
+      async get() {
+        return null;
+      },
+    };
+
+    const cfg = {
+      googleClientId: "cid",
+      googleClientSecret: "csec",
+      authSecret: "org-scope-secret",
+      adminEmails: "boss@nanotime.app",
+    };
+
+    const api = createNanotimeApi(storage, new LiveEventBus(), cfg, fakeR2);
+
+    const makeCookie = async (email: string, name: string) => {
+      const tok = await signPayload(
+        {
+          typ: "session",
+          sub: email,
+          email,
+          name,
+          exp: Date.now() + 60_000,
+        },
+        cfg.authSecret,
+      );
+      return `nanotime_session=${tok}`;
+    };
+
+    const multiCookie = await makeCookie("multi@club.no", "Multi Op");
+    const adminCookie = await makeCookie("boss@nanotime.app", "Super Admin");
+    const viewerCookie = await makeCookie("viewer@example.com", "Viewer");
+
+    // Public org list and single org never expose operator email lists
+    const orgListRes = await api.request("https://nanotime.app/org/list");
+    assert.equal(orgListRes.status, 200);
+    const orgListJson = await orgListRes.json();
+    assert.equal(orgListJson.orgs.length, 3);
+    assert.equal("operators" in orgListJson.orgs[0], false);
+
+    const singleOrgRes = await api.request("https://nanotime.app/org/org_a");
+    assert.equal(singleOrgRes.status, 200);
+    const singleOrgJson = await singleOrgRes.json();
+    assert.equal("operators" in singleOrgJson.org, false);
+
+    // Multi-org operator sees ONLY their assigned orgs and is promoted to operator
+    const multiMe = await (
+      await api.request("https://nanotime.app/auth/me", {
+        headers: { cookie: multiCookie },
+      })
+    ).json();
+    assert.equal(multiMe.user.role, "operator");
+    assert.equal(multiMe.user.canCreateRace, true);
+    assert.deepEqual(
+      multiMe.user.orgs.map((o: { id: string }) => o.id),
+      ["org_b", "org_a"],
+    );
+
+    // Admin sees all orgs and canCreateRace
+    const adminMe = await (
+      await api.request("https://nanotime.app/auth/me", {
+        headers: { cookie: adminCookie },
+      })
+    ).json();
+    assert.equal(adminMe.user.role, "admin");
+    assert.equal(adminMe.user.canCreateRace, true);
+    assert.equal(adminMe.user.orgs.length, 3);
+
+    // Viewer has no orgs and cannot create races
+    const viewerMe = await (
+      await api.request("https://nanotime.app/auth/me", {
+        headers: { cookie: viewerCookie },
+      })
+    ).json();
+    assert.equal(viewerMe.user.role, "viewer");
+    assert.equal(viewerMe.user.canCreateRace, false);
+    assert.deepEqual(viewerMe.user.orgs, []);
+
+    const postRace = (cookie: string | null, body: unknown) =>
+      api.request("https://nanotime.app/race", {
+        method: "POST",
+        headers: {
+          origin: "https://nanotime.app",
+          "sec-fetch-site": "same-origin",
+          "content-type": "application/json",
+          ...(cookie ? { cookie } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    // Unauthenticated -> 401
+    assert.equal(
+      (await postRace(null, { name: "Test", date: "2026-03-01", orgId: "org_a" }))
+        .status,
+      401,
+    );
+
+    // Viewer -> 403
+    assert.equal(
+      (await postRace(viewerCookie, { name: "Test", date: "2026-03-01", orgId: "org_a" }))
+        .status,
+      403,
+    );
+
+    // Operator cannot create race for unassigned org_c -> 403
+    assert.equal(
+      (await postRace(multiCookie, { name: "Test", date: "2026-03-01", orgId: "org_c" }))
+        .status,
+      403,
+    );
+
+    // Operator cannot create race for brand-new orgName -> 403
+    assert.equal(
+      (await postRace(multiCookie, { name: "Test", date: "2026-03-01", orgName: "New Club" }))
+        .status,
+      403,
+    );
+
+    // Operator CAN create race for their own org_a -> 201
+    const opCreate = await postRace(multiCookie, {
+      name: "Kretsrenn 2026",
+      date: "2026-03-01",
+      orgId: "org_a",
+    });
+    assert.equal(opCreate.status, 201);
+    const opRaceJson = await opCreate.json();
+    assert.equal(opRaceJson.ok, true);
+    assert.equal(opRaceJson.race.name, "Kretsrenn 2026");
+    assert.equal(opRaceJson.race.orgs[0].id, "org_a");
+    assert.equal("operators" in opRaceJson.race.orgs[0], false);
+    assert.ok(writtenR2Keys.includes(`v0/race/${opRaceJson.race.id}/meta.json`));
+    assert.ok(writtenR2Keys.includes(`v0/race/${opRaceJson.race.id}/startlist.ndjson`));
+
+    // Admin CAN create race for ANY org (org_c) and for a brand-new orgName -> 201
+    const adminExisting = await postRace(adminCookie, {
+      name: "Bodø Sprint",
+      date: "2026-03-05",
+      orgId: "org_c",
+    });
+    assert.equal(adminExisting.status, 201);
+
+    const adminNewOrg = await postRace(adminCookie, {
+      name: "Finse Skimaraton",
+      date: "2026-04-12",
+      orgName: "Finse IL",
+    });
+    assert.equal(adminNewOrg.status, 201);
+    const adminNewJson = await adminNewOrg.json();
+    assert.equal(adminNewJson.race.orgs[0].name, "Finse IL");
+    const createdOrg = await storage.getOrg(adminNewJson.race.orgs[0].id);
+    assert.equal(createdOrg?.name, "Finse IL");
+
+    // Validation errors -> 400
+    assert.equal(
+      (await postRace(adminCookie, { name: "", date: "2026-03-01", orgId: "org_a" }))
+        .status,
+      400,
+    );
+    assert.equal(
+      (await postRace(adminCookie, { name: "Bad Date", date: "01-03-2026", orgId: "org_a" }))
+        .status,
+      400,
+    );
+    assert.equal(
+      (await postRace(adminCookie, { name: "No Org", date: "2026-03-01" })).status,
+      400,
+    );
+  });
+
+  it("matches /account and /race/new before /race/:id in SPA routes", () => {
+    const matchPath = (path: string) => {
+      const url = new URL(path, "https://nanotime.app");
+      for (const spec of routes) {
+        const m = spec.matcher.exec(url);
+        if (m) return { element: spec.element, groups: m.pathname.groups };
+      }
+      return null;
+    };
+
+    assert.equal(matchPath("/account")?.element, "t0-account");
+    assert.equal(matchPath("/race/new")?.element, "t0-race-new");
+    const raceMatch = matchPath("/race/01m9abc/startlist");
+    assert.equal(raceMatch?.element, "t0-race");
+    assert.equal(raceMatch?.groups.id, "01m9abc");
+    assert.equal(raceMatch?.groups.tab, "startlist");
   });
 });

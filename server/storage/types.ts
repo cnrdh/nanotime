@@ -57,6 +57,7 @@ export interface StorageBackend {
   // Orgs
   getOrg(id: string): Promise<Org | null>;
   saveOrg(org: Org): Promise<void>;
+  listOrgs(): Promise<Org[]>;
 
   // Races
   saveRace(race: Race): Promise<void>;

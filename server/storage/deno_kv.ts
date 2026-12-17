@@ -288,6 +288,16 @@ export class DenoKvStorage implements StorageBackend {
     await this.#kv.set([k0_org, org.id], cloneWithBigInt(org));
   }
 
+  async listOrgs(): Promise<Org[]> {
+    const out: Org[] = [];
+    for await (const entry of this.#kv.list<Org>({ prefix: [k0_org] })) {
+      if (entry.value) {
+        out.push(cloneWithBigInt(entry.value));
+      }
+    }
+    return out;
+  }
+
   async saveRace(race: Race): Promise<void> {
     const serialized = serializeRace(race);
     await this.#kv.set([k0_race, race.id], serialized);

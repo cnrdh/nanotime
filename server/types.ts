@@ -124,6 +124,8 @@ export interface Org {
   adm1: string;
   adm2: string;
   venues: Venue[];
+  /** Normalized lowercase emails of users with operator rights for this organization. */
+  operators?: string[];
 }
 
 export type OrgMinimal = Pick<Org, "name" | "country">;
