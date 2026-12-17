@@ -138,6 +138,9 @@ export class T0StartlistEditor extends LitElement {
   @property({ type: String })
   accessor mode: "create" | "edit" = "create";
 
+  @property({ type: String })
+  accessor initialTab: EditorTab = "add";
+
   @property({ attribute: false })
   accessor starter: Starter | null = null;
 
@@ -202,6 +205,10 @@ export class T0StartlistEditor extends LitElement {
   }
 
   override willUpdate(changed: PropertyValues) {
+    if (this.mode === "create" && changed.has("initialTab")) {
+      this.#activeTab = this.initialTab;
+      this.#clearMessages();
+    }
     if (this.mode === "edit" && changed.has("starter") && this.starter) {
       const s = this.starter;
       this.#bib = s.bib !== undefined && s.bib !== null ? String(s.bib) : "";

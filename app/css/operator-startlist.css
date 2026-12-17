@@ -7,6 +7,30 @@ t0-startlist-editor {
   box-sizing: border-box;
 }
 
+.t0-startlist-empty-card {
+  justify-items: start;
+}
+
+.t0-startlist-dialog {
+  width: min(46rem, calc(100vw - 2rem));
+}
+
+.t0-startlist-dialog .t0-op-panel {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+}
+
+.t0-startlist-dialog .t0-op-title {
+  display: none;
+}
+
+.t0-startlist-dialog .t0-op-header {
+  grid-template-columns: auto;
+  justify-content: start;
+}
+
 .t0-op-panel {
   display: grid;
   gap: 0.9rem;

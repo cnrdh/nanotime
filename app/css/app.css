@@ -2409,3 +2409,11 @@ t0-debug-details {
     gap: 0.3rem;
   }
 }
+
+.t0-startlist-toolbar-right {
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 0.45rem;
+  justify-self: end;
+}

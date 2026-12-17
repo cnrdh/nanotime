@@ -122,10 +122,6 @@ export class T0Race extends LitElement {
   accessor #infoOpen = false;
 
   @state()
-  accessor #sidebarLoaded = typeof customElements !== "undefined" &&
-    Boolean(customElements.get("t0-operator-sidebar"));
-
-  @state()
   accessor #setupLoaded = typeof customElements !== "undefined" &&
     Boolean(customElements.get("t0-race-setup"));
 
@@ -141,7 +137,6 @@ export class T0Race extends LitElement {
   #printMql: MediaQueryList | null = null;
   #pendingAthleteParam: string | null = null;
   #activeAthleteId: string | null = null;
-  #sidebarImportStarted = false;
   #setupImportStarted = false;
 
   #filters: RaceFilterState = {
@@ -353,35 +348,8 @@ export class T0Race extends LitElement {
     this.#machine.updateRace(updated);
   };
 
-  #handleRaceTabEvent = (e: Event) => {
-    const tab = (e as CustomEvent<{ tab?: RaceTab }>).detail?.tab;
-    if (!tab) return;
-    switch (tab) {
-      case "results":
-      case "live":
-      case "startlist":
-      case "setup":
-      case "debug":
-        this.#selectTab(tab);
-        break;
-      default:
-        break;
-    }
-  };
-
   #ensureOperatorBundles(canEdit: boolean, activeTab: RaceTab) {
     if (!canEdit) return;
-    if (!this.#sidebarImportStarted) {
-      this.#sidebarImportStarted = true;
-      void import("./t0-operator-sidebar.ts")
-        .then(() => {
-          this.#sidebarLoaded = true;
-        })
-        .catch((err) => {
-          console.error("[t0-race] Failed to load operator sidebar:", err);
-          this.#sidebarImportStarted = false;
-        });
-    }
     if (activeTab === "setup" && !this.#setupImportStarted) {
       this.#setupImportStarted = true;
       void import("./t0-race-setup.ts")
@@ -430,7 +398,6 @@ export class T0Race extends LitElement {
     this.addEventListener("t0-navigate-filter", this.#handleNavigateFilter);
     this.addEventListener("t0-startlist-updated", this.#handleStartlistUpdated);
     this.addEventListener("t0-race-updated", this.#handleRaceUpdated);
-    this.addEventListener("t0-race-tab", this.#handleRaceTabEvent);
     globalThis.addEventListener?.("beforeprint", this.#handleBeforePrint);
     globalThis.addEventListener?.("afterprint", this.#handleAfterPrint);
     if (typeof globalThis.matchMedia === "function") {
@@ -721,19 +688,9 @@ export class T0Race extends LitElement {
         ? "startlist"
         : this.activeTab;
     const canEdit = canEditRace(this.context?.auth?.user, race);
-    const showSidebar = canEdit && this.#sidebarLoaded;
 
     return html`
-      <div class="t0-race-shell${showSidebar ? " t0-race-shell-operator" : ""}">
-        ${showSidebar
-          ? html`
-            <t0-operator-sidebar
-              .race="${race}"
-              .activeTab="${activeTab}"
-              .lang="${lang}"
-            ></t0-operator-sidebar>
-          `
-          : null}
+      <div class="t0-race-shell">
         <main style="display: grid; align-content: start; gap: 0.75rem; padding-top: 1.25rem;">
           ${racePrintHeader({
             race,
@@ -848,7 +805,6 @@ export class T0Race extends LitElement {
     this.removeEventListener("t0-navigate-filter", this.#handleNavigateFilter);
     this.removeEventListener("t0-startlist-updated", this.#handleStartlistUpdated);
     this.removeEventListener("t0-race-updated", this.#handleRaceUpdated);
-    this.removeEventListener("t0-race-tab", this.#handleRaceTabEvent);
   }
   protected override createRenderRoot() {
     return this;

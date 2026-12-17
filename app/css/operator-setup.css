@@ -1,106 +1,9 @@
-/* Operator Sidebar & Race Setup UI (pure CSS Grid only) */
+/* Race Setup UI (pure CSS Grid only) */
 
-.t0-race-shell.t0-race-shell-operator {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-@media (min-width: 960px) {
-  .t0-race-shell.t0-race-shell-operator {
-    grid-template-columns: 15rem minmax(0, 1fr);
-    align-items: start;
-  }
-
-  .t0-race-shell.t0-race-shell-operator > t0-operator-sidebar {
-    position: sticky;
-    top: 1.25rem;
-  }
-}
-
-t0-operator-sidebar,
 t0-race-setup {
   display: block;
   width: 100%;
   min-width: 0;
-}
-
-.t0-op-sidebar-card {
-  display: grid;
-  gap: 0.85rem;
-  padding: 1rem;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: var(--card);
-}
-
-.t0-op-sidebar-head {
-  display: grid;
-  gap: 0.2rem;
-  padding-inline: 0.35rem;
-}
-
-.t0-op-sidebar-kicker {
-  margin: 0;
-  font-size: 0.68rem;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--color-live);
-}
-
-.t0-op-sidebar-race {
-  margin: 0;
-  font-size: 0.86rem;
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--foreground);
-  overflow-wrap: anywhere;
-}
-
-.t0-op-sidebar-nav {
-  display: grid;
-  gap: 0.2rem;
-}
-
-.t0-op-sidebar-sep {
-  margin: 0;
-  border: 0;
-  border-top: 1px solid var(--border);
-}
-
-.t0-op-sidebar-link {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: 0.55rem;
-  min-height: 2.35rem;
-  padding: 0 0.6rem;
-  border-radius: calc(var(--radius) - 2px);
-  border: 1px solid transparent;
-  color: var(--muted-foreground);
-  font-size: 0.84rem;
-  font-weight: 500;
-  text-decoration: none;
-  transition:
-    background-color 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease;
-}
-
-.t0-op-sidebar-link:hover {
-  background: var(--secondary);
-  color: var(--foreground);
-}
-
-.t0-op-sidebar-link:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
-}
-
-.t0-op-sidebar-link[aria-current="page"] {
-  background: var(--secondary);
-  border-color: var(--border);
-  color: var(--foreground);
-  font-weight: 600;
 }
 
 @media (max-width: 959px) {
@@ -366,10 +269,4 @@ t0-race-setup {
 
 :root:not(.dark) .t0-setup-status-ok {
   color: oklch(0.4 0.15 155);
-}
-
-@media print {
-  t0-operator-sidebar {
-    display: none !important;
-  }
 }
