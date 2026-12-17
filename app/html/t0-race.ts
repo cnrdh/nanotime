@@ -36,10 +36,39 @@ import {
 } from "t0/server/timing/signal_event.ts";
 import type { T0AthleteDialog } from "./t0-athlete-dialog.ts";
 
+const TIME_SIGNAL_OPS = new Set(["pass", "gate", "start"]);
+
+const hasTimeSignals = (race: T0RaceContext | null | undefined): boolean => {
+  if (!race) return false;
+  if (race.machine) {
+    if (race.machine.events.length > 0) return true;
+    for (const ev of race.machine.signalLog) {
+      if (TIME_SIGNAL_OPS.has(ev.op)) return true;
+    }
+    for (const r of race.machine.getResults().values()) {
+      if (r.finish || r.used || r.passes.length > 0 || r.allSignals.length > 0) {
+        return true;
+      }
+    }
+  }
+  if (
+    !race.machine?.hydrated &&
+    race.signalChunks?.some((c) => c.lines > 0)
+  ) {
+    return true;
+  }
+  return Boolean(
+    race.athletes?.some((a) => a.finish !== undefined && a.finish !== null),
+  );
+};
+
 export const racePhaseTab = (
   race: T0RaceContext | null | undefined,
 ): "startlist" | "live" | "results" => {
   if (Array.isArray(race?.athletes) && race.athletes.length === 0) {
+    return "startlist";
+  }
+  if (!hasTimeSignals(race)) {
     return "startlist";
   }
   const rawFrom = race?.active?.from;
@@ -509,11 +538,6 @@ export class T0Race extends LitElement {
           this.race = raceObj;
           if (!hasAthletes(raceObj) && this.activeTab !== "setup") {
             this.activeTab = "info";
-          } else if (
-            hideTimingTabs(raceObj) &&
-            (this.activeTab === "results" || this.activeTab === "live")
-          ) {
-            this.activeTab = "startlist";
           }
 
           this.#unsubscribeMachine = machine.subscribe(() => {
