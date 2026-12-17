@@ -317,210 +317,214 @@ export class T0Info extends LitElement {
         </section>
 
         <!-- Useful Links -->
-        <section class="t0-info-section">
-          <div class="t0-info-links-head">
-            <t0-header heading="${t("info.links", lang)}" subheading=""></t0-header>
-            ${canEdit && !this.#editingLinks
-              ? html`
-                <button
-                  type="button"
-                  class="t0-btn-secondary"
-                  @click="${() => this.#startEditLinks(safeLinks)}"
-                >
-                  ${msg.editLinks}
-                </button>
-              `
-              : null}
-          </div>
+        ${canEdit || safeLinks.length > 0
+          ? html`
+            <section class="t0-info-section">
+              <div class="t0-info-links-head">
+                <t0-header heading="${t("info.links", lang)}" subheading=""></t0-header>
+                ${canEdit && !this.#editingLinks
+                  ? html`
+                    <button
+                      type="button"
+                      class="t0-btn-secondary"
+                      @click="${() => this.#startEditLinks(safeLinks)}"
+                    >
+                      ${msg.editLinks}
+                    </button>
+                  `
+                  : null}
+              </div>
 
-          ${this.#editingLinks
-            ? html`
-              <form class="t0-info-link-editor" @submit="${this.#saveLinks}" novalidate>
-                ${this.#drafts.length === 0
-                  ? html`<p class="t0-info-empty">${msg.noLinks}</p>`
-                  : html`
-                    <div class="t0-info-link-drafts">
-                      ${this.#drafts.map((d, idx) => {
-                        const isOpen = this.#activeUid === d.uid;
-                        const primary = d.label.trim() || d.title.trim() || d.href.trim() || msg.hrefPlaceholder;
-                        const secondary = [d.href.trim(), d.hreflang.trim()]
-                          .filter(Boolean)
-                          .join(" · ");
-                        return html`
-                          <div class="t0-info-link-card">
-                            <div class="t0-info-link-card-head">
-                              <div class="t0-info-link-card-meta">
-                                <strong>${primary}</strong>
-                                ${secondary
-                                  ? html`<span class="mono text-xs text-muted-foreground">${secondary}</span>`
-                                  : null}
-                              </div>
-                              <div class="t0-info-link-card-actions">
-                                <button
-                                  type="button"
-                                  class="t0-btn-secondary"
-                                  @click="${() => {
-                                    this.#activeUid = isOpen ? null : d.uid;
-                                  }}"
-                                >
-                                  ${isOpen ? msg.done : msg.edit}
-                                </button>
-                                <button
-                                  type="button"
-                                  class="t0-info-btn-danger"
-                                  @click="${() => this.#removeLink(d.uid)}"
-                                >
-                                  ${msg.remove}
-                                </button>
-                              </div>
-                            </div>
-
-                            ${isOpen
-                              ? html`
-                                <div class="t0-info-link-fields">
-                                  <div class="t0-field">
-                                    <label class="t0-label" for="t0-info-lnk-label-${idx}">
-                                      ${msg.label}
-                                    </label>
-                                    <input
-                                      id="t0-info-lnk-label-${idx}"
-                                      type="text"
-                                      class="t0-input"
-                                      placeholder="${msg.labelPlaceholder}"
-                                      .value="${d.label}"
-                                      @input="${(e: InputEvent) =>
-                                        this.#updateLink(d.uid, {
-                                          label: (e.target as HTMLInputElement).value,
-                                        })}"
-                                    />
+              ${this.#editingLinks
+                ? html`
+                  <form class="t0-info-link-editor" @submit="${this.#saveLinks}" novalidate>
+                    ${this.#drafts.length > 0
+                      ? html`
+                        <div class="t0-info-link-drafts">
+                          ${this.#drafts.map((d, idx) => {
+                            const isOpen = this.#activeUid === d.uid;
+                            const primary = d.label.trim() || d.title.trim() || d.href.trim() || msg.hrefPlaceholder;
+                            const secondary = [d.href.trim(), d.hreflang.trim()]
+                              .filter(Boolean)
+                              .join(" · ");
+                            return html`
+                              <div class="t0-info-link-card">
+                                <div class="t0-info-link-card-head">
+                                  <div class="t0-info-link-card-meta">
+                                    <strong>${primary}</strong>
+                                    ${secondary
+                                      ? html`<span class="mono text-xs text-muted-foreground">${secondary}</span>`
+                                      : null}
                                   </div>
-
-                                  <div class="t0-field">
-                                    <label class="t0-label" for="t0-info-lnk-href-${idx}">
-                                      ${msg.href}
-                                    </label>
-                                    <input
-                                      id="t0-info-lnk-href-${idx}"
-                                      type="url"
-                                      class="t0-input mono"
-                                      required
-                                      placeholder="${msg.hrefPlaceholder}"
-                                      .value="${d.href}"
-                                      @input="${(e: InputEvent) =>
-                                        this.#updateLink(d.uid, {
-                                          href: (e.target as HTMLInputElement).value,
-                                        })}"
-                                    />
-                                  </div>
-
-                                  <div class="t0-field">
-                                    <label class="t0-label" for="t0-info-lnk-title-${idx}">
-                                      ${msg.title}
-                                    </label>
-                                    <input
-                                      id="t0-info-lnk-title-${idx}"
-                                      type="text"
-                                      class="t0-input"
-                                      placeholder="${msg.titlePlaceholder}"
-                                      .value="${d.title}"
-                                      @input="${(e: InputEvent) =>
-                                        this.#updateLink(d.uid, {
-                                          title: (e.target as HTMLInputElement).value,
-                                        })}"
-                                    />
-                                  </div>
-
-                                  <div class="t0-field">
-                                    <label class="t0-label" for="t0-info-lnk-lang-${idx}">
-                                      ${msg.hreflang}
-                                    </label>
-                                    <input
-                                      id="t0-info-lnk-lang-${idx}"
-                                      type="text"
-                                      class="t0-input mono"
-                                      placeholder="${msg.hreflangPlaceholder}"
-                                      .value="${d.hreflang}"
-                                      @input="${(e: InputEvent) =>
-                                        this.#updateLink(d.uid, {
-                                          hreflang: (e.target as HTMLInputElement).value,
-                                        })}"
-                                    />
+                                  <div class="t0-info-link-card-actions">
+                                    <button
+                                      type="button"
+                                      class="t0-btn-secondary"
+                                      @click="${() => {
+                                        this.#activeUid = isOpen ? null : d.uid;
+                                      }}"
+                                    >
+                                      ${isOpen ? msg.done : msg.edit}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      class="t0-info-btn-danger"
+                                      @click="${() => this.#removeLink(d.uid)}"
+                                    >
+                                      ${msg.remove}
+                                    </button>
                                   </div>
                                 </div>
-                              `
-                              : null}
-                          </div>
-                        `;
-                      })}
+
+                                ${isOpen
+                                  ? html`
+                                    <div class="t0-info-link-fields">
+                                      <div class="t0-field">
+                                        <label class="t0-label" for="t0-info-lnk-label-${idx}">
+                                          ${msg.label}
+                                        </label>
+                                        <input
+                                          id="t0-info-lnk-label-${idx}"
+                                          type="text"
+                                          class="t0-input"
+                                          placeholder="${msg.labelPlaceholder}"
+                                          .value="${d.label}"
+                                          @input="${(e: InputEvent) =>
+                                            this.#updateLink(d.uid, {
+                                              label: (e.target as HTMLInputElement).value,
+                                            })}"
+                                        />
+                                      </div>
+
+                                      <div class="t0-field">
+                                        <label class="t0-label" for="t0-info-lnk-href-${idx}">
+                                          ${msg.href}
+                                        </label>
+                                        <input
+                                          id="t0-info-lnk-href-${idx}"
+                                          type="url"
+                                          class="t0-input mono"
+                                          required
+                                          placeholder="${msg.hrefPlaceholder}"
+                                          .value="${d.href}"
+                                          @input="${(e: InputEvent) =>
+                                            this.#updateLink(d.uid, {
+                                              href: (e.target as HTMLInputElement).value,
+                                            })}"
+                                        />
+                                      </div>
+
+                                      <div class="t0-field">
+                                        <label class="t0-label" for="t0-info-lnk-title-${idx}">
+                                          ${msg.title}
+                                        </label>
+                                        <input
+                                          id="t0-info-lnk-title-${idx}"
+                                          type="text"
+                                          class="t0-input"
+                                          placeholder="${msg.titlePlaceholder}"
+                                          .value="${d.title}"
+                                          @input="${(e: InputEvent) =>
+                                            this.#updateLink(d.uid, {
+                                              title: (e.target as HTMLInputElement).value,
+                                            })}"
+                                        />
+                                      </div>
+
+                                      <div class="t0-field">
+                                        <label class="t0-label" for="t0-info-lnk-lang-${idx}">
+                                          ${msg.hreflang}
+                                        </label>
+                                        <input
+                                          id="t0-info-lnk-lang-${idx}"
+                                          type="text"
+                                          class="t0-input mono"
+                                          placeholder="${msg.hreflangPlaceholder}"
+                                          .value="${d.hreflang}"
+                                          @input="${(e: InputEvent) =>
+                                            this.#updateLink(d.uid, {
+                                              hreflang: (e.target as HTMLInputElement).value,
+                                            })}"
+                                        />
+                                      </div>
+                                    </div>
+                                  `
+                                  : null}
+                              </div>
+                            `;
+                          })}
+                        </div>
+                      `
+                      : null}
+
+                    ${this.#error
+                      ? html`<p class="t0-form-error" role="alert">${this.#error}</p>`
+                      : null}
+
+                    <div class="t0-info-link-bar">
+                      <button
+                        type="button"
+                        class="t0-btn-secondary"
+                        ?disabled="${this.#saving}"
+                        @click="${this.#addLink}"
+                      >
+                        ${t0Icon("plus")}
+                        <span>${msg.addLink}</span>
+                      </button>
+                      <button
+                        type="submit"
+                        class="t0-btn-primary"
+                        ?disabled="${this.#saving}"
+                      >
+                        ${this.#saving ? msg.saving : msg.save}
+                      </button>
+                      <button
+                        type="button"
+                        class="t0-btn-secondary"
+                        ?disabled="${this.#saving}"
+                        @click="${this.#cancelEditLinks}"
+                      >
+                        ${msg.cancel}
+                      </button>
                     </div>
-                  `}
-
-                ${this.#error
-                  ? html`<p class="t0-form-error" role="alert">${this.#error}</p>`
-                  : null}
-
-                <div class="t0-info-link-bar">
-                  <button
-                    type="button"
-                    class="t0-btn-secondary"
-                    ?disabled="${this.#saving}"
-                    @click="${this.#addLink}"
-                  >
-                    ${t0Icon("plus")}
-                    <span>${msg.addLink}</span>
-                  </button>
-                  <button
-                    type="submit"
-                    class="t0-btn-primary"
-                    ?disabled="${this.#saving}"
-                  >
-                    ${this.#saving ? msg.saving : msg.save}
-                  </button>
-                  <button
-                    type="button"
-                    class="t0-btn-secondary"
-                    ?disabled="${this.#saving}"
-                    @click="${this.#cancelEditLinks}"
-                  >
-                    ${msg.cancel}
-                  </button>
-                </div>
-              </form>
-            `
-            : safeLinks.length === 0
-            ? html`<p class="t0-info-empty">${msg.noLinks}</p>`
-            : html`
-              <div class="t0-info-link-list">
-                ${safeLinks.map((link) => {
-                  const primary = link.label || link.title || link.href;
-                  const sub = linkDisplaySub(link);
-                  return html`
-                    <a
-                      href="${link.href}"
-                      title="${link.title ?? nothing}"
-                      hreflang="${link.hreflang ?? nothing}"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="t0-info-link-row hover:bg-secondary"
-                    >
-                      <span class="t0-info-link-text">
-                        <span class="t0-info-link-label text-sm font-medium">
-                          <span>${primary}</span>
-                          ${link.hreflang
-                            ? html`<span class="t0-info-hreflang mono">${link.hreflang}</span>`
-                            : null}
-                        </span>
-                        <span class="text-xs text-muted-foreground">${sub}</span>
-                      </span>
-                      ${t0Icon("external-link", {
-                        style: "color: var(--muted-foreground); font-size: 1rem;",
-                      })}
-                    </a>
-                  `;
-                })}
-              </div>
-            `}
-        </section>
+                  </form>
+                `
+                : safeLinks.length > 0
+                ? html`
+                  <div class="t0-info-link-list">
+                    ${safeLinks.map((link) => {
+                      const primary = link.label || link.title || link.href;
+                      const sub = linkDisplaySub(link);
+                      return html`
+                        <a
+                          href="${link.href}"
+                          title="${link.title ?? nothing}"
+                          hreflang="${link.hreflang ?? nothing}"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="t0-info-link-row hover:bg-secondary"
+                        >
+                          <span class="t0-info-link-text">
+                            <span class="t0-info-link-label text-sm font-medium">
+                              <span>${primary}</span>
+                              ${link.hreflang
+                                ? html`<span class="t0-info-hreflang mono">${link.hreflang}</span>`
+                                : null}
+                            </span>
+                            <span class="text-xs text-muted-foreground">${sub}</span>
+                          </span>
+                          ${t0Icon("external-link", {
+                            style: "color: var(--muted-foreground); font-size: 1rem;",
+                          })}
+                        </a>
+                      `;
+                    })}
+                  </div>
+                `
+                : null}
+            </section>
+          `
+          : null}
       </div>
     `;
   }

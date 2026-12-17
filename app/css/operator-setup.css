@@ -8,8 +8,109 @@ t0-race-setup {
 
 .t0-setup-stack {
   display: grid;
-  gap: 0.75rem;
+  gap: 1.15rem;
   width: 100%;
+}
+
+.t0-setup-group {
+  display: grid;
+  gap: 0.55rem;
+  width: 100%;
+}
+
+.t0-setup-group-label {
+  margin: 0;
+  padding-inline: 0.15rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+.t0-switch-card {
+  display: grid;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-sizing: border-box;
+}
+
+.t0-switch-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.85rem;
+  width: 100%;
+}
+
+.t0-switch {
+  display: grid;
+  align-items: center;
+  width: 2.75rem;
+  height: 1.55rem;
+  padding: 0.15rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--secondary);
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.t0-switch[aria-checked="true"] {
+  background: oklch(0.62 0.17 152);
+  border-color: oklch(0.62 0.17 152);
+}
+
+.t0-switch:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.t0-switch:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.t0-switch-thumb {
+  display: block;
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: 999px;
+  background: var(--foreground);
+  transform: translateX(0);
+  transition: transform 160ms ease, background-color 160ms ease;
+}
+
+.t0-switch[aria-checked="true"] .t0-switch-thumb {
+  background: white;
+  transform: translateX(1.2rem);
+}
+
+.t0-task-title-row {
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: center;
+  justify-content: start;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.t0-task-hint {
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted-foreground);
+  opacity: 0.7;
+  font-size: 0.85rem;
+  transition: opacity 140ms ease;
+}
+
+.t0-task-hint:hover {
+  opacity: 1;
 }
 
 .t0-task-card {

@@ -70,6 +70,23 @@ export type RaceTab =
 const hasAthletes = (race: T0RaceContext | null | undefined): boolean =>
   (race?.athletes?.length ?? 0) > 0;
 
+const hasTimerStations = (race: T0RaceContext | null | undefined): boolean =>
+  (race?.timers?.length ?? 0) > 0;
+
+const hasDebugMessages = (race: T0RaceContext | null | undefined): boolean =>
+  (race?.machine?.signalLog.length ?? 0) > 0 ||
+  (race?.machine?.events.length ?? 0) > 0 ||
+  Boolean(race?.signalChunks?.some((c) => c.lines > 0));
+
+const canShowDebugTab = (
+  race: T0RaceContext | null | undefined,
+  isLoggedIn: boolean,
+): boolean =>
+  isLoggedIn &&
+  hasAthletes(race) &&
+  hasTimerStations(race) &&
+  hasDebugMessages(race);
+
 const hideTimingTabs = (race: T0RaceContext): boolean =>
   racePhaseTab(race) === "startlist";
 
@@ -84,7 +101,7 @@ const resolveVisibleTab = (
   }
   const beforeStart = hideTimingTabs(race);
   const defaultTab: RaceTab = beforeStart ? "startlist" : "results";
-  if (requested === "debug" && !opts.isLoggedIn) {
+  if (requested === "debug" && !canShowDebugTab(race, opts.isLoggedIn)) {
     return defaultTab;
   }
   if (beforeStart && (requested === "results" || requested === "live")) {
@@ -120,9 +137,9 @@ const nav = (
       { key: "startlist", text: t("nav.startlist", lang), icon: "clock" },
     ];
   if (opts.showSetup) {
-    items.push({ key: "setup", text: t("nav.setup", lang), icon: "category" });
+    items.push({ key: "setup", text: t("nav.setup", lang), icon: "settings" });
   }
-  if (opts.showDebug && opts.hasAthletes) {
+  if (opts.showDebug) {
     items.push({ key: "debug", text: t("nav.debug", lang), icon: "bug" });
   }
   return items;
@@ -584,7 +601,7 @@ export class T0Race extends LitElement {
       hasAthletes: hasAthletes(this.race),
       beforeStart: hideTimingTabs(this.race),
       showSetup: canEditRace(this.context?.auth?.user, this.race),
-      showDebug: this.#debugEnabled && isLoggedIn,
+      showDebug: this.#debugEnabled && canShowDebugTab(this.race, isLoggedIn),
     }).map((item) => item.key);
     let nextIdx = currentIdx;
     switch (e.key) {
@@ -741,7 +758,7 @@ export class T0Race extends LitElement {
       isLoggedIn,
     });
     const canEdit = canEditRace(this.context?.auth?.user, race);
-    const showDebug = this.#debugEnabled && isLoggedIn && athletesPresent;
+    const showDebug = this.#debugEnabled && canShowDebugTab(race, isLoggedIn);
 
     return html`
       <div class="t0-race-shell">
@@ -754,7 +771,7 @@ export class T0Race extends LitElement {
           ${raceHeader({
             race,
             lang,
-            showInfoBtn: activeTab !== "info",
+            showInfoBtn: athletesPresent,
             onOpenInfo: () => this.#openInfo(),
           })}
           <div class="t0-tabs-bar">
@@ -800,40 +817,44 @@ export class T0Race extends LitElement {
         </main>
 
         <t0-athlete-dialog></t0-athlete-dialog>
-        <dialog
-          id="t0-race-info-dialog"
-          class="t0-dialog"
-          @click="${this.#handleInfoBackdropClick}"
-          @close="${() => {
-            this.#infoOpen = false;
-          }}"
-        >
-          ${this.#infoOpen
-            ? html`
-              <div class="t0-dialog-inner">
-                <header
-                  style="display: grid; grid-template-columns: 1fr auto; align-items: start; gap: 1rem;"
-                >
-                  <h2
-                    class="text-lg sm:text-xl font-bold"
-                    style="margin: 0; letter-spacing: -0.02em; line-height: 1.25;"
-                  >
-                    ${race?.name}
-                  </h2>
-                  <button
-                    type="button"
-                    class="t0-clear-btn"
-                    aria-label="${t("common.close", lang)}"
-                    @click="${() => this.#closeInfo()}"
-                  >
-                    ×
-                  </button>
-                </header>
-                <t0-info></t0-info>
-              </div>
-            `
-            : null}
-        </dialog>
+        ${athletesPresent
+          ? html`
+            <dialog
+              id="t0-race-info-dialog"
+              class="t0-dialog"
+              @click="${this.#handleInfoBackdropClick}"
+              @close="${() => {
+                this.#infoOpen = false;
+              }}"
+            >
+              ${this.#infoOpen
+                ? html`
+                  <div class="t0-dialog-inner">
+                    <header
+                      style="display: grid; grid-template-columns: 1fr auto; align-items: start; gap: 1rem;"
+                    >
+                      <h2
+                        class="text-lg sm:text-xl font-bold"
+                        style="margin: 0; letter-spacing: -0.02em; line-height: 1.25;"
+                      >
+                        ${race?.name}
+                      </h2>
+                      <button
+                        type="button"
+                        class="t0-clear-btn"
+                        aria-label="${t("common.close", lang)}"
+                        @click="${() => this.#closeInfo()}"
+                      >
+                        ×
+                      </button>
+                    </header>
+                    <t0-info></t0-info>
+                  </div>
+                `
+                : null}
+            </dialog>
+          `
+          : null}
       </div>
     `;
   }
