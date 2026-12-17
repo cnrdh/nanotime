@@ -414,7 +414,9 @@ export class T0Home extends LitElement {
             ? html`
               <div style="padding-block: 2rem; display: grid; place-items: center; gap: 0.75rem;">
                 <p class="text-sm" style="color: var(--muted-foreground); margin: 0;">
-                  ${t("home.noRacesMatch", lang)}
+                  ${hasActiveFilters
+                    ? t("home.noRacesMatch", lang)
+                    : t("home.noRaces", lang)}
                 </p>
                 ${hasActiveFilters
                   ? html`
@@ -427,7 +429,15 @@ export class T0Home extends LitElement {
                       ${t("common.reset", lang)}
                     </button>
                   `
-                  : null}
+                  : html`
+                    <button
+                      type="button"
+                      class="t0-btn-secondary"
+                      @click="${() => this.#loadRaces()}"
+                    >
+                      ${t("common.retry", lang)}
+                    </button>
+                  `}
               </div>
             `
             : html`

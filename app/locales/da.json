@@ -47,6 +47,7 @@
     "upcoming": "Kommende",
     "today": "I dag",
     "ongoing": "Igangværende",
+    "noRaces": "Ingen løb tilgængelige",
     "noRacesMatch": "Ingen løb matcher dine filtre",
     "loadingRaces": "Indlæser løb…",
     "unableToLoadRaces": "Kunne ikke indlæse løb",
