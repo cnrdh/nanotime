@@ -167,7 +167,7 @@ const nav = (
       { key: "startlist", text: t("nav.startlist", lang), icon: "clock" },
     ];
   if (opts.showSetup) {
-    items.push({ key: "setup", text: t("nav.setup", lang), icon: "settings" });
+    items.push({ key: "setup", text: t("nav.setup", lang), icon: "calendar-event" });
     items.push({ key: "timing", text: t("nav.timing", lang), icon: "stopwatch" });
   }
   if (opts.showDebug) {

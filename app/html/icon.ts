@@ -7,6 +7,7 @@ export type IconName =
   | "bug"
   | "building-broadcast-tower"
   | "calendar"
+  | "calendar-event"
   | "category"
   | "clock"
   | "external-link"

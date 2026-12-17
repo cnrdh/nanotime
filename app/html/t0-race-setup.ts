@@ -23,6 +23,7 @@ import type {
 type StationRole = "start" | "pass" | "finish";
 type SetupTask =
   | "athletes"
+  | "name"
   | "where"
   | "when"
   | "links"
@@ -239,6 +240,7 @@ const copy = (lang: string) => {
       athletesTitle: "Administrer deltakere",
       addAthlete: "Legg til deltaker",
       importAthletes: "Importer CSV / JSON",
+      nameTitle: "Navn",
       whereTitle: "Hvor",
       raceName: "Navn på renn",
       venue: "Arena / sted",
@@ -317,6 +319,7 @@ const copy = (lang: string) => {
       athletesTitle: "Manage athletes",
       addAthlete: "Add athlete",
       importAthletes: "Import CSV / JSON",
+      nameTitle: "Name",
       whereTitle: "Where",
       raceName: "Race name",
       venue: "Venue",
@@ -1141,17 +1144,25 @@ export class T0RaceSetup extends LitElement {
     this.#error = "";
 
     switch (task) {
-      case "where": {
+      case "name": {
         const name = this.#name.trim();
         if (!name || name.length > 160) {
           this.#error = msg.errNameRequired;
           return false;
         }
+        const saved = await this.#patchRaceSlice(
+          "name",
+          { name },
+          msg.errSaveFailed,
+        );
+        return saved !== null;
+      }
+
+      case "where": {
         const existingVenueId = this.race.where?.venue?.id;
         const saved = await this.#patchRaceSlice(
           "where",
           {
-            name,
             where: {
               venue: {
                 ...(existingVenueId ? { id: existingVenueId } : {}),
@@ -1619,9 +1630,8 @@ export class T0RaceSetup extends LitElement {
         .join(" · ")
       : "";
 
-    const whereSummary = [this.#venue.trim(), this.#name.trim()]
-      .filter(Boolean)
-      .join(" · ");
+    const nameSummary = this.#name.trim();
+    const whereSummary = this.#venue.trim();
 
     const fromClock = this.#fromTime ? this.#fromTime.slice(0, 5) : "";
     const untilClock = this.#untilTime ? this.#untilTime.slice(0, 5) : "";
@@ -1760,41 +1770,33 @@ export class T0RaceSetup extends LitElement {
             : null}
         </section>
 
-        <!-- Manage athletes -->
+        <!-- Name -->
         ${this.#renderTaskCard({
-            task: "athletes",
-            icon: "users",
-            title: msg.athletesTitle,
-            summary: athletesSummary,
+            task: "name",
+            icon: "flag",
+            title: msg.nameTitle,
+            summary: nameSummary,
             body: () => html`
-              <div class="t0-setup-actions-bar">
-                <button
-                  type="button"
-                  class="${this.#athleteMode === "add" ? "t0-btn-primary" : "t0-btn-secondary"}"
-                  @click="${() => this.#openAthleteMode("add")}"
-                >
-                  ${t0Icon("plus")}
-                  <span>${msg.addAthlete}</span>
-                </button>
-                <button
-                  type="button"
-                  class="${this.#athleteMode === "import" ? "t0-btn-primary" : "t0-btn-secondary"}"
-                  @click="${() => this.#openAthleteMode("import")}"
-                >
-                  <span>${msg.importAthletes}</span>
-                </button>
-              </div>
-              ${this.#athleteMode && this.#editorLoaded
-                ? html`
-                  <div class="t0-setup-embedded-editor">
-                    <t0-startlist-editor
-                      .race="${this.race}"
-                      .lang="${lang}"
-                      .initialTab="${this.#athleteMode}"
-                    ></t0-startlist-editor>
-                  </div>
-                `
-                : null}
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("name")}" novalidate>
+                <div class="t0-field">
+                  <label class="t0-label" for="t0-setup-name">${msg.raceName}</label>
+                  <input
+                    id="t0-setup-name"
+                    name="name"
+                    type="text"
+                    class="t0-setup-input"
+                    required
+                    maxlength="160"
+                    .value="${this.#name}"
+                    @input="${(e: InputEvent) => {
+                      this.#name = (e.target as HTMLInputElement).value;
+                      this.#markDirty("name");
+                    }}"
+                  />
+                </div>
+
+                ${this.#renderTaskError()}
+              </form>
             `,
           })}
 
@@ -1806,39 +1808,20 @@ export class T0RaceSetup extends LitElement {
             summary: whereSummary,
             body: () => html`
               <form class="t0-setup-form" @submit="${this.#onFormSubmit("where")}" novalidate>
-                <div class="t0-setup-grid-2">
-                  <div class="t0-field">
-                    <label class="t0-label" for="t0-setup-name">${msg.raceName}</label>
-                    <input
-                      id="t0-setup-name"
-                      name="name"
-                      type="text"
-                      class="t0-setup-input"
-                      required
-                      maxlength="160"
-                      .value="${this.#name}"
-                      @input="${(e: InputEvent) => {
-                        this.#name = (e.target as HTMLInputElement).value;
-                        this.#markDirty("where");
-                      }}"
-                    />
-                  </div>
-
-                  <div class="t0-field">
-                    <label class="t0-label" for="t0-setup-venue">${msg.venue}</label>
-                    <input
-                      id="t0-setup-venue"
-                      name="venue"
-                      type="text"
-                      class="t0-setup-input"
-                      maxlength="160"
-                      .value="${this.#venue}"
-                      @input="${(e: InputEvent) => {
-                        this.#venue = (e.target as HTMLInputElement).value;
-                        this.#markDirty("where");
-                      }}"
-                    />
-                  </div>
+                <div class="t0-field">
+                  <label class="t0-label" for="t0-setup-venue">${msg.venue}</label>
+                  <input
+                    id="t0-setup-venue"
+                    name="venue"
+                    type="text"
+                    class="t0-setup-input"
+                    maxlength="160"
+                    .value="${this.#venue}"
+                    @input="${(e: InputEvent) => {
+                      this.#venue = (e.target as HTMLInputElement).value;
+                      this.#markDirty("where");
+                    }}"
+                  />
                 </div>
 
                 ${this.#renderTaskError()}
@@ -2107,6 +2090,44 @@ export class T0RaceSetup extends LitElement {
 
         ${showTiming
           ? html`
+          <!-- Manage athletes -->
+          ${this.#renderTaskCard({
+            task: "athletes",
+            icon: "users",
+            title: msg.athletesTitle,
+            summary: athletesSummary,
+            body: () => html`
+              <div class="t0-setup-actions-bar">
+                <button
+                  type="button"
+                  class="${this.#athleteMode === "add" ? "t0-btn-primary" : "t0-btn-secondary"}"
+                  @click="${() => this.#openAthleteMode("add")}"
+                >
+                  ${t0Icon("plus")}
+                  <span>${msg.addAthlete}</span>
+                </button>
+                <button
+                  type="button"
+                  class="${this.#athleteMode === "import" ? "t0-btn-primary" : "t0-btn-secondary"}"
+                  @click="${() => this.#openAthleteMode("import")}"
+                >
+                  <span>${msg.importAthletes}</span>
+                </button>
+              </div>
+              ${this.#athleteMode && this.#editorLoaded
+                ? html`
+                  <div class="t0-setup-embedded-editor">
+                    <t0-startlist-editor
+                      .race="${this.race}"
+                      .lang="${lang}"
+                      .initialTab="${this.#athleteMode}"
+                    ></t0-startlist-editor>
+                  </div>
+                `
+                : null}
+            `,
+          })}
+
           <!-- Setup timer stations -->
           ${this.#renderTaskCard({
             task: "stations",
