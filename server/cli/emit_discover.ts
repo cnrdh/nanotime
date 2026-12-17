@@ -405,15 +405,24 @@ export const attachDiscoveredStationsToRace = async (
   return added;
 };
 
+const formatDateAndPassTime = (serverTime: string, passTime: string): string => {
+  const day = /^\d{4}-\d{2}-\d{2}/.test(serverTime)
+    ? serverTime.slice(0, 10)
+    : "";
+  if (day && passTime) return `${day} ${passTime}`;
+  return serverTime || passTime || "-";
+};
+
 const formatSummaryTable = (summary: EmitDiscoverSummary): string => {
   if (summary.stations.length === 0) {
     return "No matching Emit stations discovered yet.";
   }
+  const timeColWidth = 23;
   const lines: string[] = [
     "",
     `Discovered ${summary.stations.length} Emit station(s) from ${summary.matchedPasses} matching pass(es):`,
-    `${"SERIAL".padEnd(10)} | ${"CODE".padStart(4)} | ${"ROLE".padEnd(6)} | ${"HITS".padStart(4)} | ${"ATH".padStart(3)} | ${"FIRST".padEnd(12)} | ${"LAST".padEnd(12)} | ${"STATUS".padEnd(7)} | SAMPLE`,
-    `${"-".repeat(10)}-+-${"-".repeat(4)}-+-${"-".repeat(6)}-+-${"-".repeat(4)}-+-${"-".repeat(3)}-+-${"-".repeat(12)}-+-${"-".repeat(12)}-+-${"-".repeat(7)}-+-${"-".repeat(28)}`,
+    `${"SERIAL".padEnd(10)} | ${"CODE".padStart(4)} | ${"ROLE".padEnd(6)} | ${"HITS".padStart(4)} | ${"ATH".padStart(3)} | ${"FIRST".padEnd(timeColWidth)} | ${"LAST".padEnd(timeColWidth)} | ${"STATUS".padEnd(7)} | SAMPLE`,
+    `${"-".repeat(10)}-+-${"-".repeat(4)}-+-${"-".repeat(6)}-+-${"-".repeat(4)}-+-${"-".repeat(3)}-+-${"-".repeat(timeColWidth)}-+-${"-".repeat(timeColWidth)}-+-${"-".repeat(7)}-+-${"-".repeat(28)}`,
   ];
 
   for (const s of summary.stations) {
@@ -422,8 +431,10 @@ const formatSummaryTable = (summary: EmitDiscoverSummary): string => {
       : s.online === false
       ? `off(${s.tagsToday ?? 0})`
       : "-";
+    const first = formatDateAndPassTime(s.firstServerTime, s.firstPassTime);
+    const last = formatDateAndPassTime(s.lastServerTime, s.lastPassTime);
     lines.push(
-      `${String(s.serial).padEnd(10)} | ${String(s.code ?? "-").padStart(4)} | ${s.role.padEnd(6)} | ${String(s.hits).padStart(4)} | ${String(s.uniqueAthletes).padStart(3)} | ${s.firstPassTime.padEnd(12)} | ${s.lastPassTime.padEnd(12)} | ${status.padEnd(7)} | ${s.samples.join(", ")}`,
+      `${String(s.serial).padEnd(10)} | ${String(s.code ?? "-").padStart(4)} | ${s.role.padEnd(6)} | ${String(s.hits).padStart(4)} | ${String(s.uniqueAthletes).padStart(3)} | ${first.padEnd(timeColWidth)} | ${last.padEnd(timeColWidth)} | ${status.padEnd(7)} | ${s.samples.join(", ")}`,
     );
   }
 

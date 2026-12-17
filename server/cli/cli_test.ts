@@ -2032,4 +2032,8 @@ test("nt emit discover parses emittiming HTML, matches race startlist tags, dedu
   assertEquals(updatedRace?.timers[1].id, "876400206");
   assertEquals(updatedRace?.timers[2].id, "876400300");
   assertEquals(updatedRace?.timers[2].role, "finish");
+
+  const summaryLog = logs.join("\n");
+  assert.ok(summaryLog.includes("2026-12-18 10:05:12.345"));
+  assert.ok(summaryLog.includes("2026-12-18 10:15:44.100"));
 });
