@@ -34,6 +34,7 @@ import {
   type AuthConfig,
   type AuthUser,
   canOperateRace,
+  isRacePublic,
   isValidRaceId,
   readJsonBodyBounded,
   readSessionUser,
@@ -230,7 +231,7 @@ export const createAddRaceAthletesHandler = (
 
     await storage.saveRaceAthletes(raceId, created);
 
-    if (r2) {
+    if (r2 && isRacePublic(race)) {
       await publishRaceSnapshots(race, storage, r2, {
         only: ["meta", "startlist", "times", "live"],
         persistManifest: false,
@@ -541,7 +542,7 @@ export const createPatchRaceAthleteHandler = (
           ...(removed.length > 0 ? { remove: removed } : {}),
         };
         await storage.saveRaceEvent(raceId, tagEvent);
-        if (r2) {
+        if (r2 && isRacePublic(race)) {
           await appendLiveSignalChunk(
             race,
             { events: [tagEvent] },
@@ -552,7 +553,7 @@ export const createPatchRaceAthleteHandler = (
       }
     }
 
-    if (r2) {
+    if (r2 && isRacePublic(race)) {
       await publishRaceSnapshots(race, storage, r2, {
         only: ["meta", "startlist", "times", "live"],
         persistManifest: false,
@@ -587,7 +588,7 @@ export const createDeleteRaceAthleteHandler = (
       return c.json({ error: "Athlete not found" }, 404);
     }
 
-    if (r2) {
+    if (r2 && isRacePublic(race)) {
       await publishRaceSnapshots(race, storage, r2, {
         only: ["startlist", "times", "live"],
         persistManifest: false,

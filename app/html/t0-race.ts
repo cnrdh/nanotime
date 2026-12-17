@@ -59,22 +59,58 @@ export const racePhaseTab = (
   }
 };
 
-export type RaceTab = "results" | "live" | "startlist" | "setup" | "debug";
+export type RaceTab =
+  | "results"
+  | "live"
+  | "startlist"
+  | "info"
+  | "setup"
+  | "debug";
+
+const hasAthletes = (race: T0RaceContext | null | undefined): boolean =>
+  (race?.athletes?.length ?? 0) > 0;
 
 const hideTimingTabs = (race: T0RaceContext): boolean =>
   racePhaseTab(race) === "startlist";
 
+const resolveVisibleTab = (
+  requested: RaceTab,
+  race: T0RaceContext,
+  opts: { isLoggedIn: boolean },
+): RaceTab => {
+  const athletesPresent = hasAthletes(race);
+  if (!athletesPresent) {
+    return requested === "setup" ? "setup" : "info";
+  }
+  const beforeStart = hideTimingTabs(race);
+  const defaultTab: RaceTab = beforeStart ? "startlist" : "results";
+  if (requested === "debug" && !opts.isLoggedIn) {
+    return defaultTab;
+  }
+  if (beforeStart && (requested === "results" || requested === "live")) {
+    return "startlist";
+  }
+  return requested;
+};
+
 const nav = (
   lang: string,
-  showDebug = false,
-  startlistOnly = false,
-  showSetup = false,
+  opts: {
+    hasAthletes: boolean;
+    beforeStart: boolean;
+    showSetup: boolean;
+    showDebug: boolean;
+  },
 ) => {
   const items: {
     key: RaceTab;
     text: string;
     icon: string;
-  }[] = startlistOnly
+  }[] = !opts.hasAthletes
+    ? [
+      { key: "info", text: t("nav.info", lang), icon: "info-circle" },
+    ]
+    : opts.beforeStart
     ? [
       { key: "startlist", text: t("nav.startlist", lang), icon: "clock" },
     ]
@@ -83,10 +119,10 @@ const nav = (
       { key: "live", text: t("nav.live", lang), icon: "building-broadcast-tower" },
       { key: "startlist", text: t("nav.startlist", lang), icon: "clock" },
     ];
-  if (showSetup) {
+  if (opts.showSetup) {
     items.push({ key: "setup", text: t("nav.setup", lang), icon: "category" });
   }
-  if (showDebug) {
+  if (opts.showDebug && opts.hasAthletes) {
     items.push({ key: "debug", text: t("nav.debug", lang), icon: "bug" });
   }
   return items;
@@ -280,11 +316,9 @@ export class T0Race extends LitElement {
   #syncPrintPageStyle() {
     if (typeof document === "undefined" || !this.race?.name) return;
     const lang = this.context?.lang ?? this.lang ?? "nb";
-    const startlistOnly = hideTimingTabs(this.race);
-    const activeTab: PrintTab =
-      startlistOnly && (this.activeTab === "results" || this.activeTab === "live")
-        ? "startlist"
-        : this.activeTab;
+    const activeTab: PrintTab = resolveVisibleTab(this.activeTab, this.race, {
+      isLoggedIn: Boolean(this.context?.auth?.user),
+    });
     const headerRight = escapeCssString(
       `${this.race.name} · ${printDocTitle(activeTab, lang)}`,
     );
@@ -321,11 +355,9 @@ export class T0Race extends LitElement {
       this.#savedDocumentTitle = document.title;
     }
     const lang = this.context?.lang ?? this.lang ?? "nb";
-    const startlistOnly = hideTimingTabs(this.race);
-    const activeTab: PrintTab =
-      startlistOnly && (this.activeTab === "results" || this.activeTab === "live")
-        ? "startlist"
-        : this.activeTab;
+    const activeTab: PrintTab = resolveVisibleTab(this.activeTab, this.race, {
+      isLoggedIn: Boolean(this.context?.auth?.user),
+    });
     const filename = formatPrintFilename(this.race, activeTab, lang);
     if (filename) document.title = filename;
   };
@@ -416,6 +448,7 @@ export class T0Race extends LitElement {
     switch (tabAttr) {
       case "live":
       case "startlist":
+      case "info":
       case "setup":
       case "debug":
       case "results":
@@ -457,7 +490,9 @@ export class T0Race extends LitElement {
 
           const raceObj = buildContext();
           this.race = raceObj;
-          if (
+          if (!hasAthletes(raceObj) && this.activeTab !== "setup") {
+            this.activeTab = "info";
+          } else if (
             hideTimingTabs(raceObj) &&
             (this.activeTab === "results" || this.activeTab === "live")
           ) {
@@ -544,12 +579,13 @@ export class T0Race extends LitElement {
   };
 
   #handleTabKeydown(e: KeyboardEvent, currentIdx: number) {
-    const tabs = nav(
-      this.context?.lang ?? this.lang ?? "nb",
-      this.#debugEnabled,
-      hideTimingTabs(this.race),
-      canEditRace(this.context?.auth?.user, this.race),
-    ).map((item) => item.key);
+    const isLoggedIn = Boolean(this.context?.auth?.user);
+    const tabs = nav(this.context?.lang ?? this.lang ?? "nb", {
+      hasAthletes: hasAthletes(this.race),
+      beforeStart: hideTimingTabs(this.race),
+      showSetup: canEditRace(this.context?.auth?.user, this.race),
+      showDebug: this.#debugEnabled && isLoggedIn,
+    }).map((item) => item.key);
     let nextIdx = currentIdx;
     switch (e.key) {
       case "ArrowRight":
@@ -619,9 +655,23 @@ export class T0Race extends LitElement {
             <button
               type="button"
               class="t0-btn-secondary"
-              @click="${() => this.#selectTab(startlistOnly ? "startlist" : "results")}"
+              @click="${() =>
+                this.#selectTab(
+                  !hasAthletes(this.race)
+                    ? "info"
+                    : startlistOnly
+                    ? "startlist"
+                    : "results",
+                )}"
             >
-              ${t(startlistOnly ? "nav.startlist" : "nav.results", lang)}
+              ${t(
+                !hasAthletes(this.race)
+                  ? "nav.info"
+                  : startlistOnly
+                  ? "nav.startlist"
+                  : "nav.results",
+                lang,
+              )}
             </button>
           </div>
         </section>
@@ -644,6 +694,8 @@ export class T0Race extends LitElement {
     startlistOnly: boolean,
   ) {
     switch (activeTab) {
+      case "info":
+        return html`<t0-info></t0-info>`;
       case "startlist":
         return html`<t0-startlist></t0-startlist>`;
       case "live":
@@ -682,12 +734,14 @@ export class T0Race extends LitElement {
     }
     const { race } = this;
     const lang = this.context?.lang ?? this.lang ?? "nb";
+    const athletesPresent = hasAthletes(race);
     const startlistOnly = hideTimingTabs(race);
-    const activeTab: RaceTab =
-      startlistOnly && (this.activeTab === "results" || this.activeTab === "live")
-        ? "startlist"
-        : this.activeTab;
+    const isLoggedIn = Boolean(this.context?.auth?.user);
+    const activeTab: RaceTab = resolveVisibleTab(this.activeTab, race, {
+      isLoggedIn,
+    });
     const canEdit = canEditRace(this.context?.auth?.user, race);
+    const showDebug = this.#debugEnabled && isLoggedIn && athletesPresent;
 
     return html`
       <div class="t0-race-shell">
@@ -700,11 +754,17 @@ export class T0Race extends LitElement {
           ${raceHeader({
             race,
             lang,
+            showInfoBtn: activeTab !== "info",
             onOpenInfo: () => this.#openInfo(),
           })}
           <div class="t0-tabs-bar">
             <nav class="t0-tabs" role="tablist">
-              ${nav(lang, this.#debugEnabled, startlistOnly, canEdit).map(({ key, text, icon }, idx) => {
+              ${nav(lang, {
+                hasAthletes: athletesPresent,
+                beforeStart: startlistOnly,
+                showSetup: canEdit,
+                showDebug,
+              }).map(({ key, text, icon }, idx) => {
                 const isActive = activeTab === key;
                 return html`
                   <button
@@ -870,6 +930,8 @@ type PrintTab = RaceTab;
 
 const printDocTitle = (activeTab: PrintTab, lang: string): string => {
   switch (activeTab) {
+    case "info":
+      return t("nav.info", lang);
     case "startlist":
       return t("nav.startlist", lang);
     case "live":
@@ -1043,13 +1105,16 @@ const racePrintFooter = ({
 const raceHeader = ({
   race,
   lang,
+  showInfoBtn,
   onOpenInfo,
 }: {
   race: T0RaceContext;
   lang: string;
+  showInfoBtn: boolean;
   onOpenInfo: () => void;
-}) =>
-  html`
+}) => {
+  const isOffline = race?.public === false;
+  return html`
     <div style="display: grid; gap: 0.35rem;">
       <div
         style="display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0.75rem;"
@@ -1057,20 +1122,37 @@ const raceHeader = ({
         <t0-logo></t0-logo>
         <t0-topbar-actions></t0-topbar-actions>
       </div>
-      <button
-        type="button"
-        class="t0-race-title-btn"
-        aria-label="${race?.name ?? ""} — ${t("info.raceDetails", lang)}"
-        title="${t("info.raceDetails", lang)}"
-        @click="${onOpenInfo}"
-      >
-        <h1
-          class="text-base sm:text-lg font-semibold"
-          style="letter-spacing: -0.015em; line-height: 1.3; margin: 0;"
-        >
-          ${race?.name}
-        </h1>
-        ${t0Icon("info-circle", { class: "t0-race-info-icon" })}
-      </button>
+      <div class="t0-race-title-line">
+        ${showInfoBtn
+          ? html`
+            <button
+              type="button"
+              class="t0-race-title-btn"
+              aria-label="${race?.name ?? ""} — ${t("info.raceDetails", lang)}"
+              title="${t("info.raceDetails", lang)}"
+              @click="${onOpenInfo}"
+            >
+              <h1
+                class="text-base sm:text-lg font-semibold"
+                style="letter-spacing: -0.015em; line-height: 1.3; margin: 0;"
+              >
+                ${race?.name}
+              </h1>
+              ${t0Icon("info-circle", { class: "t0-race-info-icon" })}
+            </button>
+          `
+          : html`
+            <h1
+              class="text-base sm:text-lg font-semibold"
+              style="letter-spacing: -0.015em; line-height: 1.3; margin: 0;"
+            >
+              ${race?.name}
+            </h1>
+          `}
+        ${isOffline
+          ? html`<span class="t0-badge t0-badge-offline">${t("home.offline", lang)}</span>`
+          : null}
+      </div>
     </div>
   `;
+};

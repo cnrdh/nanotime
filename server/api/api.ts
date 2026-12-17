@@ -50,11 +50,11 @@ export const createNanotimeApi = (
     .get("/", nanotimeRootHandler)
     .get("/org/list", createOrgListHandler(storage, authConfig))
     .get("/org/:id", createOrgGetHandler(storage))
-    .get("/race/list", createRacelistHandler(storage))
+    .get("/race/list", createRacelistHandler(storage, authConfig))
     .post("/race", createRaceCreateHandler(storage, authConfig, r2))
-    .get("/race/:id/chunks", createSignalChunksHandler(storage))
-    .get("/race/:id/signal/:name", createSignalChunkNdjsonHandler(storage))
-    .get("/race/:id/raw/emit/:name", createRawEmitChunkTextHandler(storage))
+    .get("/race/:id/chunks", createSignalChunksHandler(storage, authConfig))
+    .get("/race/:id/signal/:name", createSignalChunkNdjsonHandler(storage, authConfig))
+    .get("/race/:id/raw/emit/:name", createRawEmitChunkTextHandler(storage, authConfig))
     .post("/race/:id/signal", createAppendSignalEventHandler(storage, authConfig, r2))
     .post("/race/:id/athletes", createAddRaceAthletesHandler(storage, authConfig, r2))
     .patch(
@@ -65,12 +65,12 @@ export const createNanotimeApi = (
       "/race/:id/athletes/:athleteId",
       createDeleteRaceAthleteHandler(storage, authConfig, r2),
     )
-    .get("/race/:id", createRaceGetHandler(storage))
+    .get("/race/:id", createRaceGetHandler(storage, authConfig))
     .patch("/race/:id", createRaceSetupHandler(storage, authConfig, r2))
-    .get("/emits/:raceid/:serial", createRaceEmitsHandler(storage))
-    .get("/athletes/:raceid", createRaceAthletesHandler(storage))
-    .get("/times/:raceid/:athleteid?", createTimesHandler(storage))
-    .get("/live/:id/sim", createLiveSimHandler(storage))
-    .get("/live/:id/snapshot", createLiveSnapshotHandler(storage))
+    .get("/emits/:raceid/:serial", createRaceEmitsHandler(storage, authConfig))
+    .get("/athletes/:raceid", createRaceAthletesHandler(storage, authConfig))
+    .get("/times/:raceid/:athleteid?", createTimesHandler(storage, authConfig))
+    .get("/live/:id/sim", createLiveSimHandler(storage, authConfig))
+    .get("/live/:id/snapshot", createLiveSnapshotHandler(storage, authConfig))
     .get("/live/:id", createLiveWatchHandler(storage, bus, authConfig));
 };

@@ -187,6 +187,8 @@ export class T0Home extends LitElement {
   @state()
   accessor #filtersOpen = false;
 
+  #lastAuthEmail: string | null | undefined = undefined;
+
   override createRenderRoot() {
     return this;
   }
@@ -194,6 +196,20 @@ export class T0Home extends LitElement {
   override async connectedCallback() {
     super.connectedCallback();
     await this.#loadRaces();
+  }
+
+  override updated() {
+    const auth = this.context?.auth;
+    if (!auth?.loaded) return;
+    const email = auth.user?.email ?? null;
+    if (this.#lastAuthEmail === undefined) {
+      this.#lastAuthEmail = email;
+      return;
+    }
+    if (email !== this.#lastAuthEmail) {
+      this.#lastAuthEmail = email;
+      void this.#loadRaces();
+    }
   }
 
   async #loadRaces() {
@@ -567,7 +583,9 @@ const raceRow = ({ race, lang }: { race: Race; lang: string }) => {
         <span class="t0-date-short text-xs sm:text-sm" style="color: var(--muted-foreground); font-variant-numeric: tabular-nums;">
           ${shortDate} ${year}
         </span>
-        ${statusLabel(status, lang)}
+        ${race.public === false
+          ? html`<span class="t0-badge t0-badge-offline">${t("home.offline", lang)}</span>`
+          : statusLabel(status, lang)}
       </div>
     </a>
   `;

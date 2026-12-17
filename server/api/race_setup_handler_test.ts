@@ -436,4 +436,117 @@ describe("Race Setup API & Client Integration", () => {
     assert.equal(canEditRace(makeUser("operator", ["org_a"]), liveRace), true);
     assert.equal(canEditRace(makeUser("admin", []), liveRace), true);
   });
+
+  it("validates links (href, title, hreflang, label) and enforces public/offline visibility + R2 delete on unpublish", async () => {
+    const storage = new InMemoryStorage();
+    await storage.saveOrg({
+      id: "org_a",
+      name: "Org A",
+      country: "NO",
+      adm1: "",
+      adm2: "",
+      venues: [],
+      operators: ["op-a@example.com"],
+    });
+    const race = makeSeedRace("race_vis_links", [
+      { id: "org_a", name: "Org A", country: "NO" },
+    ], "upcoming");
+    race.public = false;
+    await storage.saveRace(race);
+
+    const r2Map = new Map<string, string>();
+    const r2Deleted: string[] = [];
+    const r2: R2BucketLike = {
+      put: async (key, value) => {
+        r2Map.set(key, typeof value === "string" ? value : "bin");
+      },
+      get: async () => null,
+      delete: async (keys) => {
+        const list = Array.isArray(keys) ? keys : [keys];
+        for (const k of list) {
+          r2Map.delete(k);
+          r2Deleted.push(k);
+        }
+      },
+    };
+    const api = createNanotimeApi(storage, new LiveEventBus(), AUTH_CONFIG, r2);
+    const opCookie = await makeCookie("op-a@example.com", "Op A");
+    const viewerCookie = await makeCookie("viewer@example.com", "Viewer");
+
+    const patch = (body: unknown) =>
+      api.fetch(
+        new Request(`https://nanotime.app/race/${race.id}`, {
+          method: "PATCH",
+          headers: {
+            origin: "https://nanotime.app",
+            "content-type": "application/json",
+            cookie: opCookie,
+          },
+          body: JSON.stringify(body),
+        }),
+      );
+
+    // Offline race: anonymous/viewer get 404 on race, times, chunks
+    assert.equal((await api.fetch(new Request(`https://nanotime.app/race/${race.id}`))).status, 404);
+    assert.equal(
+      (await api.fetch(new Request(`https://nanotime.app/times/${race.id}`, { headers: { cookie: viewerCookie } }))).status,
+      404,
+    );
+    assert.equal(
+      (await api.fetch(new Request(`https://nanotime.app/race/${race.id}/chunks`))).status,
+      404,
+    );
+    // Operator can read offline race
+    assert.equal(
+      (await api.fetch(new Request(`https://nanotime.app/race/${race.id}`, { headers: { cookie: opCookie } }))).status,
+      200,
+    );
+
+    // Reject javascript: href and invalid hreflang
+    assert.equal(
+      (await patch({ links: [{ href: "javascript:alert(1)", label: "XSS" }] })).status,
+      400,
+    );
+    assert.equal(
+      (await patch({ links: [{ href: "https://kskilag.no/", hreflang: "bad lang!" }] })).status,
+      400,
+    );
+
+    // Save valid links while still offline -> NOT written to R2
+    const linksRes = await patch({
+      links: [
+        {
+          href: "https://kskilag.no/",
+          label: "Klubb",
+          title: "Kvaløysletta Skilag",
+          hreflang: "nb",
+        },
+      ],
+    });
+    assert.equal(linksRes.status, 200);
+    const linksJson = (await linksRes.json()) as { race: Race };
+    assert.deepEqual(linksJson.race.links, [
+      {
+        href: "https://kskilag.no/",
+        label: "Klubb",
+        title: "Kvaløysletta Skilag",
+        hreflang: "nb",
+      },
+    ]);
+    assert.equal(r2Map.size, 0);
+
+    // Publish race -> visible to anonymous & written to R2
+    const pubRes = await patch({ public: true });
+    assert.equal(pubRes.status, 200);
+    assert.equal((await api.fetch(new Request(`https://nanotime.app/race/${race.id}`))).status, 200);
+    assert.ok(r2Map.has(`v0/race/${race.id}/meta.json`));
+    assert.ok(r2Map.has(`v0/race/${race.id}/startlist.ndjson`));
+
+    // Take offline -> deleted from R2 & hidden from anonymous again
+    const unpubRes = await patch({ public: false });
+    assert.equal(unpubRes.status, 200);
+    assert.equal((await api.fetch(new Request(`https://nanotime.app/race/${race.id}`))).status, 404);
+    assert.ok(r2Deleted.includes(`v0/race/${race.id}/meta.json`));
+    assert.equal(r2Map.size, 0);
+  });
 });

@@ -1,15 +1,24 @@
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { StorageBackend } from "../storage/types.ts";
-import { publicOrg } from "./auth.ts";
+import {
+  assertCanViewRace,
+  type AuthConfig,
+  publicOrg,
+} from "./auth.ts";
 
-export const createRaceGetHandler = (storage: StorageBackend) => {
+export const createRaceGetHandler = (
+  storage: StorageBackend,
+  authConfig: AuthConfig = {},
+) => {
   return async (c: Context) => {
     const id = c.req.param("id");
-    const race = await storage.getRace(id);
-    if (!race) {
-      throw new HTTPException(404, { message: "Not found" });
-    }
+    const race = await assertCanViewRace(
+      c,
+      await storage.getRace(id),
+      authConfig,
+      storage,
+    );
     return c.json({ race });
   };
 };

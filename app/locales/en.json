@@ -48,6 +48,7 @@
     "upcoming": "Upcoming",
     "today": "Today",
     "ongoing": "Ongoing",
+    "offline": "Offline",
     "noRaces": "No races available",
     "noRacesMatch": "No races match your filters",
     "loadingRaces": "Loading races…",

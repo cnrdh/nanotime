@@ -8,20 +8,34 @@ import {
   listLivePassEventsFromStorage,
 } from "../timing/engine.ts";
 import type { LiveEventBus, LivePassEvent } from "../timing/live_bus.ts";
-import { type AuthConfig, isValidRaceId, readSessionUser } from "./auth.ts";
+import {
+  assertCanViewRace,
+  type AuthConfig,
+  isRacePublic,
+  isValidRaceId,
+  readSessionUser,
+} from "./auth.ts";
 
 const MAX_WATCH_DURATION_MS = 55_000;
 
-export const createLiveSnapshotHandler = (storage: StorageBackend) => {
+export const createLiveSnapshotHandler = (
+  storage: StorageBackend,
+  authConfig: AuthConfig = {},
+) => {
   return async (c: Context) => {
     const id = c.req.param("id");
     if (!isValidRaceId(id)) {
       throw new HTTPException(400, { message: "Invalid race ID" });
     }
-    const race = await storage.getRace(id);
-    if (!race) {
-      throw new HTTPException(404, { message: "Race not found" });
-    }
+    const race = await assertCanViewRace(
+      c,
+      await storage.getRace(id),
+      authConfig,
+      storage,
+    );
+    const cacheControl = isRacePublic(race)
+      ? "public, max-age=1, stale-while-revalidate=5"
+      : "private, no-store";
     const events = await listLivePassEventsFromStorage(race, storage);
     const lastId = events.length > 0 ? events[events.length - 1].eventId : "0";
     const etag = `"live-${events.length}-${lastId}"`;
@@ -30,7 +44,7 @@ export const createLiveSnapshotHandler = (storage: StorageBackend) => {
         status: 304,
         headers: {
           etag,
-          "cache-control": "public, max-age=1, stale-while-revalidate=5",
+          "cache-control": cacheControl,
         },
       });
     }
@@ -42,7 +56,7 @@ export const createLiveSnapshotHandler = (storage: StorageBackend) => {
       status: 200,
       headers: {
         "content-type": "application/x-ndjson; charset=utf-8",
-        "cache-control": "public, max-age=1, stale-while-revalidate=5",
+        "cache-control": cacheControl,
         etag,
       },
     });
@@ -64,7 +78,7 @@ export const createLiveWatchHandler = (
     const isDebug = debugParam === "1" || debugParam === "true";
 
     if (isDebug) {
-      const user = await readSessionUser(c, authConfig);
+      const user = await readSessionUser(c, authConfig, storage);
       if (!user || !user.canPoll) {
         throw new HTTPException(user ? 403 : 401, {
           message: user ? "Operator role required for debug stream" : "Authentication required",
@@ -72,10 +86,12 @@ export const createLiveWatchHandler = (
       }
     }
 
-    const race = await storage.getRace(id);
-    if (!race) {
-      throw new HTTPException(404, { message: "Race not found" });
-    }
+    const race = await assertCanViewRace(
+      c,
+      await storage.getRace(id),
+      authConfig,
+      storage,
+    );
 
     const loadEvents = () =>
       isDebug

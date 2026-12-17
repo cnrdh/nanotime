@@ -21,9 +21,11 @@ import {
   type TimeSignalEvent,
 } from "../timing/signal_event.ts";
 import {
+  assertCanViewRace,
   assertSameOriginMutation,
   type AuthConfig,
   canOperateRace,
+  isRacePublic,
   isValidRaceId,
   isValidRawEmitChunkName,
   isValidSignalChunkName,
@@ -87,16 +89,21 @@ const getCachedRaceDualChunks = async (
  * Returns the race's lifecycle status ("upcoming" | "live" | "completed") and
  * any immutable signal chunk descriptors with `seq > after`.
  */
-export const createSignalChunksHandler = (storage: StorageBackend) => {
+export const createSignalChunksHandler = (
+  storage: StorageBackend,
+  authConfig: AuthConfig = {},
+) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
     if (!isValidRaceId(raceId)) {
       throw new HTTPException(400, { message: "Invalid race ID" });
     }
-    const race = await storage.getRace(raceId);
-    if (!race) {
-      throw new HTTPException(404, { message: "Race not found" });
-    }
+    const race = await assertCanViewRace(
+      c,
+      await storage.getRace(raceId),
+      authConfig,
+      storage,
+    );
 
     const afterParam = Number(c.req.query("after") ?? "0");
     const afterSeq = Number.isFinite(afterParam) && afterParam >= 0
@@ -124,7 +131,9 @@ export const createSignalChunksHandler = (storage: StorageBackend) => {
 
     c.header(
       "Cache-Control",
-      status === "live"
+      !isRacePublic(race)
+        ? "private, no-store"
+        : status === "live"
         ? "no-store"
         : "public, max-age=60, stale-while-revalidate=300",
     );
@@ -141,17 +150,22 @@ export const createSignalChunksHandler = (storage: StorageBackend) => {
  * GET /api/race/:id/signal/:name
  * Local-dev / fallback handler serving nanotime-sorted interpreted signal NDJSON.
  */
-export const createSignalChunkNdjsonHandler = (storage: StorageBackend) => {
+export const createSignalChunkNdjsonHandler = (
+  storage: StorageBackend,
+  authConfig: AuthConfig = {},
+) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
     const name = c.req.param("name");
     if (!isValidRaceId(raceId) || !isValidSignalChunkName(name)) {
       throw new HTTPException(404, { message: "Signal chunk not found" });
     }
-    const race = await storage.getRace(raceId);
-    if (!race) {
-      throw new HTTPException(404, { message: "Race not found" });
-    }
+    const race = await assertCanViewRace(
+      c,
+      await storage.getRace(raceId),
+      authConfig,
+      storage,
+    );
 
     const storedChunks = await storage.listRaceSignalChunks(raceId, 0);
     const storedMatch = storedChunks.find((ch) => ch.name === name);
@@ -177,7 +191,9 @@ export const createSignalChunkNdjsonHandler = (storage: StorageBackend) => {
       status: 200,
       headers: {
         "content-type": match.signalContentType,
-        "cache-control": match.signalName === name
+        "cache-control": !isRacePublic(race)
+          ? "private, no-store"
+          : match.signalName === name
           ? "public, max-age=31536000, immutable"
           : "no-store",
       },
@@ -189,17 +205,22 @@ export const createSignalChunkNdjsonHandler = (storage: StorageBackend) => {
  * GET /api/race/:id/raw/emit/:name
  * Local-dev / fallback handler serving byte-identical raw Emit source text.
  */
-export const createRawEmitChunkTextHandler = (storage: StorageBackend) => {
+export const createRawEmitChunkTextHandler = (
+  storage: StorageBackend,
+  authConfig: AuthConfig = {},
+) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
     const name = c.req.param("name");
     if (!isValidRaceId(raceId) || !isValidRawEmitChunkName(name)) {
       throw new HTTPException(404, { message: "Raw Emit chunk not found" });
     }
-    const race = await storage.getRace(raceId);
-    if (!race) {
-      throw new HTTPException(404, { message: "Race not found" });
-    }
+    const race = await assertCanViewRace(
+      c,
+      await storage.getRace(raceId),
+      authConfig,
+      storage,
+    );
 
     const storedChunks = await storage.listRaceSignalChunks(raceId, 0);
     const storedMatch = storedChunks.find((ch) => ch.raw === name);
@@ -217,7 +238,9 @@ export const createRawEmitChunkTextHandler = (storage: StorageBackend) => {
     c.header("Content-Type", "text/plain; charset=utf-8");
     c.header(
       "Cache-Control",
-      match.rawName === name
+      !isRacePublic(race)
+        ? "private, no-store"
+        : match.rawName === name
         ? "public, max-age=31536000, immutable"
         : "no-store",
     );
@@ -528,7 +551,7 @@ export const createAppendSignalEventHandler = (
 
     const { inserted } = await storage.saveRaceEvent(raceId, event);
     let chunk = null;
-    if (inserted && r2) {
+    if (inserted && r2 && isRacePublic(race)) {
       chunk = await appendLiveSignalChunk(
         race,
         { events: [event] },

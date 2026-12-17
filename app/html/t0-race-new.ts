@@ -276,7 +276,7 @@ export class T0RaceNew extends LitElement {
         new CustomEvent("t0-navigate", {
           bubbles: true,
           composed: true,
-          detail: { path: `/race/${data.race.id}/startlist` },
+          detail: { path: `/race/${data.race.id}/info` },
         }),
       );
     } catch {

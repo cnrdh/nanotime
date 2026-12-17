@@ -1,19 +1,24 @@
 import type { Context } from "hono";
-import { HTTPException } from "hono/http-exception";
 import { streamText } from "hono/streaming";
 import { formatZdtIsoNs } from "../helpers/fast_time.ts";
 import { stringify } from "../helpers/json.ts";
 import type { RaceResultRecord, StorageBackend } from "../storage/types.ts";
 import { reduceRaceStateFromStorage } from "../timing/reduce_race.ts";
+import { assertCanViewRace, type AuthConfig } from "./auth.ts";
 
-export const createTimesHandler = (storage: StorageBackend) => {
+export const createTimesHandler = (
+  storage: StorageBackend,
+  authConfig: AuthConfig = {},
+) => {
   return async (c: Context) => {
     const raceid = c.req.param("raceid");
     const athleteid = c.req.param("athleteid") ?? c.req.query("athlete");
-    const race = await storage.getRace(raceid);
-    if (!race) {
-      throw new HTTPException(404, { message: "Race not found" });
-    }
+    const race = await assertCanViewRace(
+      c,
+      await storage.getRace(raceid),
+      authConfig,
+      storage,
+    );
 
     const timeZone = race.active.timeZone || "Europe/Oslo";
     const allAthletes = await storage.listRaceAthletes(raceid);

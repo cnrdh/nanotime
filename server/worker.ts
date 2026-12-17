@@ -5,6 +5,7 @@ import { createNanotimeApi } from "./api/api.ts";
 import {
   assertSameOriginMutation,
   type AuthConfig,
+  isRacePublic,
   isValidRaceId,
   isValidRawEmitChunkName,
   isValidSignalChunkName,
@@ -226,7 +227,7 @@ const pollRacesOnce = async (
       }
     }
 
-    if (r2) {
+    if (r2 && isRacePublic(race)) {
       if (forcePublishAll) {
         await publishRaceSnapshots(race, storage, r2, {
           only: ["signal", "meta", "startlist", "times", "live"],
