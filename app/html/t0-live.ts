@@ -203,9 +203,6 @@ export class T0Live extends LitElement {
   @state()
   accessor #operatorReady = false;
 
-  @state()
-  accessor #voidBusyId = "";
-
   #operatorLoadPromise: Promise<void> | null = null;
 
   override createRenderRoot() {
@@ -228,29 +225,6 @@ export class T0Live extends LitElement {
         this.#operatorLoadPromise = null;
         console.error("[t0-live] Failed to load operator toolbar:", err);
       });
-  }
-
-  async #voidLiveMessage(m: LiveMessage) {
-    const raceId = this.race?.id;
-    if (!raceId || !this.#canEdit() || this.#voidBusyId) return;
-    const suffix = `:${m.athlete.id}`;
-    const targetId = m.id.endsWith(suffix)
-      ? m.id.slice(0, -suffix.length)
-      : m.id;
-    if (!targetId) return;
-    this.#voidBusyId = m.id;
-    try {
-      const { postRaceSignal } = await import("../helpers/operator_signal.ts");
-      await postRaceSignal(
-        raceId,
-        { op: "void", target: targetId, src: "operator" },
-        { machine: this.race?.machine ?? null, dispatchTarget: this },
-      );
-    } catch (err) {
-      console.error("[t0-live] Failed to void live pass:", err);
-    } finally {
-      this.#voidBusyId = "";
-    }
   }
 
   #isPastRace(): boolean {
@@ -793,11 +767,6 @@ export class T0Live extends LitElement {
     };
 
     const canEdit = this.#canEdit();
-    const onVoid = canEdit
-      ? (m: LiveMessage) => {
-        void this.#voidLiveMessage(m);
-      }
-      : null;
 
     return html`
       ${raceSearchBox({
@@ -1114,7 +1083,6 @@ export class T0Live extends LitElement {
                   <col class="t0-compact-col-station" />
                   <col class="t0-compact-col-behind" />
                   <col class="t0-compact-col-time" />
-                  ${canEdit ? html`<col class="t0-compact-col-action" />` : null}
                 </colgroup>
                 <tbody>
                   ${repeat(
@@ -1126,8 +1094,6 @@ export class T0Live extends LitElement {
                         true,
                         getCatRanks(m.athlete.cat ?? "").get(m.id) ?? null,
                         race.id,
-                        onVoid,
-                        this.#voidBusyId,
                       )(m),
                   )}
                 </tbody>
@@ -1145,8 +1111,6 @@ export class T0Live extends LitElement {
                     true,
                     getCatRanks(m.athlete.cat ?? "").get(m.id) ?? null,
                     race.id,
-                    onVoid,
-                    this.#voidBusyId,
                   )(m, i),
               )}
             </div>
@@ -1199,7 +1163,6 @@ export class T0Live extends LitElement {
                         <col class="t0-compact-col-station" />
                         <col class="t0-compact-col-behind" />
                         <col class="t0-compact-col-time" />
-                        ${canEdit ? html`<col class="t0-compact-col-action" />` : null}
                       </colgroup>
                       <tbody>
                         ${repeat(
@@ -1211,8 +1174,6 @@ export class T0Live extends LitElement {
                               showCat,
                               rankByMsgId.get(m.id) ?? null,
                               race.id,
-                              onVoid,
-                              this.#voidBusyId,
                             )(m),
                         )}
                       </tbody>
@@ -1230,8 +1191,6 @@ export class T0Live extends LitElement {
                           showCat,
                           rankByMsgId.get(m.id) ?? null,
                           race.id,
-                          onVoid,
-                          this.#voidBusyId,
                         )(
                           m,
                           i,
@@ -1279,8 +1238,6 @@ const liveEmitRow = (
   showCat = false,
   standing: StationStanding | null = null,
   raceId?: string,
-  onVoid: ((m: LiveMessage) => void) | null = null,
-  voidBusyId = "",
 ) =>
 (
   m: LiveMessage,
@@ -1300,7 +1257,7 @@ const liveEmitRow = (
     <div
       class="t0-athlete-card ${isNew ? "t0-debug-row-new" : ""}"
       ?data-last="${i === 0}"
-      style="grid-template-columns: ${onVoid ? "3ch 1fr auto auto auto" : "3ch 1fr auto auto"};"
+      style="grid-template-columns: 3ch 1fr auto auto;"
       @click="${(e: Event) => openAthlete(e, athlete, rank)}"
     >
       <div
@@ -1350,25 +1307,6 @@ const liveEmitRow = (
           ? html`<span class="text-xs text-muted-foreground">${behind}</span>`
           : null}
       </div>
-      ${onVoid
-        ? html`
-          <div class="t0-oplive-void-cell">
-            <button
-              type="button"
-              class="t0-oplive-void-btn"
-              title="Void pass"
-              aria-label="Void pass"
-              ?disabled="${voidBusyId === m.id}"
-              @click="${(e: Event) => {
-                e.stopPropagation();
-                onVoid(m);
-              }}"
-            >
-              Void
-            </button>
-          </div>
-        `
-        : null}
     </div>
   `;
 };
@@ -1378,8 +1316,6 @@ const liveCompactRow = (
   showCat = false,
   standing: StationStanding | null = null,
   raceId?: string,
-  onVoid: ((m: LiveMessage) => void) | null = null,
-  voidBusyId = "",
 ) =>
 (
   m: LiveMessage,
@@ -1439,25 +1375,6 @@ const liveCompactRow = (
         title="${time}"
         style="font-variant-numeric: tabular-nums;"
       >${usedFormatted}</td>
-      ${onVoid
-        ? html`
-          <td class="t0-col-nowrap">
-            <button
-              type="button"
-              class="t0-oplive-void-btn"
-              title="Void pass"
-              aria-label="Void pass"
-              ?disabled="${voidBusyId === m.id}"
-              @click="${(e: Event) => {
-                e.stopPropagation();
-                onVoid(m);
-              }}"
-            >
-              Void
-            </button>
-          </td>
-        `
-        : null}
     </tr>
   `;
 };
