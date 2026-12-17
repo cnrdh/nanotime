@@ -8,21 +8,17 @@ t0-race-setup {
 
 .t0-setup-stack {
   display: grid;
-  gap: 1.1rem;
-  width: 100%;
-}
-
-.t0-setup-group {
-  display: grid;
   gap: 0.55rem;
   width: 100%;
 }
 
 .t0-switch-card {
   display: grid;
+  align-content: center;
   gap: 0.5rem;
   width: 100%;
-  padding: 0.75rem 1rem;
+  min-height: 3.6rem;
+  padding: 0.8rem 1rem;
   border-radius: var(--radius);
   border: 1px solid var(--border);
   background: var(--card);

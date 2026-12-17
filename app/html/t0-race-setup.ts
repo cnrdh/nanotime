@@ -232,8 +232,6 @@ const copy = (lang: string) => {
   const isNo = lang === "nb" || lang === "nn" || lang === "no";
   return isNo
     ? {
-      groupEvent: "Arrangement",
-      groupTiming: "Tidtaking",
       publicLabel: "Offentlig",
       publicHint:
         "Kun operatører ser rennet når det er offline. Krever navn og dato for å publisere.",
@@ -312,8 +310,6 @@ const copy = (lang: string) => {
       errSaveFailed: "Kunne ikke lagre rennoppsettet.",
     }
     : {
-      groupEvent: "Event",
-      groupTiming: "Timing",
       publicLabel: "Public",
       publicHint:
         "Only operators see this race while offline. Requires name and date to publish.",
@@ -1745,10 +1741,8 @@ export class T0RaceSetup extends LitElement {
             : null}
         </section>
 
-        <!-- Event tasks -->
-        <div class="t0-setup-group">
-          <!-- Manage athletes -->
-          ${this.#renderTaskCard({
+        <!-- Manage athletes -->
+        ${this.#renderTaskCard({
             task: "athletes",
             icon: "users",
             title: msg.athletesTitle,
@@ -2090,10 +2084,6 @@ export class T0RaceSetup extends LitElement {
             `,
           })}
 
-        </div>
-
-        <!-- Timing tasks -->
-        <div class="t0-setup-group">
           <!-- Setup timer stations -->
           ${this.#renderTaskCard({
             task: "stations",
@@ -2669,8 +2659,6 @@ export class T0RaceSetup extends LitElement {
               </form>
             `,
           })}
-
-        </div>
       </div>
     `;
   }
