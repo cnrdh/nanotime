@@ -422,7 +422,10 @@ export class T0RaceSetup extends LitElement {
   accessor #error = "";
 
   @state()
-  accessor #savedMessage = "";
+  accessor #savingTask: SetupTask | null = null;
+
+  @state()
+  accessor #savedTask: SetupTask | null = null;
 
   @state()
   accessor #activeTask: SetupTask | null = null;
@@ -461,9 +464,38 @@ export class T0RaceSetup extends LitElement {
   #seededRaceId: string | null = null;
   #uidSeq = 0;
   #editorImportStarted = false;
+  #dirtyTasks = new Set<SetupTask>();
+  #savedFlashTimer: ReturnType<typeof setTimeout> | null = null;
 
   protected override createRenderRoot() {
     return this;
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    if (this.#savedFlashTimer !== null) {
+      clearTimeout(this.#savedFlashTimer);
+      this.#savedFlashTimer = null;
+    }
+    if (this.#activeTask && this.#dirtyTasks.has(this.#activeTask)) {
+      void this.#saveTask(this.#activeTask);
+    }
+  }
+
+  #markDirty(task: SetupTask) {
+    this.#dirtyTasks.add(task);
+    if (this.#savedTask === task) this.#savedTask = null;
+  }
+
+  #flashSaved(task: SetupTask) {
+    this.#savedTask = task;
+    if (this.#savedFlashTimer !== null) {
+      clearTimeout(this.#savedFlashTimer);
+    }
+    this.#savedFlashTimer = setTimeout(() => {
+      if (this.#savedTask === task) this.#savedTask = null;
+      this.#savedFlashTimer = null;
+    }, 1800);
   }
 
   #nextUid(prefix: string): string {
@@ -567,10 +599,10 @@ export class T0RaceSetup extends LitElement {
     }));
 
     this.#error = "";
+    this.#dirtyTasks.clear();
   }
 
   #addStation = () => {
-    this.#savedMessage = "";
     const uid = this.#nextUid("st");
     this.#stations = [
       ...this.#stations,
@@ -586,6 +618,7 @@ export class T0RaceSetup extends LitElement {
       },
     ];
     this.#editingStationUid = uid;
+    this.#markDirty("stations");
   };
 
   #migrateSplitIds(
@@ -623,7 +656,6 @@ export class T0RaceSetup extends LitElement {
   }
 
   #removeStation(uid: string) {
-    this.#savedMessage = "";
     const prevStations = this.#stations;
     const prevMeta = computeCanonicalStationIds(prevStations);
     const removed = prevStations.find((s) => s.uid === uid);
@@ -653,10 +685,11 @@ export class T0RaceSetup extends LitElement {
       this.#editingStationUid = null;
     }
     this.#migrateSplitIds(prevStations, this.#stations);
+    this.#markDirty("stations");
+    void this.#saveTask("stations");
   }
 
   #updateStation(uid: string, patch: Partial<StationDraft>) {
-    this.#savedMessage = "";
     const prevStations = this.#stations;
     const editingSerialOrCode = patch.serial !== undefined || patch.code !== undefined;
     const nextStations = prevStations.map((s) => {
@@ -677,10 +710,10 @@ export class T0RaceSetup extends LitElement {
     } else {
       this.#stations = nextStations;
     }
+    this.#markDirty("stations");
   }
 
   #addCourse = () => {
-    this.#savedMessage = "";
     const uid = this.#nextUid("grp");
     this.#courses = [
       ...this.#courses,
@@ -693,26 +726,27 @@ export class T0RaceSetup extends LitElement {
     ];
     this.#editingCourseUid = uid;
     this.#editingSplitUid = null;
+    this.#markDirty("courses");
   };
 
   #removeCourse(uid: string) {
-    this.#savedMessage = "";
     this.#courses = this.#courses.filter((c) => c.uid !== uid);
     if (this.#editingCourseUid === uid) {
       this.#editingCourseUid = null;
       this.#editingSplitUid = null;
     }
+    this.#markDirty("courses");
+    void this.#saveTask("courses");
   }
 
   #updateCourse(uid: string, patch: Partial<CourseDraft>) {
-    this.#savedMessage = "";
     this.#courses = this.#courses.map((c) =>
       c.uid === uid ? { ...c, ...patch } : c
     );
+    this.#markDirty("courses");
   }
 
   #addSplit(courseUid: string) {
-    this.#savedMessage = "";
     const splitUid = this.#nextUid("sp");
     this.#courses = this.#courses.map((c) =>
       c.uid === courseUid
@@ -732,10 +766,10 @@ export class T0RaceSetup extends LitElement {
         : c
     );
     this.#editingSplitUid = splitUid;
+    this.#markDirty("courses");
   }
 
   #removeSplit(courseUid: string, splitUid: string) {
-    this.#savedMessage = "";
     this.#courses = this.#courses.map((c) =>
       c.uid === courseUid
         ? { ...c, splits: c.splits.filter((sp) => sp.uid !== splitUid) }
@@ -744,10 +778,11 @@ export class T0RaceSetup extends LitElement {
     if (this.#editingSplitUid === splitUid) {
       this.#editingSplitUid = null;
     }
+    this.#markDirty("courses");
+    void this.#saveTask("courses");
   }
 
   #updateSplit(courseUid: string, splitUid: string, patch: Partial<SplitDraft>) {
-    this.#savedMessage = "";
     this.#courses = this.#courses.map((c) =>
       c.uid === courseUid
         ? {
@@ -758,6 +793,7 @@ export class T0RaceSetup extends LitElement {
         }
         : c
     );
+    this.#markDirty("courses");
   }
 
   #stationMatchSet(
@@ -817,76 +853,95 @@ export class T0RaceSetup extends LitElement {
     this.#updateSplit(courseUid, split.uid, { ids: nextIds });
   }
 
-  #onReset = () => {
-    if (!this.race?.id) return;
-    this.#savedMessage = "";
-    this.#seedFromRace(this.race);
-  };
-
-  #onSubmit = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (this.#submitting || !this.race?.id) return;
-
-    const lang = this.context?.lang ?? "nb";
-    const msg = copy(lang);
-    this.#error = "";
-    this.#savedMessage = "";
-
-    const name = this.#name.trim();
-    if (!name || name.length > 160) {
-      this.#error = msg.errNameRequired;
-      return;
+  async #patchRaceSlice(
+    task: SetupTask,
+    payload: Record<string, unknown>,
+    errFallback: string,
+  ): Promise<Race | null> {
+    if (!this.race?.id) return null;
+    this.#submitting = true;
+    this.#savingTask = task;
+    try {
+      const res = await fetch(`/api/race/${encodeURIComponent(this.race.id)}`, {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        race?: Race;
+      };
+      if (!res.ok || !data.race) {
+        this.#error = data.error || data.message || errFallback;
+        return null;
+      }
+      this.#dirtyTasks.delete(task);
+      this.#error = "";
+      this.#flashSaved(task);
+      this.dispatchEvent(
+        new CustomEvent("t0-race-updated", {
+          bubbles: true,
+          composed: true,
+          detail: { race: data.race },
+        }),
+      );
+      return data.race;
+    } catch {
+      this.#error = errFallback;
+      return null;
+    } finally {
+      this.#submitting = false;
+      if (this.#savingTask === task) this.#savingTask = null;
     }
+  }
 
-    const tz = this.#timeZone.trim();
-    if (!isValidTimeZone(tz)) {
-      this.#error = msg.errTimeZone;
-      return;
+  #buildEmitStations(
+    msg: ReturnType<typeof copy>,
+  ):
+    | {
+      ok: true;
+      emitTimers: EmitStation[];
+      normalizers: Array<{ matchSet: Set<string>; canonicalId: string }>;
     }
-
-    const fromZdtStr = toZonedIsoString(this.#fromDate, this.#fromTime, tz);
-    const untilZdtStr = toZonedIsoString(this.#untilDate, this.#untilTime, tz);
-    if (!fromZdtStr || !untilZdtStr) {
-      this.#error = msg.errWindow;
-      return;
+    | { ok: false; error: string; badUid?: string } {
+    const pruned = this.#stations.filter(
+      (st) => st.name.trim() !== "" || st.serial.trim() !== "" || st.code.trim() !== "",
+    );
+    if (pruned.length !== this.#stations.length) {
+      this.#stations = pruned;
+      if (
+        this.#editingStationUid &&
+        !pruned.some((st) => st.uid === this.#editingStationUid)
+      ) {
+        this.#editingStationUid = null;
+      }
     }
-
-    if (
-      Temporal.Instant.compare(
-        Temporal.ZonedDateTime.from(fromZdtStr).toInstant(),
-        Temporal.ZonedDateTime.from(untilZdtStr).toInstant(),
-      ) > 0
-    ) {
-      this.#error = msg.errWindowOrder;
-      return;
-    }
-
-    const stationMeta = computeCanonicalStationIds(this.#stations);
+    const stationMeta = computeCanonicalStationIds(pruned);
     const canonicalIds = stationMeta.ids;
     const seenStationPairs = new Set<string>();
     const emitTimers: EmitStation[] = [];
-    const stationNormalizers: Array<{ matchSet: Set<string>; canonicalId: string }> = [];
+    const normalizers: Array<{ matchSet: Set<string>; canonicalId: string }> = [];
 
-    for (const st of this.#stations) {
+    for (const st of pruned) {
       const serial = Number(st.serial.trim());
       if (!Number.isSafeInteger(serial) || serial <= 0) {
-        this.#error = msg.errStationSerial;
-        return;
+        return { ok: false, error: msg.errStationSerial, badUid: st.uid };
       }
       const code = Number(st.code.trim());
       if (!Number.isInteger(code) || code < 0 || code > 65535) {
-        this.#error = msg.errStationCode;
-        return;
+        return { ok: false, error: msg.errStationCode, badUid: st.uid };
       }
       const pairKey = `${serial}:${code}`;
       if (seenStationPairs.has(pairKey)) {
-        this.#error = msg.errStationDup;
-        return;
+        return { ok: false, error: msg.errStationDup, badUid: st.uid };
       }
       seenStationPairs.add(pairKey);
 
       const id = canonicalIds.get(st.uid) ?? String(serial);
-      stationNormalizers.push({
+      normalizers.push({
         matchSet: this.#stationMatchSet(st, id, stationMeta.serialCounts),
         canonicalId: id,
       });
@@ -902,24 +957,52 @@ export class T0RaceSetup extends LitElement {
         ...(st.required !== undefined ? { required: st.required } : {}),
       });
     }
+    return { ok: true, emitTimers, normalizers };
+  }
+
+  #buildCourses(
+    msg: ReturnType<typeof copy>,
+    normalizers: Array<{ matchSet: Set<string>; canonicalId: string }>,
+  ): { ok: true; groups: Group[] } | { ok: false; error: string } {
+    const prunedCourses = this.#courses
+      .map((c) => ({
+        ...c,
+        splits: c.splits.filter(
+          (sp) =>
+            sp.name.trim() !== "" || sp.km.trim() !== "" || sp.ids.length > 0,
+        ),
+      }))
+      .filter(
+        (c) =>
+          c.name.trim() !== "" || c.rounds.trim() !== "" || c.splits.length > 0,
+      );
+    if (prunedCourses.length !== this.#courses.length) {
+      this.#courses = prunedCourses;
+      if (
+        this.#editingCourseUid &&
+        !prunedCourses.some((c) => c.uid === this.#editingCourseUid)
+      ) {
+        this.#editingCourseUid = null;
+        this.#editingSplitUid = null;
+      }
+    }
 
     const validNonEmitIds = new Set(
       this.#nonEmitTimers.map((tm) => tm.id).filter(Boolean),
     );
-
     const groups: Group[] = [];
-    for (const c of this.#courses) {
+    for (const c of prunedCourses) {
       const courseName = c.name.trim();
       if (!courseName) {
-        this.#error = msg.errCourseName;
-        return;
+        this.#editingCourseUid = c.uid;
+        return { ok: false, error: msg.errCourseName };
       }
       let rounds: number | undefined;
       if (c.rounds.trim() !== "") {
         const parsedRounds = Number(c.rounds.trim());
         if (!Number.isInteger(parsedRounds) || parsedRounds < 1) {
-          this.#error = msg.errRounds;
-          return;
+          this.#editingCourseUid = c.uid;
+          return { ok: false, error: msg.errRounds };
         }
         rounds = parsedRounds;
       }
@@ -928,15 +1011,17 @@ export class T0RaceSetup extends LitElement {
       for (const sp of c.splits) {
         const spName = sp.name.trim();
         if (!spName) {
-          this.#error = msg.errSplitName;
-          return;
+          this.#editingCourseUid = c.uid;
+          this.#editingSplitUid = sp.uid;
+          return { ok: false, error: msg.errSplitName };
         }
         let km: number | undefined;
         if (sp.km.trim() !== "") {
           const parsedKm = Number(sp.km.trim().replace(",", "."));
           if (!Number.isFinite(parsedKm) || parsedKm < 0) {
-            this.#error = msg.errSplitKm;
-            return;
+            this.#editingCourseUid = c.uid;
+            this.#editingSplitUid = sp.uid;
+            return { ok: false, error: msg.errSplitKm };
           }
           km = parsedKm;
         }
@@ -944,7 +1029,7 @@ export class T0RaceSetup extends LitElement {
         for (const rawId of sp.ids) {
           if (!rawId) continue;
           let matchedId: string | null = null;
-          for (const norm of stationNormalizers) {
+          for (const norm of normalizers) {
             if (norm.matchSet.has(rawId)) {
               matchedId = norm.canonicalId;
               break;
@@ -974,65 +1059,190 @@ export class T0RaceSetup extends LitElement {
         timers: groupTimers,
       });
     }
+    return { ok: true, groups };
+  }
 
-    const existingVenueId = this.race.where?.venue?.id;
-    const payload = {
-      name,
-      where: {
-        venue: {
-          ...(existingVenueId ? { id: existingVenueId } : {}),
-          name: this.#venue.trim(),
-        },
-      },
-      active: {
-        from: fromZdtStr,
-        until: untilZdtStr,
-        timeZone: tz,
-      },
-      timing: {
-        resolution: this.#resolution,
-      },
-      timers: [...emitTimers, ...this.#nonEmitTimers],
-      groups,
-    };
+  async #saveTask(task: SetupTask): Promise<boolean> {
+    if (!this.race?.id || task === "athletes") return true;
+    if (!this.#dirtyTasks.has(task)) return true;
+    if (this.#submitting) return false;
 
-    this.#submitting = true;
-    try {
-      const res = await fetch(`/api/race/${encodeURIComponent(this.race.id)}`, {
-        method: "PATCH",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        message?: string;
-        race?: Race;
-      };
-      if (!res.ok || !data.race) {
-        this.#error = data.error || data.message || msg.errSaveFailed;
-        return;
+    const lang = this.context?.lang ?? "nb";
+    const msg = copy(lang);
+    this.#error = "";
+
+    switch (task) {
+      case "where": {
+        const name = this.#name.trim();
+        if (!name || name.length > 160) {
+          this.#error = msg.errNameRequired;
+          return false;
+        }
+        const existingVenueId = this.race.where?.venue?.id;
+        const saved = await this.#patchRaceSlice(
+          "where",
+          {
+            name,
+            where: {
+              venue: {
+                ...(existingVenueId ? { id: existingVenueId } : {}),
+                name: this.#venue.trim(),
+              },
+            },
+          },
+          msg.errSaveFailed,
+        );
+        return saved !== null;
       }
 
-      this.#seedFromRace(data.race);
-      this.#savedMessage = msg.saved;
-      this.dispatchEvent(
-        new CustomEvent("t0-race-updated", {
-          bubbles: true,
-          composed: true,
-          detail: { race: data.race },
-        }),
-      );
-    } catch {
-      this.#error = msg.errSaveFailed;
-    } finally {
-      this.#submitting = false;
+      case "when": {
+        const tz = this.#timeZone.trim();
+        if (!isValidTimeZone(tz)) {
+          this.#error = msg.errTimeZone;
+          return false;
+        }
+        const fromZdtStr = toZonedIsoString(this.#fromDate, this.#fromTime, tz);
+        const untilZdtStr = toZonedIsoString(this.#untilDate, this.#untilTime, tz);
+        if (!fromZdtStr || !untilZdtStr) {
+          this.#error = msg.errWindow;
+          return false;
+        }
+        if (
+          Temporal.Instant.compare(
+            Temporal.ZonedDateTime.from(fromZdtStr).toInstant(),
+            Temporal.ZonedDateTime.from(untilZdtStr).toInstant(),
+          ) > 0
+        ) {
+          this.#error = msg.errWindowOrder;
+          return false;
+        }
+        const saved = await this.#patchRaceSlice(
+          "when",
+          {
+            active: {
+              from: fromZdtStr,
+              until: untilZdtStr,
+              timeZone: tz,
+            },
+          },
+          msg.errSaveFailed,
+        );
+        return saved !== null;
+      }
+
+      case "links": {
+        const pruned = this.#links.filter(
+          (d) =>
+            d.href.trim() !== "" ||
+            d.label.trim() !== "" ||
+            d.title.trim() !== "" ||
+            d.hreflang.trim() !== "",
+        );
+        if (pruned.length !== this.#links.length) {
+          this.#links = pruned;
+          if (
+            this.#editingLinkUid &&
+            !pruned.some((d) => d.uid === this.#editingLinkUid)
+          ) {
+            this.#editingLinkUid = null;
+          }
+        }
+        const links: RaceLink[] = [];
+        for (const d of pruned) {
+          const safe = safeExternalHref(d.href);
+          if (!safe) {
+            this.#error = msg.errLinkHref;
+            this.#editingLinkUid = d.uid;
+            return false;
+          }
+          const label = d.label.trim();
+          const title = d.title.trim();
+          const hreflang = d.hreflang.trim();
+          links.push({
+            href: safe,
+            ...(label ? { label } : {}),
+            ...(title ? { title } : {}),
+            ...(hreflang ? { hreflang } : {}),
+          });
+        }
+        const saved = await this.#patchRaceSlice(
+          "links",
+          { links },
+          msg.errSaveFailed,
+        );
+        if (!saved) return false;
+        this.#linksCustom = true;
+        return true;
+      }
+
+      case "stations": {
+        const built = this.#buildEmitStations(msg);
+        if ("error" in built) {
+          this.#error = built.error;
+          if (built.badUid) this.#editingStationUid = built.badUid;
+          return false;
+        }
+        const payload: Record<string, unknown> = {
+          timers: [...built.emitTimers, ...this.#nonEmitTimers],
+        };
+        if (this.#courses.length > 0) {
+          const builtCourses = this.#buildCourses(msg, built.normalizers);
+          if ("groups" in builtCourses) {
+            payload.groups = builtCourses.groups;
+          }
+        }
+        const saved = await this.#patchRaceSlice(
+          "stations",
+          payload,
+          msg.errSaveFailed,
+        );
+        return saved !== null;
+      }
+
+      case "courses": {
+        const stationMeta = computeCanonicalStationIds(this.#stations);
+        const normalizers = this.#stations.map((st) => {
+          const id = stationMeta.ids.get(st.uid) ?? st.id;
+          return {
+            matchSet: this.#stationMatchSet(st, id, stationMeta.serialCounts),
+            canonicalId: id,
+          };
+        });
+        const builtCourses = this.#buildCourses(msg, normalizers);
+        if ("error" in builtCourses) {
+          this.#error = builtCourses.error;
+          return false;
+        }
+        const saved = await this.#patchRaceSlice(
+          "courses",
+          { groups: builtCourses.groups },
+          msg.errSaveFailed,
+        );
+        return saved !== null;
+      }
+
+      case "resolution": {
+        const saved = await this.#patchRaceSlice(
+          "resolution",
+          { timing: { resolution: this.#resolution } },
+          msg.errSaveFailed,
+        );
+        return saved !== null;
+      }
     }
-  };
+  }
+
+  #onFormSubmit(task: SetupTask) {
+    return async (e: SubmitEvent) => {
+      e.preventDefault();
+      const ok = await this.#saveTask(task);
+      if (ok && this.#activeTask === task) {
+        this.#activeTask = null;
+      }
+    };
+  }
 
   #addLink = () => {
-    this.#savedMessage = "";
     const uid = this.#nextUid("lnk");
     this.#linksCustom = true;
     this.#links = [
@@ -1040,11 +1250,11 @@ export class T0RaceSetup extends LitElement {
       { uid, label: "", href: "", title: "", hreflang: "" },
     ];
     this.#editingLinkUid = uid;
+    this.#markDirty("links");
   };
 
   #prefillDefaultLinks = (lang: string) => {
     if (!this.race) return;
-    this.#savedMessage = "";
     this.#linksCustom = true;
     this.#links = defaultRaceLinks(this.race, lang).map((l) => ({
       uid: this.#nextUid("lnk"),
@@ -1054,22 +1264,25 @@ export class T0RaceSetup extends LitElement {
       hreflang: l.hreflang ?? "",
     }));
     this.#editingLinkUid = null;
+    this.#markDirty("links");
+    void this.#saveTask("links");
   };
 
   #updateLink(uid: string, patch: Partial<LinkDraft>) {
-    this.#savedMessage = "";
     this.#links = this.#links.map((l) =>
       l.uid === uid ? { ...l, ...patch } : l
     );
+    this.#markDirty("links");
   }
 
   #removeLink(uid: string) {
-    this.#savedMessage = "";
     this.#linksCustom = true;
     this.#links = this.#links.filter((l) => l.uid !== uid);
     if (this.#editingLinkUid === uid) {
       this.#editingLinkUid = null;
     }
+    this.#markDirty("links");
+    void this.#saveTask("links");
   }
 
   #saveVisibility = async (nextPublic: boolean) => {
@@ -1116,79 +1329,14 @@ export class T0RaceSetup extends LitElement {
     }
   };
 
-  #onSubmitLinks = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (this.#submitting || !this.race?.id) return;
-    const lang = this.context?.lang ?? "nb";
-    const msg = copy(lang);
-    this.#error = "";
-    this.#savedMessage = "";
-
-    const links: RaceLink[] = [];
-    for (const d of this.#links) {
-      const safe = safeExternalHref(d.href);
-      if (!safe) {
-        this.#error = msg.errLinkHref;
-        this.#editingLinkUid = d.uid;
-        return;
-      }
-      const label = d.label.trim();
-      const title = d.title.trim();
-      const hreflang = d.hreflang.trim();
-      links.push({
-        href: safe,
-        ...(label ? { label } : {}),
-        ...(title ? { title } : {}),
-        ...(hreflang ? { hreflang } : {}),
-      });
+  async #toggleTask(task: SetupTask) {
+    const prev = this.#activeTask;
+    if (prev && this.#dirtyTasks.has(prev)) {
+      const ok = await this.#saveTask(prev);
+      if (!ok) return;
     }
-
-    this.#submitting = true;
-    try {
-      const res = await fetch(`/api/race/${encodeURIComponent(this.race.id)}`, {
-        method: "PATCH",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ links }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        message?: string;
-        race?: Race;
-      };
-      if (!res.ok || !data.race) {
-        this.#error = data.error || data.message || msg.errSaveFailed;
-        return;
-      }
-      this.#linksCustom = true;
-      this.#links = (data.race.links ?? []).map((l) => ({
-        uid: this.#nextUid("lnk"),
-        label: l.label ?? "",
-        href: l.href ?? "",
-        title: l.title ?? "",
-        hreflang: l.hreflang ?? "",
-      }));
-      this.#editingLinkUid = null;
-      this.#savedMessage = msg.saved;
-      this.dispatchEvent(
-        new CustomEvent("t0-race-updated", {
-          bubbles: true,
-          composed: true,
-          detail: { race: data.race },
-        }),
-      );
-    } catch {
-      this.#error = msg.errSaveFailed;
-    } finally {
-      this.#submitting = false;
-    }
-  };
-
-  #toggleTask(task: SetupTask) {
     this.#error = "";
-    this.#savedMessage = "";
-    if (this.#activeTask === task) {
+    if (prev === task) {
       this.#activeTask = null;
       return;
     }
@@ -1223,32 +1371,10 @@ export class T0RaceSetup extends LitElement {
     }
   }
 
-  #renderSaveBar(msg: ReturnType<typeof copy>) {
-    return html`
-      ${this.#error
-        ? html`<p class="t0-form-error" role="alert">${this.#error}</p>`
-        : null}
-      ${this.#savedMessage
-        ? html`<p class="t0-setup-status-ok" role="status">${this.#savedMessage}</p>`
-        : null}
-      <div class="t0-setup-actions-bar">
-        <button
-          type="submit"
-          class="t0-btn-primary"
-          ?disabled="${this.#submitting}"
-        >
-          ${this.#submitting ? msg.saving : msg.save}
-        </button>
-        <button
-          type="button"
-          class="t0-btn-secondary"
-          ?disabled="${this.#submitting}"
-          @click="${this.#onReset}"
-        >
-          ${msg.reset}
-        </button>
-      </div>
-    `;
+  #renderTaskError() {
+    return this.#error
+      ? html`<p class="t0-form-error" role="alert">${this.#error}</p>`
+      : null;
   }
 
   #renderTaskCard(opts: {
@@ -1261,13 +1387,17 @@ export class T0RaceSetup extends LitElement {
     body: () => unknown;
   }) {
     const isOpen = this.#activeTask === opts.task;
+    const lang = this.context?.lang ?? "nb";
+    const msg = copy(lang);
+    const isSaving = this.#savingTask === opts.task;
+    const isSaved = this.#savedTask === opts.task;
     return html`
       <section class="t0-task-card${isOpen ? " t0-task-card-open" : ""}">
         <button
           type="button"
           class="t0-task-trigger"
           aria-expanded="${isOpen}"
-          @click="${() => this.#toggleTask(opts.task)}"
+          @click="${() => void this.#toggleTask(opts.task)}"
         >
           <span class="t0-task-icon">${t0Icon(opts.icon)}</span>
           <span class="t0-task-meta">
@@ -1279,6 +1409,11 @@ export class T0RaceSetup extends LitElement {
                     ${t0Icon("info-circle")}
                   </span>
                 `
+                : null}
+              ${isSaving
+                ? html`<span class="t0-task-status">${msg.saving}</span>`
+                : isSaved
+                ? html`<span class="t0-task-status t0-task-status-ok">✓ ${msg.saved}</span>`
                 : null}
             </span>
             ${opts.summary
@@ -1492,7 +1627,7 @@ export class T0RaceSetup extends LitElement {
             title: msg.whereTitle,
             summary: whereSummary,
             body: () => html`
-              <form class="t0-setup-form" @submit="${this.#onSubmit}" novalidate>
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("where")}" novalidate>
                 <div class="t0-setup-grid-2">
                   <div class="t0-field">
                     <label class="t0-label" for="t0-setup-name">${msg.raceName}</label>
@@ -1505,8 +1640,8 @@ export class T0RaceSetup extends LitElement {
                       maxlength="160"
                       .value="${this.#name}"
                       @input="${(e: InputEvent) => {
-                        this.#savedMessage = "";
                         this.#name = (e.target as HTMLInputElement).value;
+                        this.#markDirty("where");
                       }}"
                     />
                   </div>
@@ -1521,14 +1656,14 @@ export class T0RaceSetup extends LitElement {
                       maxlength="160"
                       .value="${this.#venue}"
                       @input="${(e: InputEvent) => {
-                        this.#savedMessage = "";
                         this.#venue = (e.target as HTMLInputElement).value;
+                        this.#markDirty("where");
                       }}"
                     />
                   </div>
                 </div>
 
-                ${this.#renderSaveBar(msg)}
+                ${this.#renderTaskError()}
               </form>
             `,
           })}
@@ -1540,7 +1675,7 @@ export class T0RaceSetup extends LitElement {
             title: msg.whenTitle,
             summary: whenSummary,
             body: () => html`
-              <form class="t0-setup-form" @submit="${this.#onSubmit}" novalidate>
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("when")}" novalidate>
                 <div class="t0-setup-window-grid">
                   <div class="t0-field">
                     <label class="t0-label" for="t0-setup-from-date">${msg.startDate}</label>
@@ -1552,8 +1687,8 @@ export class T0RaceSetup extends LitElement {
                       required
                       .value="${this.#fromDate}"
                       @input="${(e: InputEvent) => {
-                        this.#savedMessage = "";
                         this.#fromDate = (e.target as HTMLInputElement).value;
+                        this.#markDirty("when");
                       }}"
                     />
                   </div>
@@ -1569,8 +1704,8 @@ export class T0RaceSetup extends LitElement {
                       required
                       .value="${this.#fromTime}"
                       @input="${(e: InputEvent) => {
-                        this.#savedMessage = "";
                         this.#fromTime = (e.target as HTMLInputElement).value;
+                        this.#markDirty("when");
                       }}"
                     />
                   </div>
@@ -1585,8 +1720,8 @@ export class T0RaceSetup extends LitElement {
                       required
                       .value="${this.#untilDate}"
                       @input="${(e: InputEvent) => {
-                        this.#savedMessage = "";
                         this.#untilDate = (e.target as HTMLInputElement).value;
+                        this.#markDirty("when");
                       }}"
                     />
                   </div>
@@ -1602,8 +1737,8 @@ export class T0RaceSetup extends LitElement {
                       required
                       .value="${this.#untilTime}"
                       @input="${(e: InputEvent) => {
-                        this.#savedMessage = "";
                         this.#untilTime = (e.target as HTMLInputElement).value;
+                        this.#markDirty("when");
                       }}"
                     />
                   </div>
@@ -1620,8 +1755,8 @@ export class T0RaceSetup extends LitElement {
                     required
                     .value="${this.#timeZone}"
                     @input="${(e: InputEvent) => {
-                      this.#savedMessage = "";
                       this.#timeZone = (e.target as HTMLInputElement).value;
+                      this.#markDirty("when");
                     }}"
                   />
                   <datalist id="t0-setup-tz-list">
@@ -1629,7 +1764,7 @@ export class T0RaceSetup extends LitElement {
                   </datalist>
                 </div>
 
-                ${this.#renderSaveBar(msg)}
+                ${this.#renderTaskError()}
               </form>
             `,
           })}
@@ -1642,7 +1777,7 @@ export class T0RaceSetup extends LitElement {
             hint: msg.linksHint,
             summary: linksSummary,
             body: () => html`
-              <form class="t0-setup-form" @submit="${this.#onSubmitLinks}" novalidate>
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("links")}" novalidate>
                 <div class="t0-setup-actions-bar">
                   <button
                     type="button"
@@ -1685,8 +1820,13 @@ export class T0RaceSetup extends LitElement {
                                 <button
                                   type="button"
                                   class="t0-btn-secondary"
-                                  @click="${() => {
-                                    this.#editingLinkUid = isEditing ? null : lnk.uid;
+                                  @click="${async () => {
+                                    if (isEditing) {
+                                      const ok = await this.#saveTask("links");
+                                      if (ok) this.#editingLinkUid = null;
+                                    } else {
+                                      this.#editingLinkUid = lnk.uid;
+                                    }
                                   }}"
                                 >
                                   ${isEditing ? msg.done : msg.edit}
@@ -1780,7 +1920,7 @@ export class T0RaceSetup extends LitElement {
                   `
                   : null}
 
-                ${this.#renderSaveBar(msg)}
+                ${this.#renderTaskError()}
               </form>
             `,
           })}
@@ -1797,7 +1937,7 @@ export class T0RaceSetup extends LitElement {
             summary: stationsSummary,
             summaryMono: true,
             body: () => html`
-              <form class="t0-setup-form" @submit="${this.#onSubmit}" novalidate>
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("stations")}" novalidate>
                 <div class="t0-setup-actions-bar">
                   <button
                     type="button"
@@ -1835,8 +1975,13 @@ export class T0RaceSetup extends LitElement {
                                 <button
                                   type="button"
                                   class="t0-btn-secondary"
-                                  @click="${() => {
-                                    this.#editingStationUid = isEditing ? null : st.uid;
+                                  @click="${async () => {
+                                    if (isEditing) {
+                                      const ok = await this.#saveTask("stations");
+                                      if (ok) this.#editingStationUid = null;
+                                    } else {
+                                      this.#editingStationUid = st.uid;
+                                    }
                                   }}"
                                 >
                                   ${isEditing ? msg.done : msg.edit}
@@ -1945,7 +2090,7 @@ export class T0RaceSetup extends LitElement {
                   `
                   : null}
 
-                ${this.#renderSaveBar(msg)}
+                ${this.#renderTaskError()}
               </form>
             `,
           })}
@@ -1958,7 +2103,7 @@ export class T0RaceSetup extends LitElement {
             hint: msg.coursesHint,
             summary: coursesSummary,
             body: () => html`
-              <form class="t0-setup-form" @submit="${this.#onSubmit}" novalidate>
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("courses")}" novalidate>
                 <div class="t0-setup-actions-bar">
                   <button
                     type="button"
@@ -1994,9 +2139,17 @@ export class T0RaceSetup extends LitElement {
                                 <button
                                   type="button"
                                   class="t0-btn-secondary"
-                                  @click="${() => {
-                                    this.#editingCourseUid = courseOpen ? null : course.uid;
-                                    this.#editingSplitUid = null;
+                                  @click="${async () => {
+                                    if (courseOpen) {
+                                      const ok = await this.#saveTask("courses");
+                                      if (ok) {
+                                        this.#editingCourseUid = null;
+                                        this.#editingSplitUid = null;
+                                      }
+                                    } else {
+                                      this.#editingCourseUid = course.uid;
+                                      this.#editingSplitUid = null;
+                                    }
                                   }}"
                                 >
                                   ${courseOpen ? msg.done : msg.edit}
@@ -2083,8 +2236,13 @@ export class T0RaceSetup extends LitElement {
                                             <button
                                               type="button"
                                               class="t0-btn-secondary"
-                                              @click="${() => {
-                                                this.#editingSplitUid = splitOpen ? null : sp.uid;
+                                              @click="${async () => {
+                                                if (splitOpen) {
+                                                  const ok = await this.#saveTask("courses");
+                                                  if (ok) this.#editingSplitUid = null;
+                                                } else {
+                                                  this.#editingSplitUid = sp.uid;
+                                                }
                                               }}"
                                             >
                                               ${splitOpen ? msg.done : msg.edit}
@@ -2233,7 +2391,7 @@ export class T0RaceSetup extends LitElement {
                   `
                   : null}
 
-                ${this.#renderSaveBar(msg)}
+                ${this.#renderTaskError()}
               </form>
             `,
           })}
@@ -2245,7 +2403,7 @@ export class T0RaceSetup extends LitElement {
             title: msg.resolutionTitle,
             summary: resolutionLabel(this.#resolution),
             body: () => html`
-              <form class="t0-setup-form" @submit="${this.#onSubmit}" novalidate>
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("resolution")}" novalidate>
                 <div class="t0-field">
                   <label class="t0-label" for="t0-setup-resolution">${msg.resolution}</label>
                   <select
@@ -2254,8 +2412,9 @@ export class T0RaceSetup extends LitElement {
                     class="t0-setup-select"
                     .value="${String(this.#resolution)}"
                     @change="${(e: Event) => {
-                      this.#savedMessage = "";
                       this.#resolution = Number((e.target as HTMLSelectElement).value);
+                      this.#markDirty("resolution");
+                      void this.#saveTask("resolution");
                     }}"
                   >
                     ${resolutionChoices.map((res) =>
@@ -2271,7 +2430,7 @@ export class T0RaceSetup extends LitElement {
                   </select>
                 </div>
 
-                ${this.#renderSaveBar(msg)}
+                ${this.#renderTaskError()}
               </form>
             `,
           })}

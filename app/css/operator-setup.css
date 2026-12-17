@@ -103,6 +103,17 @@ t0-race-setup {
   opacity: 1;
 }
 
+.t0-task-status {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.t0-task-status-ok {
+  color: var(--color-live);
+}
+
 .t0-task-card {
   display: grid;
   width: 100%;
