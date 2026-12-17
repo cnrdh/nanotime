@@ -1745,6 +1745,26 @@ t0-debug-details {
   font-variant-numeric: tabular-nums;
 }
 
+.t0-section-meta {
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.t0-live-sort-hint {
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted-foreground);
+  font-size: 0.85rem;
+  line-height: 1;
+  cursor: help;
+}
+
+.t0-live-sort-hint:hover {
+  color: var(--foreground);
+}
+
 .t0-debug-pills {
   display: block;
   line-height: 0;

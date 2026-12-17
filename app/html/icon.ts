@@ -3,6 +3,7 @@ import { html } from "lit";
 export type IconName =
   | "activity"
   | "arrow-left"
+  | "arrow-up"
   | "bug"
   | "building-broadcast-tower"
   | "category"

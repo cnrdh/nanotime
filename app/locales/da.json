@@ -62,7 +62,8 @@
     "live": "Live",
     "replay": "Replay",
     "replayDone": "Replay ✓",
-    "racersPassedTotal": "Deltagere passeret / i alt"
+    "racersPassedTotal": "Deltagere passeret / i alt",
+    "sortedByEventTime": "Sorteret efter hændelsestid (nyeste først)"
   },
   "info": {
     "raceDetails": "Løbsdetaljer",

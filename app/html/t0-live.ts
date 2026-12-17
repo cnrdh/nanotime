@@ -920,6 +920,17 @@ export class T0Live extends LitElement {
                     : t("live.replay", lang)}
                 </button>
               </div>
+              ${this.#groupBy === "flat"
+                ? html`
+                  <span
+                    class="t0-live-sort-hint"
+                    title="${t("live.sortedByEventTime", lang)}"
+                    aria-label="${t("live.sortedByEventTime", lang)}"
+                  >
+                    ${t0Icon("arrow-up")}
+                  </span>
+                `
+                : null}
               <button
                 type="button"
                 class="t0-view-toggle"
@@ -1044,12 +1055,21 @@ export class T0Live extends LitElement {
                   }"></span>`
                   : null}
                 <t0-header heading="${heading}" subheading=""></t0-header>
-                <span class="t0-section-count text-xs text-muted-foreground mono" title="${t(
-                  "live.racersPassedTotal",
-                  lang,
-                )}">
-                  ${t0Icon("users", { style: "font-size: 0.85rem;" })}
-                  <span>${uniquePassed} / ${totalInSection}</span>
+                <span class="t0-section-meta">
+                  <span
+                    class="t0-live-sort-hint"
+                    title="${t("live.sortedByEventTime", lang)}"
+                    aria-label="${t("live.sortedByEventTime", lang)}"
+                  >
+                    ${t0Icon("arrow-up")}
+                  </span>
+                  <span class="t0-section-count text-xs text-muted-foreground mono" title="${t(
+                    "live.racersPassedTotal",
+                    lang,
+                  )}">
+                    ${t0Icon("users", { style: "font-size: 0.85rem;" })}
+                    <span>${uniquePassed} / ${totalInSection}</span>
+                  </span>
                 </span>
               </div>
               ${this.#viewMode === "compact"

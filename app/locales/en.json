@@ -62,7 +62,8 @@
     "live": "Live",
     "replay": "Replay",
     "replayDone": "Replay ✓",
-    "racersPassedTotal": "Racers passed / total"
+    "racersPassedTotal": "Racers passed / total",
+    "sortedByEventTime": "Sorted by event time (latest first)"
   },
   "info": {
     "raceDetails": "Race details",

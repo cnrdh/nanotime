@@ -62,7 +62,8 @@
     "live": "Direkte",
     "replay": "Replay",
     "replayDone": "Replay ✓",
-    "racersPassedTotal": "Utøvarar passert / totalt"
+    "racersPassedTotal": "Utøvarar passert / totalt",
+    "sortedByEventTime": "Sortert etter hendingstid (nyaste først)"
   },
   "info": {
     "raceDetails": "Renndetaljar",
