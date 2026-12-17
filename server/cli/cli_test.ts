@@ -61,6 +61,11 @@ import {
 } from "./race_config.ts";
 import { parseRaceDeleteArgs } from "./race_delete.ts";
 import { parseRaceListArgs } from "./race_list.ts";
+import {
+  LOCAL_WRANGLER_XDG_DIR,
+  resolveWranglerCmd,
+  wranglerEnv,
+} from "./remote_cf.ts";
 import { parseSeedR2Args } from "./seed_r2.ts";
 import { parseFlagCliArgs, runFlagCli } from "./set_flag.ts";
 import { parseRemotePollArgs } from "./trigger_remote_poll.ts";
@@ -2032,4 +2037,39 @@ test("nt emit discover parses emittiming HTML, matches race startlist tags, dedu
   assertEquals(updatedRace?.timers[1].id, "876400206");
   assertEquals(updatedRace?.timers[2].id, "876400300");
   assertEquals(updatedRace?.timers[2].role, "finish");
+});
+
+test("wranglerEnv isolates Wrangler auth into repo-local .wrangler/xdg via XDG_CONFIG_HOME", () => {
+  // 1. Unset XDG_CONFIG_HOME -> uses repo-local .wrangler/xdg
+  const envDefault = wranglerEnv({ HOME: "/home/alice" }, { ensureDir: false });
+  assertEquals(envDefault.XDG_CONFIG_HOME, LOCAL_WRANGLER_XDG_DIR);
+
+  // 2. OS default XDG_CONFIG_HOME=$HOME/.config -> still isolates into .wrangler/xdg
+  const envOsDefault = wranglerEnv(
+    { HOME: "/home/alice", XDG_CONFIG_HOME: "/home/alice/.config" },
+    { ensureDir: false },
+  );
+  assertEquals(envOsDefault.XDG_CONFIG_HOME, LOCAL_WRANGLER_XDG_DIR);
+
+  // 3. Explicit custom XDG_CONFIG_HOME -> honored
+  const envCustom = wranglerEnv(
+    { HOME: "/home/alice", XDG_CONFIG_HOME: "/tmp/custom-cf" },
+    { ensureDir: false },
+  );
+  assertEquals(envCustom.XDG_CONFIG_HOME, "/tmp/custom-cf");
+
+  // 4. NANOTIME_WRANGLER_XDG_CONFIG_HOME takes precedence
+  const envExplicit = wranglerEnv(
+    {
+      HOME: "/home/alice",
+      XDG_CONFIG_HOME: "/tmp/custom-cf",
+      NANOTIME_WRANGLER_XDG_CONFIG_HOME: "/tmp/nanotime-cf",
+    },
+    { ensureDir: false },
+  );
+  assertEquals(envExplicit.XDG_CONFIG_HOME, "/tmp/nanotime-cf");
+
+  // 5. resolveWranglerCmd preserves args
+  const cmd = resolveWranglerCmd(["whoami"]);
+  assertEquals(cmd.args.at(-1), "whoami");
 });

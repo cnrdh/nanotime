@@ -2,7 +2,11 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { hasProductionEnvArg } from "./remote_cf.ts";
+import {
+  hasProductionEnvArg,
+  resolveWranglerCmd,
+  wranglerEnv,
+} from "./remote_cf.ts";
 
 const cliDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(cliDir, "../..");
@@ -19,6 +23,7 @@ Commands (all default to --env=local; pass --env=production for Cloudflare D1/R2
   nt race delete <id> [--env=production] Permanently delete a race (local SQLite, + D1/R2 in prod)
   nt emit poll [--env=production]       Poll Emit API into local SQLite, or trigger Worker in prod
   nt emit discover <race-id> [opts]     Watch emittiming.cloudapp.net live passes vs startlist tags
+  nt wrangler <args...>                 Run Wrangler with repo-local XDG_CONFIG_HOME (.wrangler/xdg)
   nt flag [--env=production] [opts]     Get or set athlete flags (DNS/DNF/DSQ/LPD/COM)
   nt prune [--delete --env=production]  Preview & delete out-of-range signals/raw incidents
   nt r2 seed [--env=production]         Seed per-race snapshots to local dir/R2, or EU R2 in prod
@@ -37,6 +42,8 @@ Examples:
   nt emit poll --eq-event 85443 --match-start-gate
   nt emit poll --env=production --once
   nt emit discover 01m9zqa0b2t4059d5ynjw670w1 --attach
+  nt wrangler whoami
+  nt wrangler login
   nt flag --race 01m9kc47jfktztms0x6rgpv8h7 --bib 25 --set DNS --env=production
   nt prune --delete --env=production
   nt r2 seed --env=production
@@ -207,6 +214,16 @@ const resolveRoute = (argv: string[]): Route | null => {
         };
       }
       throw new Error(`Unknown d1 subcommand: ${sub ?? "(none)"}. Try: nt d1 export --help`);
+    case "wrangler": {
+      const rest = [sub, ...tail].filter((x): x is string => x !== undefined);
+      const w = resolveWranglerCmd(rest);
+      const res = spawnSync(w.cmd, w.args, {
+        cwd: repoRoot,
+        env: wranglerEnv(),
+        stdio: "inherit",
+      });
+      process.exit(res.status ?? 1);
+    }
     default:
       throw new Error(`Unknown command: ${cmd}. Run "nt --help" for usage.`);
   }

@@ -30,6 +30,9 @@ import {
   DEFAULT_SQLITE,
   matchEnvArg,
   REPO_ROOT,
+  resolveWranglerCmd,
+  toR2UploadBuffer,
+  wranglerEnv,
 } from "./remote_cf.ts";
 
 const HELP = `Usage: nt prune [options]
@@ -316,14 +319,13 @@ const createRemoteR2Bucket = (
     value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
     putOpts?: R2PutOptions,
   ) {
-    const text = typeof value === "string" ? value : String(value);
-    const bytes = Buffer.byteLength(text, "utf8");
+    const buf = toR2UploadBuffer(value);
+    const bytes = buf.byteLength;
     const ct = putOpts?.httpMetadata?.contentType ?? "application/octet-stream";
     const cc = putOpts?.httpMetadata?.cacheControl ?? "";
     const tmpFile = join(tmpDir, key.replace(/[^\w.-]/g, "_"));
-    writeFileSync(tmpFile, text, "utf8");
+    writeFileSync(tmpFile, buf);
     const args = [
-      "wrangler",
       "r2",
       "object",
       "put",
@@ -336,7 +338,12 @@ const createRemoteR2Bucket = (
     ];
     if (cc) args.push("--cache-control", cc);
     if (jurisdiction) args.push("--jurisdiction", jurisdiction);
-    execFileSync("npx", args, { cwd: REPO_ROOT, stdio: "pipe" });
+    const w = resolveWranglerCmd(args);
+    execFileSync(w.cmd, w.args, {
+      cwd: REPO_ROOT,
+      env: wranglerEnv(),
+      stdio: "pipe",
+    });
     log(`[r2:put] ${key.padEnd(58)} ${String(bytes).padStart(8)} B`);
   },
   async get() {
@@ -351,7 +358,6 @@ const deleteR2Object = (
   log: (msg: string) => void,
 ) => {
   const args = [
-    "wrangler",
     "r2",
     "object",
     "delete",
@@ -359,7 +365,12 @@ const deleteR2Object = (
     "--remote",
   ];
   if (jurisdiction) args.push("--jurisdiction", jurisdiction);
-  execFileSync("npx", args, { cwd: REPO_ROOT, stdio: "pipe" });
+  const w = resolveWranglerCmd(args);
+  execFileSync(w.cmd, w.args, {
+    cwd: REPO_ROOT,
+    env: wranglerEnv(),
+    stdio: "pipe",
+  });
   log(`[r2:del] ${key}`);
 };
 
@@ -469,19 +480,19 @@ const main = async () => {
         if (stmts.length > 0) {
           const deleteSqlFile = join(remoteTmpDir, "prune_delete.sql");
           writeFileSync(deleteSqlFile, stmts.join("\n") + "\n", "utf8");
-          execFileSync(
-            "npx",
-            [
-              "wrangler",
-              "d1",
-              "execute",
-              opts.d1,
-              "--remote",
-              "--file",
-              deleteSqlFile,
-            ],
-            { cwd: REPO_ROOT, stdio: opts.asJson ? "pipe" : "inherit" },
-          );
+          const w = resolveWranglerCmd([
+            "d1",
+            "execute",
+            opts.d1,
+            "--remote",
+            "--file",
+            deleteSqlFile,
+          ]);
+          execFileSync(w.cmd, w.args, {
+            cwd: REPO_ROOT,
+            env: wranglerEnv(),
+            stdio: opts.asJson ? "pipe" : "inherit",
+          });
           remoteD1Executed = true;
           log(`[d1]     Executed ${stmts.length} DELETE statement(s) on remote D1.`);
         }
@@ -549,19 +560,19 @@ const main = async () => {
             if (d1ChunkInserts.length > 0) {
               const syncSqlFile = join(remoteTmpDir, "prune_sync_chunks.sql");
               writeFileSync(syncSqlFile, d1ChunkInserts.join("\n") + "\n", "utf8");
-              execFileSync(
-                "npx",
-                [
-                  "wrangler",
-                  "d1",
-                  "execute",
-                  opts.d1,
-                  "--remote",
-                  "--file",
-                  syncSqlFile,
-                ],
-                { cwd: REPO_ROOT, stdio: opts.asJson ? "pipe" : "inherit" },
-              );
+              const w = resolveWranglerCmd([
+                "d1",
+                "execute",
+                opts.d1,
+                "--remote",
+                "--file",
+                syncSqlFile,
+              ]);
+              execFileSync(w.cmd, w.args, {
+                cwd: REPO_ROOT,
+                env: wranglerEnv(),
+                stdio: opts.asJson ? "pipe" : "inherit",
+              });
               log(
                 `[d1]     Synced updated race_signal_chunks manifest for ${localRes.affectedRaceIds.length} race(s).`,
               );

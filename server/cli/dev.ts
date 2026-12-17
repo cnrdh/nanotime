@@ -2,6 +2,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveWranglerCmd, wranglerEnv } from "./remote_cf.ts";
 
 const cliDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(cliDir, "../..");
@@ -63,11 +64,12 @@ const start = (
   cmdArgs: string[],
   cwd: string,
   label: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): ChildProcess => {
   const child = spawn(cmd, cmdArgs, {
     cwd,
     stdio: "inherit",
-    env: process.env,
+    env,
   });
   children.push(child);
   child.on("exit", (code, signal) => {
@@ -87,7 +89,8 @@ if (cfMode) {
   const build = spawn(viteBin, ["build"], { cwd: appDir, stdio: "inherit" });
   build.on("exit", (code) => {
     if (code !== 0) process.exit(code ?? 1);
-    start("npx", ["wrangler", "dev"], repoRoot, "wrangler");
+    const w = resolveWranglerCmd(["dev"]);
+    start(w.cmd, w.args, repoRoot, "wrangler", wranglerEnv());
   });
 } else {
   const runServer = onlyServer || !onlyApp;
