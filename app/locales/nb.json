@@ -179,6 +179,8 @@
     "noOrgsYet": "Ingen arrangører er tildelt denne kontoen ennå.",
     "noOrgsContact": "Be en administrator legge til e-postadressen din som operatør for klubben eller arrangøren din.",
     "noRegisteredOrgs": "Ingen arrangører registrert ennå. Du kan skrive inn en ny arrangør når du oppretter et renn.",
+    "operators": "Operatører",
+    "noOperatorsAssigned": "Ingen operatører tildelt",
     "createRace": "Nytt renn"
   },
   "raceNew": {

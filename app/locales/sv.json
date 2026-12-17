@@ -179,6 +179,8 @@
     "noOrgsYet": "Inga arrangörer är tilldelade det här kontot ännu.",
     "noOrgsContact": "Be en administratör lägga till din e-postadress som operatör för din klubb eller arrangör.",
     "noRegisteredOrgs": "Inga arrangörer registrerade ännu. Du kan ange en ny arrangör när du skapar en tävling.",
+    "operators": "Operatörer",
+    "noOperatorsAssigned": "Inga operatörer tilldelade",
     "createRace": "Ny tävling"
   },
   "raceNew": {

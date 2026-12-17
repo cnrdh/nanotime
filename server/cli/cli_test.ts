@@ -34,6 +34,10 @@ import {
   processIncidentIntoSignals,
 } from "../timing/engine.ts";
 import {
+  parseOrgCliArgs,
+  runOrgCli,
+} from "./org.ts";
+import {
   parsePollCliConfig,
   runPollCli,
 } from "./poll_race.ts";
@@ -2141,4 +2145,148 @@ test("getRaces / getNdjsonStrict surfaces unreachable server, HTTP 5xx, HTML fal
     })
   );
   assertEquals(empty, []);
+});
+
+test("nt org CLI creates, lists, adds/removes operators in SQLite and production D1", async () => {
+  assertThrows(() => parseOrgCliArgs(["add-operator", "org1", "not-an-email"]), /Invalid operator email/);
+  assertThrows(() => parseOrgCliArgs(["create"]), /Missing organization name/);
+
+  const tempDir = await mkdtemp(join(tmpdir(), "nt-org-cli-"));
+  const dbPath = join(tempDir, "t0.db");
+  try {
+    // Seed a race with an embedded org (not yet in `orgs` table) to test materialization
+    const seedDb = new SqliteStorage(dbPath);
+    await seedDb.saveRace({
+      id: "race_embed_1",
+      name: "Imported Race",
+      where: { venue: { name: "Arena" } },
+      orgs: [{ id: "org_imported", name: "Imported Club IL", country: "NO", adm1: "Troms", adm2: "", venues: [] }],
+      active: {
+        from: Temporal.ZonedDateTime.from("2026-02-01T10:00:00[Europe/Oslo]"),
+        until: Temporal.ZonedDateTime.from("2026-02-01T18:00:00[Europe/Oslo]"),
+        timeZone: "Europe/Oslo",
+      },
+      timers: [],
+      categories: [],
+    });
+    await seedDb.close();
+
+    // 1. Create a new org with an initial operator
+    const created = await runOrgCli(
+      parseOrgCliArgs([
+        "create",
+        "Tromsø Skiklubb Langrenn",
+        "--country",
+        "NO",
+        "--operator",
+        "Ops@TSL.no",
+        "--sqlite",
+        dbPath,
+      ]),
+      { log: () => {} },
+    );
+    assertExists(created.org);
+    assertEquals(created.org.name, "Tromsø Skiklubb Langrenn");
+    assertEquals(created.org.operators, ["ops@tsl.no"]);
+
+    // 2. Add another operator by name (deduplicates existing)
+    const added = await runOrgCli(
+      parseOrgCliArgs([
+        "add-operator",
+        "tromsø skiklubb langrenn",
+        "timer@tsl.no",
+        "ops@tsl.no",
+        "--sqlite",
+        dbPath,
+      ]),
+      { log: () => {} },
+    );
+    assertEquals(added.added, ["timer@tsl.no"]);
+    assertEquals(added.org?.operators, ["ops@tsl.no", "timer@tsl.no"]);
+
+    // 3. Materialize an embedded race org when adding an operator
+    const materialized = await runOrgCli(
+      parseOrgCliArgs([
+        "add-operator",
+        "Imported Club IL",
+        "lead@imported.no",
+        "--sqlite",
+        dbPath,
+      ]),
+      { log: () => {} },
+    );
+    assertEquals(materialized.materializedFromRace, true);
+    assertEquals(materialized.org?.id, "org_imported");
+    assertEquals(materialized.org?.operators, ["lead@imported.no"]);
+
+    // 4. Remove operator by ID
+    const removed = await runOrgCli(
+      parseOrgCliArgs([
+        "remove-operator",
+        created.org.id,
+        "ops@tsl.no",
+        "--sqlite",
+        dbPath,
+      ]),
+      { log: () => {} },
+    );
+    assertEquals(removed.removed, ["ops@tsl.no"]);
+    assertEquals(removed.org?.operators, ["timer@tsl.no"]);
+
+    // 5. List returns both stored orgs sorted by name
+    const listed = await runOrgCli(
+      parseOrgCliArgs(["list", "--sqlite", dbPath]),
+      { log: () => {} },
+    );
+    assertEquals(
+      listed.orgs?.map((o) => o.name),
+      ["Imported Club IL", "Tromsø Skiklubb Langrenn"],
+    );
+
+    // 6. --env=production reads and upserts remote D1 via SQL hooks
+    const d1Rows = new Map<string, string>([
+      [
+        "org_prod",
+        JSON.stringify({
+          id: "org_prod",
+          name: "Prod Club",
+          country: "NO",
+          adm1: "",
+          adm2: "",
+          venues: [],
+          operators: ["a@prod.no"],
+        }),
+      ],
+    ]);
+    const execCalls: string[] = [];
+    const prodRes = await runOrgCli(
+      parseOrgCliArgs([
+        "add-operator",
+        "org_prod",
+        "b@prod.no",
+        "--env=production",
+      ]),
+      {
+        log: () => {},
+        remoteD1: {
+          query<T = Record<string, unknown>>(_d1: string, sql: string): T[] {
+            if (sql.includes("FROM orgs")) {
+              return [...d1Rows.values()].map((data) => ({ data }) as T);
+            }
+            return [];
+          },
+          exec(_d1: string, sql: string) {
+            execCalls.push(sql);
+          },
+        },
+      },
+    );
+    assertEquals(prodRes.env, "production");
+    assertEquals(prodRes.org?.operators, ["a@prod.no", "b@prod.no"]);
+    assertEquals(execCalls.length, 1);
+    assert(execCalls[0].includes("INSERT INTO orgs (id, data)"));
+    assert(execCalls[0].includes("b@prod.no"));
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
 });

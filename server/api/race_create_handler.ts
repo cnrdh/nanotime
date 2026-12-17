@@ -9,6 +9,7 @@ import type { Org, Race } from "../types.ts";
 import {
   assertSameOriginMutation,
   type AuthConfig,
+  type AuthUser,
   canOperateOrg,
   publicOrg,
   readJsonBodyBounded,
@@ -24,6 +25,8 @@ export interface PublicOrgListItem {
   venues: Org["venues"];
   /** True when the record exists in the `orgs` table (vs inferred from an imported race). */
   stored?: boolean;
+  /** Included only for admins or operators of this organization. */
+  operators?: string[];
 }
 
 const DEFAULT_TIME_ZONE = "Europe/Oslo";
@@ -32,6 +35,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const collectCatalogOrgs = async (
   storage: StorageBackend,
+  viewer?: AuthUser | null,
 ): Promise<PublicOrgListItem[]> => {
   const [storedOrgs, races] = await Promise.all([
     storage.listOrgs(),
@@ -44,12 +48,24 @@ const collectCatalogOrgs = async (
   for (const org of storedOrgs) {
     if (!org?.id || !org.name?.trim()) continue;
     const clean = publicOrg(org);
-    byId.set(org.id, { ...clean, stored: true });
+    const includeOps = Boolean(viewer && canOperateOrg(viewer, org));
+    const operators = includeOps
+      ? [...(org.operators ?? [])]
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean)
+        .sort()
+      : undefined;
+    byId.set(org.id, {
+      ...clean,
+      stored: true,
+      ...(operators !== undefined ? { operators } : {}),
+    });
     seenNames.add(org.name.trim().toLowerCase());
   }
 
   // Supplement catalog with organizers embedded on imported races so admins
   // can pick existing organizers even before they have standalone org records.
+  const isAdmin = viewer?.role === "admin";
   for (const race of races) {
     const rawOrgs = Array.isArray(race.orgs) ? race.orgs : [];
     for (const raw of rawOrgs) {
@@ -67,6 +83,7 @@ const collectCatalogOrgs = async (
           adm2: candidate?.adm2?.trim() || "",
           venues: Array.isArray(candidate?.venues) ? candidate.venues : [],
           stored: false,
+          ...(isAdmin ? { operators: [] } : {}),
         });
         seenNames.add(name.toLowerCase());
       } else if (!seenNames.has(name.toLowerCase())) {
@@ -81,6 +98,7 @@ const collectCatalogOrgs = async (
           adm2: candidate?.adm2?.trim() || "",
           venues: Array.isArray(candidate?.venues) ? candidate.venues : [],
           stored: false,
+          ...(isAdmin ? { operators: [] } : {}),
         });
       }
     }
@@ -89,9 +107,13 @@ const collectCatalogOrgs = async (
   return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
 };
 
-export const createOrgListHandler = (storage: StorageBackend) => {
+export const createOrgListHandler = (
+  storage: StorageBackend,
+  authConfig: AuthConfig = {},
+) => {
   return async (c: Context) => {
-    const orgs = await collectCatalogOrgs(storage);
+    const viewer = await readSessionUser(c, authConfig, storage);
+    const orgs = await collectCatalogOrgs(storage, viewer);
     return c.json({ orgs });
   };
 };

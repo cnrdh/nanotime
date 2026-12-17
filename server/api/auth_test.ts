@@ -328,12 +328,48 @@ describe("auth & ACL", () => {
     assert.equal(orgListJson.orgs.length, 3);
     assert.equal("operators" in orgListJson.orgs[0], false);
 
+    // Viewer also never sees operator email lists in /org/list
+    const viewerOrgList = await (
+      await api.request("https://nanotime.app/org/list", {
+        headers: { cookie: viewerCookie },
+      })
+    ).json();
+    assert.equal(
+      viewerOrgList.orgs.every((o: Record<string, unknown>) => !("operators" in o)),
+      true,
+    );
+
+    // Org-scoped operator sees operators ONLY for their own orgs, not org_c
+    const opOrgList = await (
+      await api.request("https://nanotime.app/org/list", {
+        headers: { cookie: multiCookie },
+      })
+    ).json();
+    const opOrgById = new Map<string, { operators?: string[] }>(
+      opOrgList.orgs.map((o: { id: string; operators?: string[] }) => [o.id, o]),
+    );
+    assert.deepEqual(opOrgById.get("org_a")?.operators, ["multi@club.no"]);
+    assert.deepEqual(opOrgById.get("org_b")?.operators, ["multi@club.no"]);
+    assert.equal("operators" in (opOrgById.get("org_c") ?? {}), false);
+
+    // Admin sees operators for ALL orgs
+    const adminOrgList = await (
+      await api.request("https://nanotime.app/org/list", {
+        headers: { cookie: adminCookie },
+      })
+    ).json();
+    const adminOrgById = new Map<string, { operators?: string[] }>(
+      adminOrgList.orgs.map((o: { id: string; operators?: string[] }) => [o.id, o]),
+    );
+    assert.deepEqual(adminOrgById.get("org_a")?.operators, ["multi@club.no"]);
+    assert.deepEqual(adminOrgById.get("org_c")?.operators, ["someone-else@other.no"]);
+
     const singleOrgRes = await api.request("https://nanotime.app/org/org_a");
     assert.equal(singleOrgRes.status, 200);
     const singleOrgJson = await singleOrgRes.json();
     assert.equal("operators" in singleOrgJson.org, false);
 
-    // Multi-org operator sees ONLY their assigned orgs and is promoted to operator
+    // Multi-org operator sees ONLY their assigned orgs (with their operators) and is promoted to operator
     const multiMe = await (
       await api.request("https://nanotime.app/auth/me", {
         headers: { cookie: multiCookie },
@@ -345,6 +381,7 @@ describe("auth & ACL", () => {
       multiMe.user.orgs.map((o: { id: string }) => o.id),
       ["org_b", "org_a"],
     );
+    assert.deepEqual(multiMe.user.orgs[0].operators, ["multi@club.no"]);
 
     // Admin sees all orgs and canCreateRace
     const adminMe = await (

@@ -6,6 +6,7 @@ export interface AuthOrgSummary {
   id: string;
   name: string;
   country?: string;
+  operators?: string[];
 }
 
 export interface AuthUser {

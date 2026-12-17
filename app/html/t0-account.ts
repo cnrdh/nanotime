@@ -56,7 +56,11 @@ export class T0Account extends LitElement {
   @state()
   accessor context!: T0AppContext;
 
+  @state()
+  accessor #adminOrgs: AuthOrgSummary[] | null = null;
+
   #prevTitle = "";
+  #adminOrgsFetched = false;
 
   protected override createRenderRoot() {
     return this;
@@ -73,6 +77,28 @@ export class T0Account extends LitElement {
     super.disconnectedCallback();
     if (this.#prevTitle) {
       document.title = this.#prevTitle;
+    }
+  }
+
+  override updated() {
+    const user = this.context?.auth?.user;
+    if (user?.role === "admin" && !this.#adminOrgsFetched) {
+      this.#adminOrgsFetched = true;
+      void this.#loadAdminOrgs();
+    } else if (!user && this.#adminOrgsFetched) {
+      this.#adminOrgsFetched = false;
+      this.#adminOrgs = null;
+    }
+  }
+
+  async #loadAdminOrgs() {
+    try {
+      const res = await fetch("/api/org/list", { credentials: "same-origin" });
+      if (!res.ok) return;
+      const data = (await res.json()) as { orgs?: AuthOrgSummary[] };
+      this.#adminOrgs = Array.isArray(data.orgs) ? data.orgs : [];
+    } catch {
+      // Keep fallback to auth.user.orgs
     }
   }
 
@@ -107,23 +133,50 @@ export class T0Account extends LitElement {
     }
   };
 
-  #renderOrgRow(org: AuthOrgSummary, lang: string) {
+  #renderOrgRow(org: AuthOrgSummary, selfEmail: string, lang: string) {
     const href = org.id
       ? `/race/new?org=${encodeURIComponent(org.id)}`
       : "/race/new";
+    const operators = org.operators ?? [];
+    const selfNorm = selfEmail.trim().toLowerCase();
     return html`
       <li class="t0-account-org-item">
-        <div class="t0-account-org-info">
-          ${org.country ? flagIcon(org.country) : null}
-          <span class="t0-account-org-name">${org.name}</span>
-          ${org.id
-            ? html`<span class="t0-account-org-id mono">${org.id}</span>`
-            : null}
+        <div class="t0-account-org-top">
+          <div class="t0-account-org-info">
+            ${org.country ? flagIcon(org.country) : null}
+            <span class="t0-account-org-name">${org.name}</span>
+            ${org.id
+              ? html`<span class="t0-account-org-id mono">${org.id}</span>`
+              : null}
+          </div>
+          <a href="${href}" class="t0-btn-secondary t0-btn-sm">
+            ${t0Icon("plus", { style: "font-size: 0.85rem;" })}
+            <span>${t("account.createRace", lang)}</span>
+          </a>
         </div>
-        <a href="${href}" class="t0-btn-secondary t0-btn-sm">
-          ${t0Icon("plus", { style: "font-size: 0.85rem;" })}
-          <span>${t("account.createRace", lang)}</span>
-        </a>
+        <div class="t0-account-org-ops">
+          <span class="t0-account-org-ops-label">${t("account.operators", lang)}</span>
+          ${operators.length > 0
+            ? html`
+              <ul class="t0-operator-list">
+                ${operators.map((email) => {
+                  const isSelf = email.trim().toLowerCase() === selfNorm;
+                  return html`
+                    <li
+                      class="t0-operator-chip mono${isSelf ? " t0-operator-chip-self" : ""}"
+                    >
+                      ${email}
+                    </li>
+                  `;
+                })}
+              </ul>
+            `
+            : html`
+              <span class="t0-account-org-ops-empty">
+                ${t("account.noOperatorsAssigned", lang)}
+              </span>
+            `}
+        </div>
       </li>
     `;
   }
@@ -135,7 +188,9 @@ export class T0Account extends LitElement {
     const auth = this.context?.auth;
     const user = auth?.user ?? null;
     const isAdmin = user?.role === "admin";
-    const orgs = user?.orgs ?? [];
+    const orgs = isAdmin && this.#adminOrgs !== null
+      ? this.#adminOrgs
+      : (user?.orgs ?? []);
     const canCreateRace = Boolean(user && (user.canCreateRace || isAdmin));
 
     const scopeText = !user
@@ -267,7 +322,7 @@ export class T0Account extends LitElement {
                   ${orgs.length > 0
                     ? html`
                       <ul class="t0-account-org-list">
-                        ${orgs.map((org) => this.#renderOrgRow(org, lang))}
+                        ${orgs.map((org) => this.#renderOrgRow(org, user.email, lang))}
                       </ul>
                     `
                     : isAdmin

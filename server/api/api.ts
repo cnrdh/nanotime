@@ -42,7 +42,7 @@ export const createNanotimeApi = (
     .use("/*", cors())
     .route("/auth", createAuthRoutes(authConfig, storage))
     .get("/", nanotimeRootHandler)
-    .get("/org/list", createOrgListHandler(storage))
+    .get("/org/list", createOrgListHandler(storage, authConfig))
     .get("/org/:id", createOrgGetHandler(storage))
     .get("/race/list", createRacelistHandler(storage))
     .post("/race", createRaceCreateHandler(storage, authConfig, r2))

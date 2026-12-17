@@ -179,6 +179,8 @@
     "noOrgsYet": "No organizations assigned to this account yet.",
     "noOrgsContact": "Ask an administrator to add your email as an operator for your club or organization.",
     "noRegisteredOrgs": "No organizations registered yet. You can enter a new organizer when creating a race.",
+    "operators": "Operators",
+    "noOperatorsAssigned": "No operators assigned",
     "createRace": "New race"
   },
   "raceNew": {

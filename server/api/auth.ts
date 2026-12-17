@@ -11,6 +11,7 @@ export interface AuthOrgSummary {
   id: string;
   name: string;
   country?: string;
+  operators?: string[];
 }
 
 export interface AuthUser {
@@ -196,6 +197,10 @@ export const resolveUserOrgs = async (
       id: org.id,
       name: org.name,
       ...(org.country ? { country: org.country } : {}),
+      operators: [...(org.operators ?? [])]
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean)
+        .sort(),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 };
