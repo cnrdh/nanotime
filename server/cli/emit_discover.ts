@@ -357,6 +357,18 @@ export interface EmitDiscoverDeps {
 const formatOwnerLabel = (owner: TagOwner): string =>
   owner.bib !== undefined ? `#${owner.bib} ${owner.name}` : owner.name;
 
+export const formatErrorDetail = (err: unknown): string => {
+  if (!(err instanceof Error)) return String(err);
+  const cause = (err as Error & { cause?: unknown }).cause;
+  if (!cause) return err.message;
+  if (cause instanceof Error) {
+    const code = (cause as Error & { code?: string }).code;
+    const detail = [code, cause.message].filter(Boolean).join(": ");
+    return detail ? `${err.message} (${detail})` : err.message;
+  }
+  return `${err.message} (${String(cause)})`;
+};
+
 const formatElapsedMmSs = (sec: number | null | undefined): string => {
   if (sec === null || sec === undefined || !Number.isFinite(sec)) return "-";
   const neg = sec < 0 ? "-" : "";
@@ -739,9 +751,7 @@ export const runEmitDiscover = async (
         onError: (err) => {
           if (pollerAbort.signal.aborted) return;
           if (!opts.asJson) {
-            log(
-              `  [api warn Y=${serial}] ${err instanceof Error ? err.message : String(err)}`,
-            );
+            log(`  [api warn Y=${serial}] ${formatErrorDetail(err)}`);
           }
         },
         onIncident: ({ incident, inserted: incInserted }) =>
@@ -860,9 +870,7 @@ export const runEmitDiscover = async (
       } catch (err) {
         if (deps.signal?.aborted) return;
         if (!opts.asJson) {
-          log(
-            `  [warn] status.php failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
+          log(`  [warn] status.php failed: ${formatErrorDetail(err)}`);
         }
       }
     };
@@ -1006,10 +1014,14 @@ export const runEmitDiscover = async (
 
     await refreshStatus();
 
+    let consecutiveErrors = 0;
+    const maxBackoffMs = Math.max(30_000, opts.intervalMs * 8);
+
     try {
       while (!deps.signal?.aborted) {
         polls++;
         let hadNewMatches = false;
+        let waitMs = opts.intervalMs;
         try {
           const rows = await fetchEmitTimingTags({
             tags: useQueryTags ? allWatchedTags : undefined,
@@ -1018,6 +1030,14 @@ export const runEmitDiscover = async (
             fetchFn,
             signal: deps.signal,
           });
+          if (consecutiveErrors > 0) {
+            if (!opts.asJson) {
+              log(
+                `  [ok] poll #${polls} recovered after ${consecutiveErrors} failed poll(s)`,
+              );
+            }
+            consecutiveErrors = 0;
+          }
           // Process oldest -> newest within the page so live stream reads chronologically
           for (let i = rows.length - 1; i >= 0; i--) {
             if (await recordPass(rows[i])) {
@@ -1032,15 +1052,23 @@ export const runEmitDiscover = async (
           }
         } catch (err) {
           if (deps.signal?.aborted) break;
+          consecutiveErrors++;
+          const base = Math.max(opts.intervalMs, 1000);
+          waitMs = opts.intervalMs === 0
+            ? 0
+            : Math.min(maxBackoffMs, base * 2 ** Math.min(consecutiveErrors - 1, 5));
           if (!opts.asJson) {
+            const backoffNote = waitMs > opts.intervalMs
+              ? ` — backing off ${Math.round(waitMs / 1000)}s`
+              : "";
             log(
-              `  [warn] poll #${polls} failed: ${err instanceof Error ? err.message : String(err)}`,
+              `  [warn] poll #${polls} failed: ${formatErrorDetail(err)}${backoffNote}`,
             );
           }
         }
 
         if (maxPolls !== undefined && polls >= maxPolls) break;
-        await sleepFn(opts.intervalMs, deps.signal);
+        await sleepFn(waitMs, deps.signal);
       }
     } finally {
       const pollOnceOnly = opts.once || maxPolls !== undefined;

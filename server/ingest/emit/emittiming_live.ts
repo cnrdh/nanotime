@@ -144,7 +144,27 @@ export interface FetchEmitTimingOptions {
   baseUrl?: string;
   fetchFn?: typeof fetch;
   signal?: AbortSignal;
+  /** Per-request timeout in milliseconds (default: 10000). Set 0 to disable. */
+  timeoutMs?: number;
 }
+
+const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
+
+const combineFetchSignal = (
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+): AbortSignal | undefined => {
+  const ms = timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  if (ms <= 0 || typeof AbortSignal.timeout !== "function") {
+    return signal;
+  }
+  const timeoutSignal = AbortSignal.timeout(ms);
+  if (!signal) return timeoutSignal;
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([signal, timeoutSignal]);
+  }
+  return signal;
+};
 
 export const fetchEmitTimingTags = async (
   opts: FetchEmitTimingOptions = {},
@@ -161,16 +181,19 @@ export const fetchEmitTimingTags = async (
   }
 
   const hasBody = [...params.keys()].length > 0;
+  const headers: Record<string, string> = {
+    connection: "close",
+    ...(hasBody ? { "content-type": "application/x-www-form-urlencoded" } : {}),
+  };
   const res = await fetchFn(`${baseUrl}/tags.php`, {
     method: hasBody ? "POST" : "GET",
-    headers: hasBody
-      ? { "content-type": "application/x-www-form-urlencoded" }
-      : undefined,
+    headers,
     body: hasBody ? params.toString() : undefined,
-    signal: opts.signal,
+    signal: combineFetchSignal(opts.signal, opts.timeoutMs),
   });
 
   if (!res.ok) {
+    await res.body?.cancel?.().catch(() => {});
     throw new Error(`emittiming tags.php HTTP ${res.status} ${res.statusText}`);
   }
   const html = await res.text();
@@ -189,16 +212,19 @@ export const fetchEmitTimingStatus = async (
   }
 
   const hasBody = [...params.keys()].length > 0;
+  const headers: Record<string, string> = {
+    connection: "close",
+    ...(hasBody ? { "content-type": "application/x-www-form-urlencoded" } : {}),
+  };
   const res = await fetchFn(`${baseUrl}/status.php`, {
     method: hasBody ? "POST" : "GET",
-    headers: hasBody
-      ? { "content-type": "application/x-www-form-urlencoded" }
-      : undefined,
+    headers,
     body: hasBody ? params.toString() : undefined,
-    signal: opts.signal,
+    signal: combineFetchSignal(opts.signal, opts.timeoutMs),
   });
 
   if (!res.ok) {
+    await res.body?.cancel?.().catch(() => {});
     throw new Error(`emittiming status.php HTTP ${res.status} ${res.statusText}`);
   }
   const html = await res.text();

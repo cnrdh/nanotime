@@ -2521,3 +2521,47 @@ test("nt emit discover --live combines HTML tags.php + Emit API polling with ded
     ["1.4 km", "Mål"],
   );
 });
+
+test("nt emit discover sends connection: close, logs fetch error cause, backs off, and recovers", async () => {
+  const seenHeaders: Array<Record<string, string>> = [];
+  const sleeps: number[] = [];
+  const logs: string[] = [];
+  let attempt = 0;
+
+  const fetchFn: typeof fetch = async (_input, init) => {
+    seenHeaders.push((init?.headers ?? {}) as Record<string, string>);
+    attempt++;
+    if (attempt <= 2) {
+      const cause = Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+      throw new TypeError("fetch failed", { cause });
+    }
+    return new Response("<table></table>", { status: 200 });
+  };
+
+  await runEmitDiscover(
+    parseEmitDiscoverArgs([
+      "--tags",
+      "4348504",
+      "--no-status",
+      "--max-polls",
+      "3",
+      "--interval",
+      "3000",
+    ]),
+    {
+      fetchFn,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+      today: "2026-12-18",
+      log: (line) => logs.push(line),
+    },
+  );
+
+  assertEquals(seenHeaders[0].connection, "close");
+  assertEquals(sleeps, [3000, 6000]);
+  const joined = logs.join("\n");
+  assert(joined.includes("ECONNRESET: socket hang up"));
+  assert(joined.includes("backing off 6s"));
+  assert(joined.includes("recovered after 2 failed poll(s)"));
+});
