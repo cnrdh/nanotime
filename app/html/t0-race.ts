@@ -94,6 +94,7 @@ export type RaceTab =
   | "startlist"
   | "info"
   | "setup"
+  | "timing"
   | "debug";
 
 const hasAthletes = (race: T0RaceContext | null | undefined): boolean =>
@@ -126,7 +127,7 @@ const resolveVisibleTab = (
 ): RaceTab => {
   const athletesPresent = hasAthletes(race);
   if (!athletesPresent) {
-    return requested === "setup" ? "setup" : "info";
+    return requested === "setup" || requested === "timing" ? requested : "info";
   }
   const beforeStart = hideTimingTabs(race);
   const defaultTab: RaceTab = beforeStart ? "startlist" : "results";
@@ -167,6 +168,7 @@ const nav = (
     ];
   if (opts.showSetup) {
     items.push({ key: "setup", text: t("nav.setup", lang), icon: "settings" });
+    items.push({ key: "timing", text: t("nav.timing", lang), icon: "stopwatch" });
   }
   if (opts.showDebug) {
     items.push({ key: "debug", text: t("nav.debug", lang), icon: "bug" });
@@ -428,7 +430,7 @@ export class T0Race extends LitElement {
 
   #ensureOperatorBundles(canEdit: boolean, activeTab: RaceTab) {
     if (!canEdit) return;
-    if (activeTab === "setup" && !this.#setupImportStarted) {
+    if ((activeTab === "setup" || activeTab === "timing") && !this.#setupImportStarted) {
       this.#setupImportStarted = true;
       void import("./t0-race-setup.ts")
         .then(() => {
@@ -496,6 +498,7 @@ export class T0Race extends LitElement {
       case "startlist":
       case "info":
       case "setup":
+      case "timing":
       case "debug":
       case "results":
         this.activeTab = tabAttr;
@@ -536,7 +539,11 @@ export class T0Race extends LitElement {
 
           const raceObj = buildContext();
           this.race = raceObj;
-          if (!hasAthletes(raceObj) && this.activeTab !== "setup") {
+          if (
+            !hasAthletes(raceObj) &&
+            this.activeTab !== "setup" &&
+            this.activeTab !== "timing"
+          ) {
             this.activeTab = "info";
           }
 
@@ -655,6 +662,7 @@ export class T0Race extends LitElement {
     lang: string,
     canEdit: boolean,
     startlistOnly: boolean,
+    section: "event" | "timing",
   ) {
     const auth = this.context?.auth;
     if (!auth?.loaded) {
@@ -725,7 +733,7 @@ export class T0Race extends LitElement {
         </section>
       `;
     }
-    return html`<t0-race-setup></t0-race-setup>`;
+    return html`<t0-race-setup .section="${section}"></t0-race-setup>`;
   }
 
   #renderActiveTab(
@@ -742,7 +750,9 @@ export class T0Race extends LitElement {
       case "live":
         return html`<t0-live></t0-live>`;
       case "setup":
-        return this.#renderSetupTab(lang, canEdit, startlistOnly);
+        return this.#renderSetupTab(lang, canEdit, startlistOnly, "event");
+      case "timing":
+        return this.#renderSetupTab(lang, canEdit, startlistOnly, "timing");
       case "debug":
         return html`<t0-debug></t0-debug>`;
       default:
@@ -983,6 +993,8 @@ const printDocTitle = (activeTab: PrintTab, lang: string): string => {
       return t("nav.live", lang);
     case "setup":
       return t("nav.setup", lang);
+    case "timing":
+      return t("nav.timing", lang);
     case "debug":
       return t("nav.debug", lang);
     default:

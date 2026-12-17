@@ -373,6 +373,11 @@ describe("Race Setup API & Client Integration", () => {
     assert.equal(athMatch?.params.athlete, "ath-42");
     assert.equal(athMatch?.params.tab, undefined);
 
+    const timingMatch = findRoute(new URL("https://nanotime.app/race/demo/timing"));
+    assert.equal(timingMatch?.element, "t0-race");
+    assert.equal(timingMatch?.params.id, "demo");
+    assert.equal(timingMatch?.params.tab, "timing");
+
     // 2. RaceStateMachine.updateRace updates race, timeZone, phase, version, rebuildGeneration & notifies subscribers
     const initialRace = makeSeedRace("race_machine_setup", [
       { id: "org_a", name: "Org A", country: "NO" },

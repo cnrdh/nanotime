@@ -23,6 +23,7 @@ export type IconName =
   | "route"
   | "search"
   | "settings"
+  | "stopwatch"
   | "table"
   | "trophy"
   | "user"

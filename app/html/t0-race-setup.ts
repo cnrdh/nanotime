@@ -1,5 +1,5 @@
 import { html, LitElement, type PropertyValues } from "lit";
-import { customElement, state } from "lit/decorators.js";
+import { customElement, property, state } from "lit/decorators.js";
 import { consume } from "@lit/context";
 import "../css/operator-setup.css";
 import {
@@ -405,6 +405,9 @@ export class T0RaceSetup extends LitElement {
   @state()
   accessor race!: T0RaceContext;
 
+  @property()
+  accessor section: "event" | "timing" | "all" = "all";
+
   @state()
   accessor #name = "";
 
@@ -556,6 +559,17 @@ export class T0RaceSetup extends LitElement {
     const raceId = this.race?.id;
     if (raceId && raceId !== this.#seededRaceId) {
       this.#seedFromRace(this.race);
+    }
+    if (changed.has("section") && changed.get("section") !== undefined) {
+      if (this.#activeTask && this.#dirtyTasks.has(this.#activeTask)) {
+        void this.#saveTask(this.#activeTask);
+      }
+      if (this.section !== "timing") {
+        this.#stopAutoFetch();
+      }
+      this.#activeTask = null;
+      this.#athleteMode = null;
+      this.#error = "";
     }
   }
 
@@ -1708,8 +1722,13 @@ export class T0RaceSetup extends LitElement {
         : `${courseLabels.slice(0, 4).join(" · ")} · +${courseLabels.length - 4}`
       : "";
 
+    const showEvent = this.section !== "timing";
+    const showTiming = this.section !== "event";
+
     return html`
       <div class="t0-setup-stack">
+        ${showEvent
+          ? html`
         <!-- Public / Offline switch -->
         <section class="t0-switch-card">
           <div class="t0-switch-row">
@@ -2083,7 +2102,11 @@ export class T0RaceSetup extends LitElement {
               </form>
             `,
           })}
+          `
+          : null}
 
+        ${showTiming
+          ? html`
           <!-- Setup timer stations -->
           ${this.#renderTaskCard({
             task: "stations",
@@ -2659,6 +2682,8 @@ export class T0RaceSetup extends LitElement {
               </form>
             `,
           })}
+          `
+          : null}
       </div>
     `;
   }
