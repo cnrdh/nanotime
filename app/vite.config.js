@@ -32,47 +32,6 @@ function preloadFontsPlugin() {
   };
 }
 
-/**
- * Inlines the trimmed main stylesheet (`assets/index-*.css`, ~10 KB gzip) into
- * `index.html` so there are zero render-blocking CSS requests on cold loads.
- * Print CSS stays external (`media="print"`, non-render-blocking).
- */
-function inlineMainCssPlugin() {
-  return {
-    name: "inline-main-css",
-    transformIndexHtml: {
-      order: "post",
-      handler(html, ctx) {
-        const bundle = ctx?.bundle;
-        if (!bundle) return html;
-        let out = html;
-        for (const [fileName, chunk] of Object.entries(bundle)) {
-          if (
-            chunk.type !== "asset" ||
-            !/^assets\/index-[^/]+\.css$/i.test(fileName)
-          ) {
-            continue;
-          }
-          const hrefRe = new RegExp(
-            `<link\\s+rel="stylesheet"[^>]*href="/${
-              fileName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-            }"[^>]*>`,
-            "i",
-          );
-          if (!hrefRe.test(out)) continue;
-          const css = typeof chunk.source === "string"
-            ? chunk.source
-            : Buffer.from(chunk.source).toString("utf8");
-          const safeCss = css.replace(/<\/style/gi, "<\\/style");
-          out = out.replace(hrefRe, `<style>${safeCss}</style>`);
-          delete bundle[fileName];
-        }
-        return out;
-      },
-    },
-  };
-}
-
 export default defineConfig({
   esbuild: {
     target: "es2022",
@@ -96,6 +55,5 @@ export default defineConfig({
   plugins: [
     tailwindcss({}),
     preloadFontsPlugin(),
-    inlineMainCssPlugin(),
   ],
 });
