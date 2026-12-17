@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,46 @@ import type { R2BucketLike, R2PutOptions } from "../storage/r2_snapshots.ts";
 
 const cliDir = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(cliDir, "../..");
+export const LOCAL_WRANGLER_XDG_DIR = join(REPO_ROOT, ".wrangler", "xdg");
+
+/**
+ * Build a subprocess env for Wrangler using a repo-local `XDG_CONFIG_HOME`
+ * (`.wrangler/xdg`, gitignored under `.wrangler/`) so nanotime's Cloudflare
+ * OAuth login stays isolated from other terminals/projects.
+ *
+ * Honors explicit overrides (`NANOTIME_WRANGLER_XDG_CONFIG_HOME`, or a custom
+ * `XDG_CONFIG_HOME` that differs from the OS default `$HOME/.config`).
+ */
+export const wranglerEnv = (
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  opts?: { ensureDir?: boolean },
+): NodeJS.ProcessEnv => {
+  const defaultGlobalXdg = baseEnv.HOME ? resolve(baseEnv.HOME, ".config") : "";
+  const inheritedXdg = baseEnv.XDG_CONFIG_HOME?.trim();
+  const explicitOverride = baseEnv.NANOTIME_WRANGLER_XDG_CONFIG_HOME?.trim() ||
+    (inheritedXdg &&
+        (!defaultGlobalXdg || resolve(inheritedXdg) !== defaultGlobalXdg)
+      ? inheritedXdg
+      : "");
+  const xdg = explicitOverride || LOCAL_WRANGLER_XDG_DIR;
+  if (opts?.ensureDir !== false) {
+    mkdirSync(xdg, { recursive: true });
+  }
+  return {
+    ...baseEnv,
+    XDG_CONFIG_HOME: xdg,
+  };
+};
+
+export const resolveWranglerCmd = (
+  args: string[],
+): { cmd: string; args: string[] } => {
+  const localBin = join(REPO_ROOT, "node_modules", ".bin", "wrangler");
+  if (existsSync(localBin)) {
+    return { cmd: localBin, args };
+  }
+  return { cmd: "npx", args: ["wrangler", ...args] };
+};
 
 export const DEFAULT_D1 = "nanotime";
 export const DEFAULT_BUCKET = "nanotime";
@@ -117,11 +157,19 @@ export const execRemoteD1 = (
   try {
     const sqlFile = join(tmpDir, "exec.sql");
     writeFileSync(sqlFile, sql.endsWith("\n") ? sql : `${sql}\n`, "utf8");
-    execFileSync(
-      "npx",
-      ["wrangler", "d1", "execute", d1Name, "--remote", "--file", sqlFile],
-      { cwd: REPO_ROOT, stdio: "pipe" },
-    );
+    const w = resolveWranglerCmd([
+      "d1",
+      "execute",
+      d1Name,
+      "--remote",
+      "--file",
+      sqlFile,
+    ]);
+    execFileSync(w.cmd, w.args, {
+      cwd: REPO_ROOT,
+      env: wranglerEnv(),
+      stdio: "pipe",
+    });
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -138,11 +186,21 @@ export const queryRemoteD1 = <T = Record<string, unknown>>(
   try {
     const sqlFile = join(tmpDir, "query.sql");
     writeFileSync(sqlFile, sql.endsWith("\n") ? sql : `${sql}\n`, "utf8");
-    const rawOut = execFileSync(
-      "npx",
-      ["wrangler", "d1", "execute", d1Name, "--remote", "--json", "--file", sqlFile],
-      { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
-    );
+    const w = resolveWranglerCmd([
+      "d1",
+      "execute",
+      d1Name,
+      "--remote",
+      "--json",
+      "--file",
+      sqlFile,
+    ]);
+    const rawOut = execFileSync(w.cmd, w.args, {
+      cwd: REPO_ROOT,
+      env: wranglerEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+    });
     const parsed = JSON.parse(rawOut) as Array<{ results?: T[] }>;
     const rows: T[] = [];
     for (const block of parsed) {
@@ -187,7 +245,6 @@ export const createWranglerR2Bucket = (opts: {
     const tmpFile = join(opts.tmpDir, key.replace(/[^\w.-]/g, "_"));
     writeFileSync(tmpFile, buf);
     const args = [
-      "wrangler",
       "r2",
       "object",
       "put",
@@ -201,7 +258,12 @@ export const createWranglerR2Bucket = (opts: {
     if (cc) args.push("--cache-control", cc);
     if (opts.jurisdiction) args.push("--jurisdiction", opts.jurisdiction);
 
-    execFileSync("npx", args, { cwd: REPO_ROOT, stdio: "pipe" });
+    const w = resolveWranglerCmd(args);
+    execFileSync(w.cmd, w.args, {
+      cwd: REPO_ROOT,
+      env: wranglerEnv(),
+      stdio: "pipe",
+    });
     opts.log?.(`[r2${opts.remote ? ":rem" : ":loc"}] ${key} (${bytes} B)`);
   },
   async get() {
@@ -215,7 +277,6 @@ export const deleteRemoteR2Object = (opts: {
   key: string;
 }): void => {
   const args = [
-    "wrangler",
     "r2",
     "object",
     "delete",
@@ -223,5 +284,10 @@ export const deleteRemoteR2Object = (opts: {
     "--remote",
   ];
   if (opts.jurisdiction) args.push("--jurisdiction", opts.jurisdiction);
-  execFileSync("npx", args, { cwd: REPO_ROOT, stdio: "pipe" });
+  const w = resolveWranglerCmd(args);
+  execFileSync(w.cmd, w.args, {
+    cwd: REPO_ROOT,
+    env: wranglerEnv(),
+    stdio: "pipe",
+  });
 };
