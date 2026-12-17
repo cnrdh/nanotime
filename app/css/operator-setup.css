@@ -194,9 +194,14 @@ t0-race-setup {
   height: 1.75rem;
   border-radius: calc(var(--radius) - 2px);
   color: var(--muted-foreground);
-  font-size: 1.05rem;
-  font-weight: 500;
+  font-size: 1rem;
   line-height: 1;
+  transition: transform 160ms ease, color 140ms ease;
+}
+
+.t0-task-trigger[aria-expanded="true"] .t0-task-chevron {
+  transform: rotate(180deg);
+  color: var(--foreground);
 }
 
 .t0-task-body {

@@ -179,7 +179,7 @@ export class T0LiveOperator extends LitElement {
           </span>
           <span class="t0-oplive-badge">${msg.badge}</span>
           <span class="t0-oplive-task-chevron" aria-hidden="true">
-            ${this.#open ? "−" : "+"}
+            ${t0Icon("chevron-down")}
           </span>
         </button>
 

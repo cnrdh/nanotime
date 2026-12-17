@@ -1588,7 +1588,7 @@ export class T0RaceSetup extends LitElement {
               : null}
           </span>
           <span class="t0-task-chevron" aria-hidden="true">
-            ${isOpen ? "−" : "+"}
+            ${t0Icon("chevron-down")}
           </span>
         </button>
         ${isOpen

@@ -145,9 +145,14 @@ t0-live-operator {
   width: 1.5rem;
   height: 1.5rem;
   color: var(--muted-foreground);
-  font-size: 1rem;
-  font-weight: 500;
+  font-size: 0.95rem;
   line-height: 1;
+  transition: transform 160ms ease, color 140ms ease;
+}
+
+.t0-oplive-task-trigger[aria-expanded="true"] .t0-oplive-task-chevron {
+  transform: rotate(180deg);
+  color: var(--foreground);
 }
 
 .t0-oplive-task-body {

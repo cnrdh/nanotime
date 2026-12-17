@@ -338,7 +338,7 @@ export class T0AthleteOperator extends LitElement {
               : null}
           </span>
           <span class="t0-oplive-task-chevron" aria-hidden="true">
-            ${isOpen ? "−" : "+"}
+            ${t0Icon("chevron-down")}
           </span>
         </button>
         ${isOpen

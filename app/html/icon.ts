@@ -9,6 +9,7 @@ export type IconName =
   | "calendar"
   | "calendar-event"
   | "category"
+  | "chevron-down"
   | "clock"
   | "external-link"
   | "flag"
