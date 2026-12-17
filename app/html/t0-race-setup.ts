@@ -233,14 +233,16 @@ const copy = (lang: string) => {
   const isNo = lang === "nb" || lang === "nn" || lang === "no";
   return isNo
     ? {
-      publicLabel: "Offentlig",
+      visibilityLabel: "Synlighet",
+      publicState: "Offentlig",
+      offlineState: "Offline",
       publicHint:
         "Kun operatører ser rennet når det er offline. Krever navn og dato for å publisere.",
       visNeedNameDate: "Fyll ut navn og dato før publisering.",
       athletesTitle: "Administrer deltakere",
       addAthlete: "Legg til deltaker",
       importAthletes: "Importer CSV / JSON",
-      nameTitle: "Navn",
+      nameTitle: "Detaljer",
       whereTitle: "Hvor",
       raceName: "Navn på renn",
       venue: "Arena / sted",
@@ -312,14 +314,16 @@ const copy = (lang: string) => {
       errSaveFailed: "Kunne ikke lagre rennoppsettet.",
     }
     : {
-      publicLabel: "Public",
+      visibilityLabel: "Visibility",
+      publicState: "Public",
+      offlineState: "Offline",
       publicHint:
         "Only operators see this race while offline. Requires name and date to publish.",
       visNeedNameDate: "Fill in race name and date before publishing.",
       athletesTitle: "Manage athletes",
       addAthlete: "Add athlete",
       importAthletes: "Import CSV / JSON",
-      nameTitle: "Name",
+      nameTitle: "Details",
       whereTitle: "Where",
       raceName: "Race name",
       venue: "Venue",
@@ -1739,38 +1743,7 @@ export class T0RaceSetup extends LitElement {
       <div class="t0-setup-stack">
         ${showEvent
           ? html`
-        <!-- Public / Offline switch -->
-        <section class="t0-switch-card">
-          <div class="t0-switch-row">
-            <span class="t0-task-icon">${t0Icon("world")}</span>
-            <span class="t0-task-title-row">
-              <span class="t0-task-title">${msg.publicLabel}</span>
-              <span
-                class="t0-task-hint"
-                title="${msg.publicHint}"
-                aria-label="${msg.publicHint}"
-              >
-                ${t0Icon("info-circle")}
-              </span>
-            </span>
-            <button
-              type="button"
-              role="switch"
-              class="t0-switch"
-              aria-checked="${this.#isPublic}"
-              aria-label="${msg.publicLabel}"
-              ?disabled="${this.#submitting}"
-              @click="${() => this.#saveVisibility(!this.#isPublic)}"
-            >
-              <span class="t0-switch-thumb" aria-hidden="true"></span>
-            </button>
-          </div>
-          ${this.#visError
-            ? html`<p class="t0-form-error" role="alert">${this.#visError}</p>`
-            : null}
-        </section>
-
-        <!-- Name -->
+        <!-- Details (name) -->
         ${this.#renderTaskCard({
             task: "name",
             icon: "flag",
@@ -1791,35 +1764,6 @@ export class T0RaceSetup extends LitElement {
                     @input="${(e: InputEvent) => {
                       this.#name = (e.target as HTMLInputElement).value;
                       this.#markDirty("name");
-                    }}"
-                  />
-                </div>
-
-                ${this.#renderTaskError()}
-              </form>
-            `,
-          })}
-
-          <!-- Where -->
-          ${this.#renderTaskCard({
-            task: "where",
-            icon: "map-pin",
-            title: msg.whereTitle,
-            summary: whereSummary,
-            body: () => html`
-              <form class="t0-setup-form" @submit="${this.#onFormSubmit("where")}" novalidate>
-                <div class="t0-field">
-                  <label class="t0-label" for="t0-setup-venue">${msg.venue}</label>
-                  <input
-                    id="t0-setup-venue"
-                    name="venue"
-                    type="text"
-                    class="t0-setup-input"
-                    maxlength="160"
-                    .value="${this.#venue}"
-                    @input="${(e: InputEvent) => {
-                      this.#venue = (e.target as HTMLInputElement).value;
-                      this.#markDirty("where");
                     }}"
                   />
                 </div>
@@ -1923,6 +1867,35 @@ export class T0RaceSetup extends LitElement {
                   <datalist id="t0-setup-tz-list">
                     ${COMMON_TIMEZONES.map((tz) => html`<option value="${tz}"></option>`)}
                   </datalist>
+                </div>
+
+                ${this.#renderTaskError()}
+              </form>
+            `,
+          })}
+
+          <!-- Where -->
+          ${this.#renderTaskCard({
+            task: "where",
+            icon: "map-pin",
+            title: msg.whereTitle,
+            summary: whereSummary,
+            body: () => html`
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("where")}" novalidate>
+                <div class="t0-field">
+                  <label class="t0-label" for="t0-setup-venue">${msg.venue}</label>
+                  <input
+                    id="t0-setup-venue"
+                    name="venue"
+                    type="text"
+                    class="t0-setup-input"
+                    maxlength="160"
+                    .value="${this.#venue}"
+                    @input="${(e: InputEvent) => {
+                      this.#venue = (e.target as HTMLInputElement).value;
+                      this.#markDirty("where");
+                    }}"
+                  />
                 </div>
 
                 ${this.#renderTaskError()}
@@ -2085,6 +2058,42 @@ export class T0RaceSetup extends LitElement {
               </form>
             `,
           })}
+
+          <!-- Visibility switch -->
+          <section class="t0-switch-card">
+            <div class="t0-switch-row">
+              <span class="t0-task-icon">${t0Icon("world")}</span>
+              <span class="t0-task-meta">
+                <span class="t0-task-title-row">
+                  <span class="t0-task-title">${msg.visibilityLabel}</span>
+                  <span
+                    class="t0-task-hint"
+                    title="${msg.publicHint}"
+                    aria-label="${msg.publicHint}"
+                  >
+                    ${t0Icon("info-circle")}
+                  </span>
+                </span>
+                <span class="t0-task-summary">
+                  ${this.#isPublic ? msg.publicState : msg.offlineState}
+                </span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                class="t0-switch"
+                aria-checked="${this.#isPublic}"
+                aria-label="${msg.visibilityLabel}"
+                ?disabled="${this.#submitting}"
+                @click="${() => this.#saveVisibility(!this.#isPublic)}"
+              >
+                <span class="t0-switch-thumb" aria-hidden="true"></span>
+              </button>
+            </div>
+            ${this.#visError
+              ? html`<p class="t0-form-error" role="alert">${this.#visError}</p>`
+              : null}
+          </section>
           `
           : null}
 
