@@ -292,7 +292,7 @@ export const computeAthleteResult = ({
 
   const group = (race.groups ?? []).find((g) => g.name === athlete.group);
 
-  const finishTimerIds = new Set<string>();
+  const finishTimerIds = new Set<string>(["finish"]);
   for (const t of race.timers ?? []) {
     if (t.role === "finish") {
       finishTimerIds.add(String(t.id));
@@ -309,6 +309,13 @@ export const computeAthleteResult = ({
         finishTimerIds.add(String(rawId));
         finishTimerIds.add(normalizeTimerId(String(rawId)));
       }
+      if (gt.id && gt.id.trim()) {
+        finishTimerIds.add(gt.id.trim());
+        finishTimerIds.add(normalizeTimerId(gt.id.trim()));
+      }
+      if (gt.name && gt.name.trim()) {
+        finishTimerIds.add(gt.name.trim());
+      }
     }
   }
 
@@ -324,11 +331,27 @@ export const computeAthleteResult = ({
   let prevStationIds: Set<string> | null = null;
   const MIN_SAME_STATION_LAP_NS = 30_000_000_000n; // 30s debounce for dual-chip / parallel backup loops on same station
 
-  const stationIdSetFor = (spec: { ids?: readonly (string | number)[] }) => {
+  const stationIdSetFor = (spec: {
+    id?: string;
+    name?: string;
+    role?: string;
+    ids?: readonly (string | number)[];
+  }) => {
     const s = new Set<string>();
     for (const rawId of spec.ids ?? []) {
       s.add(String(rawId));
       s.add(normalizeTimerId(String(rawId)));
+    }
+    if (spec.id && spec.id.trim()) {
+      const idTrimmed = spec.id.trim();
+      s.add(idTrimmed);
+      s.add(normalizeTimerId(idTrimmed));
+    }
+    if (spec.name && spec.name.trim()) {
+      s.add(spec.name.trim());
+    }
+    if (spec.role === "finish") {
+      s.add("finish");
     }
     return s;
   };

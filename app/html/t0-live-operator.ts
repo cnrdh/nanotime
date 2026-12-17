@@ -1,0 +1,233 @@
+import "../css/operator-live.css";
+import { html, LitElement, type PropertyValueMap } from "lit";
+import { customElement, property, state } from "lit/decorators.js";
+import type { Starter } from "t0/server/types.ts";
+import type { T0RaceContext } from "./context.ts";
+import {
+  clockStringToEpochNs,
+  collectRaceStations,
+  nowClockString,
+  postRaceSignal,
+} from "../helpers/operator_signal.ts";
+
+@customElement("t0-live-operator")
+export class T0LiveOperator extends LitElement {
+  @property({ attribute: false })
+  accessor race: T0RaceContext | null = null;
+
+  @property({ type: String })
+  accessor lang = "nb";
+
+  @state()
+  accessor #athleteId = "";
+
+  @state()
+  accessor #station = "finish";
+
+  @state()
+  accessor #src: "manual" | "camera" = "manual";
+
+  @state()
+  accessor #clock = "";
+
+  @state()
+  accessor #busy = false;
+
+  @state()
+  accessor #error = "";
+
+  #lastRaceId = "";
+
+  override createRenderRoot() {
+    return this;
+  }
+
+  override willUpdate(_changed: PropertyValueMap<this>) {
+    const raceId = this.race?.id ?? "";
+    if (raceId !== this.#lastRaceId) {
+      this.#lastRaceId = raceId;
+      this.#athleteId = "";
+      this.#clock = "";
+      this.#error = "";
+      const stations = collectRaceStations(this.race);
+      this.#station = stations.some((s) => s.value === "finish")
+        ? "finish"
+        : (stations[0]?.value ?? "finish");
+    }
+  }
+
+  async #onPunch(e: SubmitEvent) {
+    e.preventDefault();
+    const race = this.race;
+    if (!race?.id || this.#busy) return;
+    const athletes = race.athletes ?? [];
+    const ath = athletes.find((a) => a.id === this.#athleteId);
+    if (!ath) {
+      this.#error = "Select an athlete / bib before punching";
+      return;
+    }
+
+    const tz = race.active?.timeZone || "Europe/Oslo";
+    const clock = this.#clock.trim() || nowClockString(tz);
+    const ns = clockStringToEpochNs(clock, race);
+    if (!ns) {
+      this.#error = "Invalid clock time (expected HH:MM:SS or HH:MM:SS.sss)";
+      return;
+    }
+
+    this.#busy = true;
+    this.#error = "";
+    try {
+      await postRaceSignal(
+        race.id,
+        {
+          op: "pass",
+          athleteId: ath.id,
+          ...(ath.bib !== undefined ? { bib: ath.bib } : {}),
+          station: this.#station || "finish",
+          src: this.#src,
+          ns,
+        },
+        {
+          machine: race.machine ?? null,
+          dispatchTarget: this,
+        },
+      );
+      this.#clock = "";
+    } catch (err) {
+      this.#error = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  override render() {
+    const race = this.race;
+    if (!race?.id) return null;
+
+    const tz = race.active?.timeZone || "Europe/Oslo";
+    const athletes: Starter[] = [...(race.athletes ?? [])].sort(
+      (a, b) =>
+        (a.bib ?? 999_999) - (b.bib ?? 999_999) ||
+        `${a.gn ?? ""} ${a.fn ?? ""}`.localeCompare(`${b.gn ?? ""} ${b.fn ?? ""}`),
+    );
+    const selectedAth = athletes.find((a) => a.id === this.#athleteId);
+    const stations = collectRaceStations(race, selectedAth?.group);
+
+    return html`
+      <form
+        class="t0-oplive-toolbar"
+        aria-label="Live operator punch toolbar"
+        @submit="${this.#onPunch}"
+      >
+        <div class="t0-oplive-header">
+          <h3 class="t0-oplive-title">Manual / Camera Punch</h3>
+          <span class="t0-oplive-badge">Operator</span>
+        </div>
+
+        ${this.#error
+          ? html`<p class="t0-oplive-error" role="alert">${this.#error}</p>`
+          : null}
+
+        <div class="t0-oplive-live-grid">
+          <div class="t0-oplive-field">
+            <label class="t0-oplive-field-label" for="t0-live-op-athlete">
+              Athlete / Bib
+            </label>
+            <select
+              id="t0-live-op-athlete"
+              class="t0-oplive-select"
+              .value="${this.#athleteId}"
+              @change="${(e: Event) => {
+                this.#athleteId = (e.target as HTMLSelectElement).value;
+                this.#error = "";
+              }}"
+            >
+              <option value="">Select athlete / bib…</option>
+              ${athletes.map((a) => {
+                const bibPrefix = a.bib !== undefined ? `#${a.bib} ` : "";
+                const name = `${a.gn ?? ""} ${a.fn ?? ""}`.trim();
+                const catSuffix = a.cat ? ` (${a.cat})` : "";
+                return html`
+                  <option value="${a.id}">${bibPrefix}${name}${catSuffix}</option>
+                `;
+              })}
+            </select>
+          </div>
+
+          <div class="t0-oplive-field">
+            <label class="t0-oplive-field-label" for="t0-live-op-station">
+              Station
+            </label>
+            <select
+              id="t0-live-op-station"
+              class="t0-oplive-select"
+              .value="${this.#station}"
+              @change="${(e: Event) => {
+                this.#station = (e.target as HTMLSelectElement).value;
+              }}"
+            >
+              ${stations.map((s) =>
+                html`<option value="${s.value}">${s.label}</option>`
+              )}
+            </select>
+          </div>
+
+          <div class="t0-oplive-field">
+            <label class="t0-oplive-field-label" for="t0-live-op-src">
+              Source
+            </label>
+            <select
+              id="t0-live-op-src"
+              class="t0-oplive-select"
+              .value="${this.#src}"
+              @change="${(e: Event) => {
+                const val = (e.target as HTMLSelectElement).value;
+                this.#src = val === "camera" ? "camera" : "manual";
+              }}"
+            >
+              <option value="manual">manual</option>
+              <option value="camera">camera</option>
+            </select>
+          </div>
+
+          <div class="t0-oplive-field">
+            <label class="t0-oplive-field-label" for="t0-live-op-clock">
+              Clock (HH:MM:SS.sss)
+            </label>
+            <div class="t0-oplive-clock-group">
+              <input
+                id="t0-live-op-clock"
+                type="text"
+                class="t0-oplive-input t0-oplive-input-mono"
+                placeholder="Now if blank"
+                .value="${this.#clock}"
+                @input="${(e: InputEvent) => {
+                  this.#clock = (e.target as HTMLInputElement).value;
+                }}"
+              />
+              <button
+                type="button"
+                class="t0-oplive-btn"
+                ?disabled="${this.#busy}"
+                @click="${() => {
+                  this.#clock = nowClockString(tz);
+                }}"
+              >
+                Now
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            class="t0-oplive-btn-primary"
+            ?disabled="${this.#busy}"
+          >
+            Punch
+          </button>
+        </div>
+      </form>
+    `;
+  }
+}

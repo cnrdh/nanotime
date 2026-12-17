@@ -1,8 +1,9 @@
-import { html, LitElement, type TemplateResult } from "lit";
+import { html, LitElement, type PropertyValueMap, type TemplateResult } from "lit";
+import { consume } from "@lit/context";
 import { t0Icon } from "./icon.ts";
 import { customElement, query, state } from "lit/decorators.js";
 import type { Starter } from "t0/server/types.ts";
-import type { T0RaceContext } from "./context.ts";
+import { context, type T0AppContext, type T0RaceContext } from "./context.ts";
 import { getNdjson } from "../helpers/t0api.ts";
 import { countryName } from "../helpers/country.ts";
 import { flagIcon, medalIcon } from "./badge_svg.ts";
@@ -14,7 +15,9 @@ import {
   truncateMsToResolution,
 } from "../helpers/duration.ts";
 import { t } from "../helpers/language.ts";
+import { canEditRace } from "../helpers/race_auth.ts";
 import { racePhaseTab } from "./t0-race.ts";
+import type { AthleteAuditEntry } from "../timing/race_machine.ts";
 
 interface AthletePassInfo {
   id?: string;
@@ -31,6 +34,7 @@ interface AthletePassInfo {
 }
 
 interface AthleteSignalDebug {
+  eventId?: string;
   timer: string;
   tag?: string;
   seq?: string | number;
@@ -220,6 +224,10 @@ const computeStanding = (
 
 @customElement("t0-athlete-dialog")
 export class T0AthleteDialog extends LitElement {
+  @consume({ context, subscribe: true })
+  @state()
+  accessor context!: T0AppContext;
+
   @query("dialog")
   accessor #dialog!: HTMLDialogElement;
 
@@ -253,9 +261,67 @@ export class T0AthleteDialog extends LitElement {
   @state()
   accessor #timesData: AthleteTimesResponse | null = null;
 
+  @state()
+  accessor #operatorReady = false;
+
+  @state()
+  accessor #voidBusyId = "";
+
+  #operatorLoadPromise: Promise<void> | null = null;
+
   override createRenderRoot() {
     return this;
   }
+
+  override connectedCallback() {
+    super.connectedCallback();
+    document?.addEventListener("t0-operator-signal-applied", this.#handleSignalApplied);
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    document?.removeEventListener("t0-operator-signal-applied", this.#handleSignalApplied);
+  }
+
+  override willUpdate(_changed: PropertyValueMap<this>) {
+    this.#maybeLoadOperator();
+  }
+
+  #canEdit(): boolean {
+    return canEditRace(this.context?.auth?.user, this.#race);
+  }
+
+  #maybeLoadOperator() {
+    if (!this.#canEdit() || this.#operatorReady || this.#operatorLoadPromise) {
+      return;
+    }
+    this.#operatorLoadPromise = import("./t0-athlete-operator.ts")
+      .then(() => {
+        this.#operatorReady = true;
+      })
+      .catch((err) => {
+        this.#operatorLoadPromise = null;
+        console.error("[t0-athlete-dialog] Failed to load operator tools:", err);
+      });
+  }
+
+  #handleSignalApplied = () => {
+    if (!this.#dialog?.open || !this.#race?.id || !this.#athlete?.id) return;
+    const race = this.#race;
+    const machine = race.machine;
+    if (machine?.hydrated || machine?.hasSignalSource) {
+      const latestAth = machine.getAthlete(this.#athlete.id) ?? this.#athlete;
+      this.#athlete = latestAth;
+      const allRows: AthleteTimesResponse[] = [...machine.getResults().values()];
+      const merged: AthleteTimesResponse | null = machine.getAthleteResult(latestAth.id);
+      this.#timesData = merged;
+      this.#computeAllStats(race, latestAth, allRows, merged);
+      this.#loading = false;
+      this.requestUpdate();
+      return;
+    }
+    void this.#loadTimesFallback(race, this.#athlete, true);
+  };
 
   #computeAllStats(
     race: T0RaceContext,
@@ -311,7 +377,7 @@ export class T0AthleteDialog extends LitElement {
       : null;
     this.#rankClass = classFin
       ? { rank: classFin.rank, total: sameClassIds.size }
-      : this.#rankClass;
+      : (allRaceTimes.length > 0 ? null : this.#rankClass);
 
     const passes = singleData?.passes ?? [];
     const kms = inferPassKms(race, athlete, passes);
@@ -397,6 +463,37 @@ export class T0AthleteDialog extends LitElement {
     this.#stationRows = rows;
   }
 
+  async #loadTimesFallback(
+    race: T0RaceContext,
+    athlete: Starter,
+    bustCache = false,
+  ) {
+    if (!race.id || !athlete.id) return;
+    const qs = bustCache ? `?t=${Date.now()}` : "";
+    try {
+      const [singleRows, allRows] = await Promise.all([
+        getNdjson<AthleteTimesResponse>(`times/${race.id}/${athlete.id}${qs}`),
+        getNdjson<AthleteTimesResponse>(`times/${race.id}${qs}`),
+      ]);
+      const fromAll = allRows.find((r) => r.id === athlete.id) ?? null;
+      const single = singleRows[0] ?? null;
+      const merged: AthleteTimesResponse | null = fromAll
+        ? {
+          ...single,
+          ...fromAll,
+          start: fromAll.start ?? single?.start ?? null,
+          finish: fromAll.finish ?? single?.finish ?? null,
+        }
+        : single;
+      this.#timesData = merged;
+      this.#computeAllStats(race, athlete, allRows, merged);
+    } catch {
+      this.#timesData = null;
+    } finally {
+      this.#loading = false;
+    }
+  }
+
   async open(
     race: T0RaceContext,
     athlete: Starter,
@@ -404,7 +501,11 @@ export class T0AthleteDialog extends LitElement {
     rank: number | null = null,
   ) {
     this.#race = race;
-    this.#athlete = athlete;
+    const machine = race.machine;
+    const initialAth = (machine?.hydrated && athlete.id
+      ? machine.getAthlete(athlete.id)
+      : undefined) ?? athlete;
+    this.#athlete = initialAth;
     this.#lang = lang;
     this.#rankClass = rank !== null ? { rank, total: 0 } : null;
     this.#rankGender = null;
@@ -413,43 +514,22 @@ export class T0AthleteDialog extends LitElement {
     this.#debugOpen = false;
     this.#timesData = null;
     this.#loading = true;
+    this.#maybeLoadOperator();
     await this.updateComplete;
     if (this.#dialog && !this.#dialog.open) {
       this.#dialog.showModal();
     }
 
-    if (race.id && athlete.id) {
-      const machine = race.machine;
+    if (race.id && initialAth.id) {
       if (machine?.hydrated) {
         const allRows: AthleteTimesResponse[] = [...machine.getResults().values()];
-        const merged: AthleteTimesResponse | null = machine.getAthleteResult(athlete.id);
+        const merged: AthleteTimesResponse | null = machine.getAthleteResult(initialAth.id);
         this.#timesData = merged;
-        this.#computeAllStats(race, athlete, allRows, merged);
+        this.#computeAllStats(race, initialAth, allRows, merged);
         this.#loading = false;
         return;
       }
-      try {
-        const [singleRows, allRows] = await Promise.all([
-          getNdjson<AthleteTimesResponse>(`times/${race.id}/${athlete.id}`),
-          getNdjson<AthleteTimesResponse>(`times/${race.id}`),
-        ]);
-        const fromAll = allRows.find((r) => r.id === athlete.id) ?? null;
-        const single = singleRows[0] ?? null;
-        const merged: AthleteTimesResponse | null = fromAll
-          ? {
-            ...single,
-            ...fromAll,
-            start: fromAll.start ?? single?.start ?? null,
-            finish: fromAll.finish ?? single?.finish ?? null,
-          }
-          : single;
-        this.#timesData = merged;
-        this.#computeAllStats(race, athlete, allRows, merged);
-      } catch {
-        this.#timesData = null;
-      } finally {
-        this.#loading = false;
-      }
+      await this.#loadTimesFallback(race, initialAth, this.#canEdit());
     } else {
       this.#loading = false;
     }
@@ -474,12 +554,73 @@ export class T0AthleteDialog extends LitElement {
     return match?.name ? `${match.name} (${timerId})` : timerId;
   }
 
+  async #voidSignalById(eventId: string) {
+    const raceId = this.#race?.id;
+    if (!raceId || !eventId || !this.#canEdit() || this.#voidBusyId) return;
+    this.#voidBusyId = eventId;
+    try {
+      const { postRaceSignal } = await import("../helpers/operator_signal.ts");
+      await postRaceSignal(
+        raceId,
+        { op: "void", target: eventId, src: "operator" },
+        { machine: this.#race?.machine ?? null, dispatchTarget: this },
+      );
+    } catch (err) {
+      console.error("[t0-athlete-dialog] Failed to void signal:", err);
+    } finally {
+      this.#voidBusyId = "";
+    }
+  }
+
+  #formatAuditClock(ns: bigint | string): string {
+    const tz = this.#race?.active?.timeZone || "Europe/Oslo";
+    try {
+      const big = typeof ns === "bigint" ? ns : BigInt(String(ns));
+      const pt = Temporal.Instant.fromEpochNanoseconds(big)
+        .toZonedDateTimeISO(tz)
+        .toPlainTime();
+      return pt.nanosecond !== 0 || pt.microsecond !== 0
+        ? pt.toString()
+        : pt.toString({ fractionalSecondDigits: 3 });
+    } catch {
+      return String(ns);
+    }
+  }
+
+  #auditSummary(entry: AthleteAuditEntry): string {
+    const ev = entry.event;
+    switch (ev.op) {
+      case "pass":
+        return ev.station
+          ? `${ev.station}${ev.tag ? ` · #${ev.tag}` : ""}`
+          : this.#timerName(String(ev.device ?? ev.timer ?? ""));
+      case "start":
+        return ev.tag ? `Start (#${ev.tag})` : "Start override";
+      case "tag": {
+        const parts: string[] = [];
+        if (ev.add?.length) parts.push(`+${ev.add.join(", ")}`);
+        if (ev.remove?.length) parts.push(`-${ev.remove.join(", ")}`);
+        return parts.join(" ") || "tag";
+      }
+      case "flag":
+        return ev.status ? `Flag: ${ev.status}` : "Flag cleared";
+      default:
+        return ev.op;
+    }
+  }
+
   override render() {
     const ath = this.#athlete;
-    const lang = this.#lang;
+    const lang = this.context?.lang || this.#lang;
     const td = this.#timesData;
     const stationRows = this.#stationRows;
     const allSignals = td?.allSignals ?? [];
+    const canEdit = this.#canEdit();
+    const auditEntries: AthleteAuditEntry[] =
+      canEdit && ath?.id && this.#race?.machine
+        ? this.#race.machine.getAthleteAuditEntries(ath.id)
+        : [];
+    const debugCount = auditEntries.length > 0 ? auditEntries.length : allSignals.length;
     const status = ath?.status ?? td?.status ?? "";
     const explicitFlags = new Set(["DNS", "DNF", "DSQ", "LPD", "FIN", "COM"]);
     const resolution = raceResolution(this.#race);
@@ -807,24 +948,89 @@ export class T0AthleteDialog extends LitElement {
                   `}
               </section>
 
+              <!-- Operator Controls (lazy-loaded only when authenticated & authorized) -->
+              ${canEdit && this.#operatorReady && this.#race
+                ? html`
+                  <t0-athlete-operator
+                    .race="${this.#race}"
+                    .athlete="${ath}"
+                    .lang="${lang}"
+                  ></t0-athlete-operator>
+                `
+                : null}
+
               <!-- Debug: Gated behind bug icon -->
               <section style="display: grid; gap: 0.5rem;">
                 <button
                   type="button"
                   aria-expanded="${this.#debugOpen}"
-                  title="${t("athlete.debugAllPasses", lang, { count: allSignals.length })}"
+                  title="${t("athlete.debugAllPasses", lang, { count: debugCount })}"
                   style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.4rem; justify-self: start; padding: 0.3rem 0.45rem; border-radius: var(--radius); border: 0; background: transparent; color: var(--muted-foreground); cursor: pointer;"
                   @click="${() => {
                     this.#debugOpen = !this.#debugOpen;
                   }}"
                 >
                   ${t0Icon("bug")}
-                  <span class="mono text-xs">${allSignals.length}</span>
+                  <span class="mono text-xs">${debugCount}</span>
                 </button>
 
                 ${this.#debugOpen
                   ? (this.#loading
                     ? html`<span class="text-xs text-muted-foreground">…</span>`
+                    : auditEntries.length > 0
+                    ? html`
+                      <div class="t0-oplive-audit-list">
+                        ${auditEntries.map((entry) => {
+                          const { event, voided } = entry;
+                          const canVoid = canEdit && !voided &&
+                            (event.op === "pass" ||
+                              event.op === "start" ||
+                              event.op === "tag" ||
+                              event.op === "flag");
+                          const metaTitle = [event.src, event.by, event.note, event.id]
+                            .filter(Boolean)
+                            .join(" · ");
+                          return html`
+                            <div
+                              class="t0-oplive-audit-row mono ${voided
+                                ? "t0-oplive-audit-row-voided"
+                                : ""}"
+                              title="${metaTitle}"
+                            >
+                              <span style="font-variant-numeric: tabular-nums;">
+                                ${this.#formatAuditClock(event.ns)}
+                              </span>
+                              <span class="t0-oplive-op-pill">${event.op}</span>
+                              <span
+                                class="text-muted-foreground"
+                                style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+                              >
+                                ${this.#auditSummary(entry)}
+                              </span>
+                              <span class="text-muted-foreground">
+                                ${event.by ?? event.src}
+                              </span>
+                              ${canVoid
+                                ? html`
+                                  <button
+                                    type="button"
+                                    class="t0-oplive-btn-danger"
+                                    ?disabled="${this.#voidBusyId === event.id}"
+                                    @click="${() => this.#voidSignalById(event.id)}"
+                                  >
+                                    Void
+                                  </button>
+                                `
+                                : html`
+                                  <span style="font-weight: 600; color: var(--destructive);">
+                                    ${voided ? "void" : ""}
+                                  </span>
+                                `}
+                            </div>
+                          `;
+                        })}
+                      </div>
+                    `
                     : allSignals.length === 0
                     ? html`
                       <span class="mono text-xs text-muted-foreground">
@@ -855,11 +1061,14 @@ export class T0AthleteDialog extends LitElement {
                             ? "oklch(0.82 0.16 80)"
                             : "oklch(0.76 0.16 162)";
                           const metaTitle = [sig.src, sig.by, sig.note].filter(Boolean).join(" · ");
+                          const canVoidSig = canEdit && !sig.voided && Boolean(sig.eventId);
                           return html`
                             <div
                               class="mono text-xs"
                               title="${metaTitle}"
-                              style="display: grid; grid-template-columns: 11ch minmax(0, 1fr) auto auto; gap: 0.75rem; align-items: center; padding: 0.45rem 0.65rem; border-radius: var(--radius); border: 1px solid var(--border); background: var(--background); ${sig.voided ? "opacity: 0.55; text-decoration: line-through;" : ""}"
+                              style="display: grid; grid-template-columns: ${canVoidSig
+                                ? "11ch minmax(0, 1fr) auto auto 5rem"
+                                : "11ch minmax(0, 1fr) auto auto"}; gap: 0.75rem; align-items: center; padding: 0.45rem 0.65rem; border-radius: var(--radius); border: 1px solid var(--border); background: var(--background); ${sig.voided ? "opacity: 0.55; text-decoration: line-through;" : ""}"
                             >
                               <span style="font-variant-numeric: tabular-nums;">
                                 ${fmtClockFine(sigTime)}
@@ -873,6 +1082,18 @@ export class T0AthleteDialog extends LitElement {
                               <span style="font-weight: 600; color: ${badgeColor};">
                                 ${badgeLabel}
                               </span>
+                              ${canVoidSig
+                                ? html`
+                                  <button
+                                    type="button"
+                                    class="t0-oplive-btn-danger"
+                                    ?disabled="${this.#voidBusyId === sig.eventId}"
+                                    @click="${() => sig.eventId && this.#voidSignalById(sig.eventId)}"
+                                  >
+                                    Void
+                                  </button>
+                                `
+                                : null}
                             </div>
                           `;
                         })}

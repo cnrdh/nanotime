@@ -23,6 +23,7 @@ import {
 import {
   assertSameOriginMutation,
   type AuthConfig,
+  canOperateRace,
   isValidRaceId,
   isValidRawEmitChunkName,
   isValidSignalChunkName,
@@ -31,7 +32,7 @@ import {
 } from "./auth.ts";
 
 interface CachedDualChunksEntry {
-  cursor: string;
+  cursor: number;
   expiresAt: number;
   promise: Promise<BuiltDualChunk[]>;
 }
@@ -235,13 +236,57 @@ const VALID_SOURCES = new Set<SignalSource>([
   "rfid",
   "system",
 ]);
-const VALID_FLAGS = new Set<StarterStatusFlag>([
-  "DNS",
-  "DNF",
-  "DSQ",
-  "LPD",
-  "FIN",
-]);
+
+const parseBibField = (raw: unknown): number | undefined => {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw) || raw < 0) {
+      throw new HTTPException(400, {
+        message: "bib must be a non-negative integer",
+      });
+    }
+    return raw;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") return undefined;
+    if (!/^\d+$/.test(trimmed)) {
+      throw new HTTPException(400, {
+        message: "bib must be a non-negative integer",
+      });
+    }
+    const n = Number(trimmed);
+    if (!Number.isSafeInteger(n) || n < 0) {
+      throw new HTTPException(400, {
+        message: "bib must be a non-negative integer",
+      });
+    }
+    return n;
+  }
+  throw new HTTPException(400, {
+    message: "bib must be a non-negative integer",
+  });
+};
+
+const parseTagList = (raw: unknown, field: "add" | "remove"): string[] => {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    throw new HTTPException(400, {
+      message: `${field} must be an array of strings`,
+    });
+  }
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      throw new HTTPException(400, {
+        message: `${field} entries must be strings`,
+      });
+    }
+    const trimmed = item.trim();
+    if (trimmed) seen.add(trimmed);
+  }
+  return [...seen];
+};
 
 /**
  * POST /api/race/:id/signal
@@ -256,11 +301,9 @@ export const createAppendSignalEventHandler = (
   return async (c: Context) => {
     assertSameOriginMutation(c, { requireJson: true });
 
-    const user = await readSessionUser(c, authConfig);
-    if (!user || !user.canPoll) {
-      throw new HTTPException(user ? 403 : 401, {
-        message: user ? "Operator role required" : "Authentication required",
-      });
+    const user = await readSessionUser(c, authConfig, storage);
+    if (!user) {
+      throw new HTTPException(401, { message: "Authentication required" });
     }
 
     const raceId = c.req.param("id");
@@ -270,6 +313,11 @@ export const createAppendSignalEventHandler = (
     const race = await storage.getRace(raceId);
     if (!race) {
       throw new HTTPException(404, { message: "Race not found" });
+    }
+    if (!(await canOperateRace(user, race, storage))) {
+      throw new HTTPException(403, {
+        message: "You do not have operator access to this race",
+      });
     }
 
     const body = await readJsonBodyBounded<Record<string, unknown>>(c, 16_384);
@@ -309,97 +357,173 @@ export const createAppendSignalEventHandler = (
       ...(note ? { note } : {}),
     };
 
+    const resolveTargetAthlete = async (): Promise<{
+      athleteId?: string;
+      bib?: number;
+    }> => {
+      const athleteId =
+        typeof body.athleteId === "string" && body.athleteId.trim()
+          ? body.athleteId.trim()
+          : undefined;
+      const bib = parseBibField(body.bib);
+
+      if (athleteId) {
+        const ath = await storage.getRaceAthlete(raceId, athleteId);
+        if (!ath) {
+          throw new HTTPException(404, { message: "Athlete not found" });
+        }
+        return {
+          athleteId: ath.id,
+          ...(bib !== undefined ? { bib } : {}),
+        };
+      }
+
+      if (bib !== undefined) {
+        const athletes = await storage.listRaceAthletes(raceId);
+        const match = athletes.find((a) => a.bib === bib);
+        if (!match) {
+          throw new HTTPException(404, { message: "Athlete not found" });
+        }
+        return { athleteId: match.id, bib };
+      }
+
+      return {};
+    };
+
     let event: TimeSignalEvent;
-    if (op === "pass") {
-      const athleteId = typeof body.athleteId === "string"
-        ? body.athleteId.trim()
-        : undefined;
-      const tag = typeof body.tag === "string" ? body.tag.trim() : undefined;
-      if (!athleteId && !tag) {
-        throw new HTTPException(400, {
-          message: "pass event requires athleteId or tag",
-        });
+    switch (op) {
+      case "pass": {
+        const target = await resolveTargetAthlete();
+        const tag = typeof body.tag === "string" && body.tag.trim()
+          ? body.tag.trim()
+          : undefined;
+        if (!target.athleteId && !tag) {
+          throw new HTTPException(400, {
+            message: "pass event requires athleteId or tag",
+          });
+        }
+        const device = typeof body.device === "string" && body.device.trim()
+          ? body.device.trim()
+          : typeof body.timer === "string" && body.timer.trim()
+          ? body.timer.trim()
+          : undefined;
+        event = {
+          ...base,
+          op: "pass",
+          ...(target.athleteId ? { athleteId: target.athleteId } : {}),
+          ...(tag ? { tag } : {}),
+          ...(target.bib !== undefined ? { bib: target.bib } : {}),
+          ...(device ? { device } : {}),
+          ...(typeof body.station === "string"
+            ? { station: body.station.trim() }
+            : {}),
+        };
+        break;
       }
-      const device = typeof body.device === "string" && body.device.trim()
-        ? body.device.trim()
-        : typeof body.timer === "string" && body.timer.trim()
-        ? body.timer.trim()
-        : undefined;
-      event = {
-        ...base,
-        op: "pass",
-        ...(athleteId ? { athleteId } : {}),
-        ...(tag ? { tag } : {}),
-        ...(typeof body.bib === "number" ? { bib: body.bib } : {}),
-        ...(device ? { device } : {}),
-        ...(typeof body.station === "string"
-          ? { station: body.station.trim() }
-          : {}),
-      };
-    } else if (op === "start") {
-      const athleteId = String(body.athleteId ?? "").trim();
-      if (!athleteId) {
-        throw new HTTPException(400, {
-          message: "start event requires athleteId",
-        });
+      case "start": {
+        const target = await resolveTargetAthlete();
+        if (!target.athleteId) {
+          throw new HTTPException(400, {
+            message: "start event requires athleteId",
+          });
+        }
+        event = {
+          ...base,
+          op: "start",
+          athleteId: target.athleteId,
+          ...(target.bib !== undefined ? { bib: target.bib } : {}),
+        };
+        break;
       }
-      event = {
-        ...base,
-        op: "start",
-        athleteId,
-        ...(typeof body.bib === "number" ? { bib: body.bib } : {}),
-      };
-    } else if (op === "flag") {
-      const athleteId = String(body.athleteId ?? "").trim();
-      if (!athleteId) {
-        throw new HTTPException(400, {
-          message: "flag event requires athleteId",
-        });
+      case "flag": {
+        const athleteId = typeof body.athleteId === "string"
+          ? body.athleteId.trim()
+          : "";
+        if (!athleteId) {
+          throw new HTTPException(400, {
+            message: "flag event requires athleteId",
+          });
+        }
+        const ath = await storage.getRaceAthlete(raceId, athleteId);
+        if (!ath) {
+          throw new HTTPException(404, { message: "Athlete not found" });
+        }
+        let statusVal: StarterStatusFlag | null;
+        if (body.status === null) {
+          statusVal = null;
+        } else if (typeof body.status === "string") {
+          const rawStatus = body.status.trim().toUpperCase();
+          switch (rawStatus) {
+            case "COM":
+            case "FIN":
+              statusVal = "FIN";
+              break;
+            case "DNS":
+            case "DNF":
+            case "DSQ":
+            case "LPD":
+              statusVal = rawStatus;
+              break;
+            default:
+              throw new HTTPException(400, {
+                message:
+                  "flag status must be DNS, DNF, DSQ, LPD, FIN, or null",
+              });
+          }
+        } else {
+          throw new HTTPException(400, {
+            message: "flag status must be DNS, DNF, DSQ, LPD, FIN, or null",
+          });
+        }
+        event = { ...base, op: "flag", athleteId, status: statusVal };
+        break;
       }
-      const rawStatus = body.status === null
-        ? null
-        : String(body.status ?? "").trim().toUpperCase();
-      const statusVal = rawStatus === null
-        ? null
-        : ((rawStatus === "COM" ? "FIN" : rawStatus) as StarterStatusFlag);
-      if (statusVal !== null && !VALID_FLAGS.has(statusVal)) {
-        throw new HTTPException(400, {
-          message: "flag status must be DNS, DNF, DSQ, LPD, FIN, or null",
-        });
+      case "tag": {
+        const athleteId = typeof body.athleteId === "string"
+          ? body.athleteId.trim()
+          : "";
+        if (!athleteId) {
+          throw new HTTPException(400, {
+            message: "tag event requires athleteId",
+          });
+        }
+        const ath = await storage.getRaceAthlete(raceId, athleteId);
+        if (!ath) {
+          throw new HTTPException(404, { message: "Athlete not found" });
+        }
+        const add = parseTagList(body.add, "add");
+        const remove = parseTagList(body.remove, "remove");
+        if (add.length === 0 && remove.length === 0) {
+          throw new HTTPException(400, {
+            message: "tag event requires non-empty add or remove tags",
+          });
+        }
+        event = {
+          ...base,
+          op: "tag",
+          athleteId,
+          ...(add.length ? { add } : {}),
+          ...(remove.length ? { remove } : {}),
+        };
+        break;
       }
-      event = { ...base, op: "flag", athleteId, status: statusVal };
-    } else if (op === "tag") {
-      const athleteId = String(body.athleteId ?? "").trim();
-      if (!athleteId) {
-        throw new HTTPException(400, {
-          message: "tag event requires athleteId",
-        });
+      case "void": {
+        const target = typeof body.target === "string"
+          ? body.target.trim()
+          : String(body.target ?? "").trim();
+        if (!target) {
+          throw new HTTPException(400, {
+            message: "void event requires target",
+          });
+        }
+        event = { ...base, op: "void", target };
+        break;
       }
-      const add = Array.isArray(body.add)
-        ? body.add.map((x) => String(x).trim()).filter(Boolean)
-        : undefined;
-      const remove = Array.isArray(body.remove)
-        ? body.remove.map((x) => String(x).trim()).filter(Boolean)
-        : undefined;
-      event = {
-        ...base,
-        op: "tag",
-        athleteId,
-        ...(add?.length ? { add } : {}),
-        ...(remove?.length ? { remove } : {}),
-      };
-    } else if (op === "void") {
-      const target = String(body.target ?? "").trim();
-      if (!target) {
+      default:
         throw new HTTPException(400, {
-          message: "void event requires target",
+          message:
+            "Unsupported op (expected pass, start, flag, tag, or void)",
         });
-      }
-      event = { ...base, op: "void", target };
-    } else {
-      throw new HTTPException(400, {
-        message: "Unsupported op (expected pass, start, flag, tag, or void)",
-      });
     }
 
     const { inserted } = await storage.saveRaceEvent(raceId, event);
@@ -411,9 +535,9 @@ export const createAppendSignalEventHandler = (
         storage,
         r2,
       );
-      // Keep R2 meta.json chunk manifest in sync so completed/cached races see operator edits
+      // Keep R2 meta, times, and live snapshots in sync so completed/cached races see operator edits
       await publishRaceSnapshots(race, storage, r2, {
-        only: ["meta"],
+        only: ["meta", "times", "live"],
         persistManifest: false,
       });
     }

@@ -7,6 +7,7 @@ export const canEditRace = (
 ): boolean => {
   if (!user || !race) return false;
   if (user.role === "admin") return true;
+  if (user.role !== "operator") return false;
   const userOrgIds = new Set(
     (user.orgs ?? []).map((o) => o.id).filter(Boolean),
   );
