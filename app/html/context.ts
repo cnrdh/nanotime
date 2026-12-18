@@ -1,4 +1,5 @@
 import { createContext } from "@lit/context";
+import type { GeoFilter } from "../helpers/geo_filter.ts";
 import type { Race, Starter } from "t0/server/types.ts";
 import type { RaceStateMachine } from "../timing/race_machine.ts";
 
@@ -42,6 +43,8 @@ export interface RaceFilterState {
   gender: "" | "f" | "m";
   group: string;
   cat: string;
+  /** Country / county / municipality / club / team selection (see geo_filter.ts). */
+  geo?: GeoFilter;
   filtersOpen: boolean;
   viewMode: ListViewMode;
 }

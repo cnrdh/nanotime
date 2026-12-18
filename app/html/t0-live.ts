@@ -19,8 +19,10 @@ import {
   chipCheck,
   compareClassByAge,
   compareDistance,
+  raceGeoSelect,
   raceSearchBox,
 } from "./filter_bar.ts";
+import { type GeoFilter, geoPredicate } from "../helpers/geo_filter.ts";
 import { consume } from "@lit/context";
 import {
   context,
@@ -185,6 +187,13 @@ export class T0Live extends LitElement {
   }
   set #query(query: string) {
     this.race?.updateFilters?.({ query });
+  }
+
+  get #geo(): GeoFilter {
+    return this.race?.filters?.geo ?? {};
+  }
+  set #geo(geo: GeoFilter) {
+    this.race?.updateFilters?.({ geo });
   }
 
   get #filtersOpen(): boolean {
@@ -721,8 +730,10 @@ export class T0Live extends LitElement {
     };
 
     const q = this.#query.trim().toLowerCase();
+    const geoOk = geoPredicate(this.#geo);
     const matchesRow = (m: LiveMessage) => {
       if (!matchesStation(m)) return false;
+      if (!geoOk(m.athlete)) return false;
       if (this.#genderFilter && m.athlete.gender !== this.#genderFilter) {
         return false;
       }
@@ -875,6 +886,15 @@ export class T0Live extends LitElement {
         },
         onToggleFilters: () => {
           this.#filtersOpen = !this.#filtersOpen;
+        },
+      })}
+
+      ${raceGeoSelect({
+        athletes,
+        geo: this.#geo,
+        lang,
+        onChange: (geo) => {
+          this.#geo = geo;
         },
       })}
 

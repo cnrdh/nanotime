@@ -22,6 +22,7 @@ import {
   type T0RaceContext,
 } from "../html/context.ts";
 import { t } from "../helpers/language.ts";
+import { parseGeoFilter, serializeGeoFilter } from "../helpers/geo_filter.ts";
 import { publicOrigin, racePublicHref } from "../helpers/links.ts";
 import { canEditRace } from "../helpers/race_auth.ts";
 import { t0Icon } from "./icon.ts";
@@ -248,6 +249,7 @@ export class T0Race extends LitElement {
     gender: "",
     group: "",
     cat: "",
+    geo: {},
     filtersOpen: true,
     viewMode: (() => {
       try {
@@ -272,6 +274,7 @@ export class T0Race extends LitElement {
     setOrDel("gender", this.#filters.gender);
     setOrDel("group", this.#filters.group);
     setOrDel("cat", this.#filters.cat);
+    setOrDel("geo", serializeGeoFilter(this.#filters.geo ?? {}));
     const qs = params.toString();
     history.replaceState(null, "", `/race/${id}/${tab}${qs ? `?${qs}` : ""}`);
   }
@@ -288,6 +291,7 @@ export class T0Race extends LitElement {
       gender,
       group: params.get("group") ?? "",
       cat: params.get("cat") ?? "",
+      geo: parseGeoFilter(params.get("geo")),
     };
   }
 

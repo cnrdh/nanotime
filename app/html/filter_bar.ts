@@ -1,6 +1,34 @@
 import { html, nothing, svg } from "lit";
 import { t } from "../helpers/language.ts";
 import { t0Icon } from "./icon.ts";
+import "./t0-geo-select.ts";
+import type { GeoFilter, GeoOrg } from "../helpers/geo_filter.ts";
+import type { Starter } from "t0/server/types.ts";
+
+/** Shared geo / affiliation selector row for Live and Results. */
+export const raceGeoSelect = ({
+  athletes,
+  geo,
+  orgs,
+  lang = "nb",
+  onChange,
+}: {
+  athletes: readonly Starter[];
+  geo: GeoFilter | undefined;
+  orgs?: readonly GeoOrg[];
+  lang?: string;
+  onChange: (next: GeoFilter) => void;
+}) =>
+  html`
+    <t0-geo-select
+      style="margin-top: 0.5rem;"
+      .athletes="${athletes}"
+      .orgs="${orgs ?? []}"
+      .value="${geo ?? {}}"
+      .lang="${lang}"
+      @t0-geo-change="${(e: CustomEvent<GeoFilter>) => onChange(e.detail)}"
+    ></t0-geo-select>
+  `;
 
 export const filterBarsIcon = () =>
   svg`
