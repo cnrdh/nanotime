@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "node --watch main.ts",
-    "test": "node --test storage/conformance_test.ts storage/r2_snapshots_test.ts storage/prune_test.ts ../app/timing/race_machine_test.ts api/auth_test.ts api/ideal_privacy_test.ts api/startlist_handler_test.ts api/startlist_regression_test.ts api/race_setup_handler_test.ts api/race_setup_regression_test.ts api/signal_handler_test.ts cli/cli_test.ts ingest/emit/parse_test.ts ingest/emit/poller_test.ts ingest/emit/poller_gap_test.ts ingest/elite/import_nsftiming_test.ts timing/ideal_test.ts timing/start_gate_test.ts timing/reduce_race_test.ts timing/signal_binary_test.ts",
+    "test": "node --test storage/conformance_test.ts storage/r2_snapshots_test.ts storage/prune_test.ts ../app/timing/race_machine_test.ts ../app/helpers/active_progress_test.ts api/auth_test.ts api/ideal_privacy_test.ts api/startlist_handler_test.ts api/startlist_regression_test.ts api/race_setup_handler_test.ts api/race_setup_regression_test.ts api/signal_handler_test.ts cli/cli_test.ts ingest/emit/parse_test.ts ingest/emit/poller_test.ts ingest/emit/poller_gap_test.ts ingest/elite/import_nsftiming_test.ts timing/ideal_test.ts timing/start_gate_test.ts timing/reduce_race_test.ts timing/signal_binary_test.ts",
     "poll": "node cli/poll_race.ts",
     "verify": "node cli/verify_eq.ts",
     "flag": "node cli/set_flag.ts",

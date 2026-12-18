@@ -37,7 +37,7 @@ import {
   raceResolution,
   truncateNsToResolution,
 } from "../helpers/duration.ts";
-import { isSectionActiveNow } from "../helpers/active.ts";
+import { isSectionActiveNow, sectionProgress } from "../helpers/active.ts";
 import { raceAthleteHref } from "../helpers/links.ts";
 import { t } from "../helpers/language.ts";
 import { t0Icon } from "./icon.ts";
@@ -457,14 +457,27 @@ export class T0Result extends LitElement {
     const distanceTimes = this.#selectedGroup
       ? genderTimes.filter((t) => (t.group ?? "") === this.#selectedGroup)
       : genderTimes;
+    const hasResult = (t: ResultRow) => Boolean(t.used);
+    const anyFinisher = sourceRows.some(hasResult);
+    // Class / distance selectors only offer entries with >0 skiers in goal
+    // (the current selection is always kept so it can be cleared).
     const visibleGroups = new Map(
-      [...byGroup(genderTimes)].map(([g, c]) => [
+      [...byGroup(
+        genderTimes.filter((t) =>
+          hasResult(t) || (this.#selectedGroup !== "" &&
+            (t.group ?? "") === this.#selectedGroup)
+        ),
+      )].map(([g, c]) => [
         g,
         new Set(c.map(({ cat }) => cat)),
       ]),
     );
     const visibleCatGroups = new Map(
-      [...byGroup(distanceTimes)].map(([g, c]) => [
+      [...byGroup(
+        distanceTimes.filter((t) =>
+          hasResult(t) || (this.#selectedCat !== "" && t.cat === this.#selectedCat)
+        ),
+      )].map(([g, c]) => [
         g,
         new Set(c.map(({ cat }) => cat)),
       ]),
@@ -817,6 +830,11 @@ export class T0Result extends LitElement {
             return matchesQuery(a);
           });
           if (visibleRows.length === 0) return null;
+          const progress = sectionProgress(visibleRows, this.race);
+          // During a race, hide classes with nobody in goal yet (unless searching or a class is selected).
+          if (anyFinisher && !q && !this.#selectedCat && progress.finished === 0) {
+            return null;
+          }
           if (renderedRows >= limit) {
             hasMoreRows = true;
             return null;
@@ -831,7 +849,6 @@ export class T0Result extends LitElement {
           renderedRows += batchRows.length;
 
           const isActive = isSectionActiveNow(athletes, this.race);
-          const filteredCount = Boolean(q || this.#topN > 0);
           return html`
             <div class="relative t0-section-group" style="margin-bottom: 1rem;">
               <div
@@ -855,9 +872,13 @@ export class T0Result extends LitElement {
                 ></t0-header>
                 <span class="t0-section-count text-xs text-muted-foreground mono">
                   ${t0Icon("users", { style: "font-size: 0.85rem;" })}
-                  <span>${filteredCount
-                    ? `${visibleRows.length} / ${athletes.length}`
-                    : athletes.length}</span>
+                  <span
+                    title="${progress.finished < progress.started
+                      ? `${progress.finished} / ${progress.started}`
+                      : String(progress.finished)}"
+                  >${progress.finished < progress.started
+                    ? `${progress.finished}/${progress.started}`
+                    : progress.finished}</span>
                 </span>
               </div>
               ${this.#selectedStation === "__all__"

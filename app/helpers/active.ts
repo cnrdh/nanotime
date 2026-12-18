@@ -133,3 +133,43 @@ export const isSectionActiveNow = (
 
   return anyStarted && anyActiveOnCourse;
 };
+
+/** A row has a finish result (time in goal). */
+export const hasFinishResult = (row: ActiveCheckRow): boolean =>
+  Boolean(row.used);
+
+/**
+ * True when the athlete has started: not DNS, and either has a result/split pass,
+ * carries a terminal flag (DNF/DSQ/LPD/FIN/COM), or the planned start has passed.
+ */
+export const isAthleteStarted = (
+  row: ActiveCheckRow,
+  race: Partial<Race>,
+  nowMs: number = Date.now(),
+): boolean => {
+  const flag = row.status ?? row.resultStatus ?? "";
+  if (flag === "DNS") return false;
+  if (hasFinishResult(row) || row.resultStatus === "FIN") return true;
+  if ((row.passes ?? []).some((p) => Boolean(p.elapsed))) return true;
+  if (TERMINAL_FLAGS.has(flag)) return true;
+  const win = getRaceWindow(race);
+  if (!win) return false;
+  const startMs = plannedStartEpochMs(win, row.startplanned);
+  return startMs !== null && nowMs >= startMs;
+};
+
+/** `finished` = athletes with a result in goal, `started` = athletes that have started (>= finished). */
+export const sectionProgress = (
+  rows: readonly ActiveCheckRow[],
+  race: Partial<Race>,
+  nowMs: number = Date.now(),
+): { finished: number; started: number } => {
+  let finished = 0;
+  let started = 0;
+  for (const row of rows) {
+    const fin = hasFinishResult(row);
+    if (fin) finished++;
+    if (fin || isAthleteStarted(row, race, nowMs)) started++;
+  }
+  return { finished, started };
+};
