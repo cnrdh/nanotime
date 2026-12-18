@@ -39,6 +39,37 @@ export interface RacePassRecord {
   elapsedIso: string | null;
 }
 
+export interface RaceRunResultRecord {
+  run: number;
+  label?: string;
+  startNs: bigint;
+  finishNs: bigint | null;
+  usedNs: bigint | null;
+  usedDurationIso: string | null;
+  timer?: string;
+  tag?: string;
+  passes: RacePassRecord[];
+}
+
+export interface IdealRunDetail {
+  run: number;
+  ms: number;
+  used: string;
+  when: string;
+  finishClock: string;
+  ns: string;
+  eventId?: string;
+}
+
+export interface IdealResultSummary {
+  diffMs: number;
+  diffFormatted: string;
+  bucketSeconds: number;
+  rank: number | null;
+  run1: IdealRunDetail;
+  run2: IdealRunDetail;
+}
+
 export interface RaceResultRecord {
   raceId: string;
   athleteId: string;
@@ -50,6 +81,8 @@ export interface RaceResultRecord {
   usedDurationIso: string | null;
   status: "FIN" | "STARTED" | "DNS" | "DNF" | "DSQ" | "LPD" | "UNKNOWN";
   passes: RacePassRecord[];
+  runs?: RaceRunResultRecord[];
+  ideal?: IdealResultSummary;
   updatedAt: string;
 }
 

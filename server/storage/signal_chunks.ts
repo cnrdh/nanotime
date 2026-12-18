@@ -1,6 +1,18 @@
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import { timeSignalFromEmit } from "../ingest/emit/to_time_signal.ts";
 import { emitTimerSerials, raceCalendarDates } from "../timing/engine.ts";
+import {
+  buildSelectedIdealPassKeys,
+  buildTagToAthleteIdsMap,
+  filterRawEmitLinesForPublicIdeal,
+  getPairedIdealAthleteIds,
+  getSelectedIdealEventIds,
+  isEventVisibleToPublicIdeal,
+} from "../timing/ideal.ts";
+import {
+  type ReducedRaceState,
+  reduceRaceStateFromStorage,
+} from "../timing/reduce_race.ts";
 import { encodeSignalFrame } from "../timing/signal_binary.ts";
 import {
   compareSignalEvents,
@@ -13,7 +25,7 @@ import {
 } from "../timing/signal_event.ts";
 import type { Race, SignalChunk } from "../types.ts";
 import type { R2BucketLike } from "./r2_snapshots.ts";
-import type { StorageBackend } from "./types.ts";
+import type { RaceResultRecord, StorageBackend } from "./types.ts";
 
 export const DEFAULT_CHUNK_LINES = 1000;
 
@@ -75,7 +87,7 @@ export const formatChunkName = async (
   return `${String(seq).padStart(6, "0")}-${hash}.${ext}`;
 };
 
-interface RawEmitEntry {
+export interface RawEmitEntry {
   ns: bigint;
   seq: bigint;
   rawLine: string;
@@ -256,6 +268,124 @@ const dedicatedStartDevices = (race: Race): Set<string> => {
   return onlyStart;
 };
 
+export const filterRawEmitEntriesForPublicIdeal = (
+  entries: readonly RawEmitEntry[],
+  race: Race,
+  pairedIds: ReadonlySet<string>,
+  tagToAthleteIds: ReadonlyMap<string, readonly string[]>,
+  selectedPassKeys: ReadonlySet<string>,
+  selectedEventIds: ReadonlySet<string>,
+  startDevices: ReadonlySet<string>,
+): RawEmitEntry[] => {
+  const timeZone = race.active.timeZone || "Europe/Oslo";
+  const allowedRaw = new Set(
+    filterRawEmitLinesForPublicIdeal(
+      entries.map((e) => e.rawLine),
+      timeZone,
+      pairedIds,
+      tagToAthleteIds,
+      selectedPassKeys,
+    ),
+  );
+  return entries.filter((entry) => {
+    if (allowedRaw.has(entry.rawLine)) return true;
+    try {
+      const parsed = parseEmitText(entry.rawLine);
+      const sig = timeSignalFromEmit(parsed, timeZone);
+      if (!sig || !("tag" in sig)) return false;
+      const ev = emitLineToSignalEvent(entry.rawLine, timeZone, {
+        serverTimeStamp: entry.serverTimeStamp,
+        fallbackNs: entry.ns,
+        includeRawFallback: false,
+        startDevices,
+      });
+      if (!ev || ev.op !== "pass") return false;
+      return isEventVisibleToPublicIdeal(
+        ev,
+        pairedIds,
+        tagToAthleteIds,
+        selectedEventIds,
+      );
+    } catch {
+      return false;
+    }
+  });
+};
+
+export const collectPairedIdealChunkPayload = async (
+  race: Race,
+  storage: StorageBackend,
+  reducedAfter: ReducedRaceState,
+  newlyPairedIds: readonly string[],
+): Promise<{ rawEmitLines: string[]; events: TimeSignalEvent[] }> => {
+  if (newlyPairedIds.length === 0) {
+    return { rawEmitLines: [], events: [] };
+  }
+
+  const timeZone = race.active.timeZone || "Europe/Oslo";
+  const startDevices = dedicatedStartDevices(race);
+  const pairedAfter = getPairedIdealAthleteIds(race, reducedAfter);
+  const newlyPairedResults = new Map<string, RaceResultRecord>();
+  for (const id of newlyPairedIds) {
+    const res = reducedAfter.resultsByAthleteId.get(id);
+    if (res && res.ideal && res.status === "FIN") {
+      newlyPairedResults.set(id, res);
+    }
+  }
+  if (newlyPairedResults.size === 0) {
+    return { rawEmitLines: [], events: [] };
+  }
+
+  const selectedEventIds = getSelectedIdealEventIds(race, {
+    resultsByAthleteId: newlyPairedResults,
+    matchedPhotocellByEventId: reducedAfter.matchedPhotocellByEventId,
+  });
+  const selectedPassKeys = buildSelectedIdealPassKeys(race, newlyPairedResults);
+  const tagToAthleteIds = buildTagToAthleteIdsMap(reducedAfter.athletes);
+
+  const allRawEntries = await collectRaceRawEmitEntries(race, storage);
+  const matchingRawEntries = filterRawEmitEntriesForPublicIdeal(
+    allRawEntries,
+    race,
+    pairedAfter,
+    tagToAthleteIds,
+    selectedPassKeys,
+    selectedEventIds,
+    startDevices,
+  );
+
+  const rawEmitLines: string[] = [];
+  const coveredEventIds = new Set<string>();
+  for (const entry of matchingRawEntries) {
+    rawEmitLines.push(entry.rawLine);
+    const ev = emitLineToSignalEvent(entry.rawLine, timeZone, {
+      serverTimeStamp: entry.serverTimeStamp,
+      fallbackNs: entry.ns,
+      includeRawFallback: false,
+      startDevices,
+    });
+    if (ev) coveredEventIds.add(ev.id);
+  }
+
+  const events: TimeSignalEvent[] = [];
+  for (const ev of reducedAfter.signalLog) {
+    if (ev.op !== "pass") continue;
+    if (!selectedEventIds.has(ev.id) || coveredEventIds.has(ev.id)) continue;
+    if (
+      isEventVisibleToPublicIdeal(
+        ev,
+        pairedAfter,
+        tagToAthleteIds,
+        selectedEventIds,
+      )
+    ) {
+      events.push(ev);
+    }
+  }
+
+  return { rawEmitLines, events };
+};
+
 /**
  * Build paired immutable `raw/emit/*.txt` and nanotime-sorted `signal/*.nt0`
  * (or legacy `.ndjson`) chunks from raw Emit entries + any non-Emit operator/manual events.
@@ -265,13 +395,47 @@ export const buildRaceDualChunks = async (
   storage: StorageBackend,
   maxLinesPerChunk = DEFAULT_CHUNK_LINES,
   format: SignalChunkFormat = "nte0",
+  visibility: "public" | "operator" = "public",
 ): Promise<BuiltDualChunk[]> => {
   const timeZone = race.active.timeZone || "Europe/Oslo";
   const startDevices = dedicatedStartDevices(race);
-  const [rawEntries, operatorEvents] = await Promise.all([
+  const [rawEntriesRaw, operatorEventsRaw] = await Promise.all([
     collectRaceRawEmitEntries(race, storage),
     storage.listRaceEvents(race.id),
   ]);
+
+  let rawEntries = rawEntriesRaw;
+  let operatorEvents = operatorEventsRaw;
+
+  if (visibility === "public" && race.competition === "ideal") {
+    const reduced = await reduceRaceStateFromStorage(race, storage, {
+      includeGates: true,
+      includeFinishPhotocells: true,
+      includeLiveEvents: false,
+    });
+    const pairedIds = getPairedIdealAthleteIds(race, reduced);
+    const selectedEventIds = getSelectedIdealEventIds(race, reduced);
+    const selectedPassKeys = buildSelectedIdealPassKeys(race, reduced);
+    const tagToAthleteIds = buildTagToAthleteIdsMap(reduced.athletes);
+
+    rawEntries = filterRawEmitEntriesForPublicIdeal(
+      rawEntriesRaw,
+      race,
+      pairedIds,
+      tagToAthleteIds,
+      selectedPassKeys,
+      selectedEventIds,
+      startDevices,
+    );
+    operatorEvents = operatorEventsRaw.filter((ev) =>
+      isEventVisibleToPublicIdeal(
+        ev,
+        pairedIds,
+        tagToAthleteIds,
+        selectedEventIds,
+      )
+    );
+  }
 
   if (rawEntries.length === 0 && operatorEvents.length === 0) return [];
 
@@ -354,6 +518,7 @@ export const publishRaceSignalChunks = async (
     storage,
     opts.maxLinesPerChunk,
     opts.format ?? "nte0",
+    "public",
   );
   const createdAt = new Date().toISOString();
   const written: string[] = [];

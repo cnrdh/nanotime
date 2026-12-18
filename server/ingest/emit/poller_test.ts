@@ -868,8 +868,12 @@ test("poller recovers skipped PortMessages via idPmin..idPmax when Emit TOP-N sp
   assertEquals(findPortMessageIdGaps([feb1, feb2, mar1], 3), [
     { minId: 6372624, maxId: 6533709 },
   ]);
-  // Single-date at pageSize -> no gap
+  // Single-date at pageSize without floorId -> backward-compatible []
   assertEquals(findPortMessageIdGaps([feb1, feb2, febSkipped1], 3), []);
+  // Single-date at pageSize with explicit floorId -> leading gap [0..6371846]
+  assertEquals(findPortMessageIdGaps([feb1, feb2, febSkipped1], 3, undefined, 0), [
+    { minId: 0, maxId: 6371846 },
+  ]);
 
   // End-to-end pollEmitIncidents drains multi-page gap and preserves main forward checkpoint
   const storage = new InMemoryStorage();
@@ -880,9 +884,17 @@ test("poller recovers skipped PortMessages via idPmin..idPmax when Emit TOP-N sp
   const nextSet1 = btoa("idMmin=29535247&idPmin=6533749&idRmin=0");
   const nextUrl1 = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08&f=${nextSet1}`;
 
+  const leadingGapUrl = buildEmitPortGapUrl(
+    `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
+    { idMmin: 29535247, idPmin: 0, idPmax: 6371846, idRmin: 0 },
+  );
   const gapUrl1 = buildEmitPortGapUrl(
     `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
     { idMmin: 29535247, idPmin: 6372624, idPmax: 6533709, idRmin: 0 },
+  );
+  const subLeadingGapUrl = buildEmitPortGapUrl(
+    `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
+    { idMmin: 29535247, idPmin: 6372624, idPmax: 6372629, idRmin: 0 },
   );
   const gapUrl2 = buildEmitPortGapUrl(
     `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
@@ -895,8 +907,11 @@ test("poller recovers skipped PortMessages via idPmin..idPmax when Emit TOP-N sp
       if (url === `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`) {
         return makePage([feb1, feb2, mar1], nextUrl1, nextSet1, serial);
       }
+      if (url === leadingGapUrl || url === subLeadingGapUrl) {
+        return makePage([], nextUrl1, nextSet1, serial);
+      }
       if (url === gapUrl1) {
-        // First gap page fills pageSize=2 (returns febSkipped1 + febSkipped2) -> triggers second gap page
+        // First gap page fills pageSize=2 (returns febSkipped1 + febSkipped2) -> triggers sub-leading + second gap page
         return makePage([febSkipped1, febSkipped2], nextUrl1, nextSet1, serial);
       }
       if (url === gapUrl2) {
@@ -925,7 +940,9 @@ test("poller recovers skipped PortMessages via idPmin..idPmax when Emit TOP-N sp
 
   assertEquals(requestedUrls, [
     `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
+    leadingGapUrl,
     gapUrl1,
+    subLeadingGapUrl,
     gapUrl2,
     nextUrl1,
   ]);
@@ -966,6 +983,10 @@ test("poller maxDate skips future-day incidents, stops early past maxDate, and d
   const nextUrl1 = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08&f=${nextSet1}`;
   const nextSet2 = btoa("idMmin=29535247&idPmin=6933904&idRmin=0");
   const nextUrl2 = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08&f=${nextSet2}`;
+  const leadingGapUrl = buildEmitPortGapUrl(
+    `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
+    { idMmin: 29535247, idPmin: 0, idPmax: 6371846, idRmin: 0 },
+  );
   const gapUrl1 = buildEmitPortGapUrl(
     `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
     { idMmin: 29535247, idPmin: 6372624, idPmax: 6533709, idRmin: 0 },
@@ -978,6 +999,9 @@ test("poller maxDate skips future-day incidents, stops early past maxDate, and d
       requestedUrls.push(url);
       if (url === `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`) {
         return makePage([feb1, feb2, mar1], nextUrl1, nextSet1, serial);
+      }
+      if (url === leadingGapUrl) {
+        return makePage([], nextUrl1, nextSet1, serial);
       }
       if (url === gapUrl1) {
         return makePage([febSkipped], nextUrl1, nextSet1, serial);
@@ -1005,6 +1029,7 @@ test("poller maxDate skips future-day incidents, stops early past maxDate, and d
 
   assertEquals(requestedUrls, [
     `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-02-08`,
+    leadingGapUrl,
     gapUrl1,
     nextUrl1,
   ]);
@@ -1060,6 +1085,10 @@ test("poller recovers skipped TagPassMessages via idMmin..idMmax when Emit TOP-2
     { minId: 28212598, maxId: 29237255 },
   ]);
   assertEquals(findTagPassMessageIdGaps([intermediateApr, oct1], 2, "2026-03-21"), []);
+  assertEquals(
+    findTagPassMessageIdGaps([intermediateApr, oct1], 2, "2026-03-21", 0),
+    [{ minId: 0, maxId: 28349999 }],
+  );
 
   const storage = new InMemoryStorage();
   const serial = 876200569;
@@ -1071,6 +1100,13 @@ test("poller recovers skipped TagPassMessages via idMmin..idMmax when Emit TOP-2
   const nextUrl1 = `${baseUrl}&f=${nextSet1}`;
   const nextSet2 = btoa("idMmin=29242664&idPmin=0&idRmin=0");
   const nextUrl2 = `${baseUrl}&f=${nextSet2}`;
+
+  const leadingGapUrl = buildEmitTagPassGapUrl(baseUrl, {
+    idMmin: 0,
+    idMmax: 28186377,
+    idPmin: 0,
+    idRmin: 0,
+  });
 
   // Initial gap [28212598..29237255] returns only post-maxDate intermediateApr rows at cap=2
   // -> poller narrows leftward to [28212598..28349999] -> drains multi-page Mar 21 rows!
@@ -1086,6 +1122,12 @@ test("poller recovers skipped TagPassMessages via idMmin..idMmax when Emit TOP-2
     idPmin: 0,
     idRmin: 0,
   });
+  const subLeadingGapUrl = buildEmitTagPassGapUrl(baseUrl, {
+    idMmin: 28212598,
+    idMmax: 28212599,
+    idPmin: 0,
+    idRmin: 0,
+  });
   const gapUrl3 = buildEmitTagPassGapUrl(baseUrl, {
     idMmin: 28213501,
     idMmax: 28349999,
@@ -1098,6 +1140,9 @@ test("poller recovers skipped TagPassMessages via idMmin..idMmax when Emit TOP-2
       requestedUrls.push(url);
       if (url === baseUrl) {
         return makePage([mar1, mar2, oct1], nextUrl1, nextSet1, serial);
+      }
+      if (url === leadingGapUrl || url === subLeadingGapUrl) {
+        return makePage([], nextUrl1, nextSet1, serial);
       }
       if (url === gapUrl1) {
         return makePage([intermediateApr, intermediateApr2], nextUrl1, nextSet1, serial);
@@ -1128,10 +1173,73 @@ test("poller recovers skipped TagPassMessages via idMmin..idMmax when Emit TOP-2
     },
   });
 
-  assertEquals(requestedUrls, [baseUrl, gapUrl1, gapUrl2, gapUrl3, nextUrl1]);
+  assertEquals(requestedUrls, [
+    baseUrl,
+    leadingGapUrl,
+    gapUrl1,
+    gapUrl2,
+    subLeadingGapUrl,
+    gapUrl3,
+    nextUrl1,
+  ]);
   assertEquals(seenIds, [28186378, 28212597, 28212600, 28213500, 28215000]);
   assertEquals(stats.incidentsSeen, 5);
   assertEquals(stats.incidentsInserted, 5);
+  assertEquals(stats.stoppedReason, "once_complete");
+});
+
+test("poller recovers earlier race-day TagPassMessages via leading gap even when page 1 only shows 1 later date", async () => {
+  const aprRace1 = makeTagPassIncident(28350001, 1, "2026-04-20", "18:20:00.000", 101);
+  const aprRace2 = makeTagPassIncident(28350002, 2, "2026-04-20", "18:21:00.000", 102);
+  const mayLater1 = makeTagPassIncident(29000100, 1, "2026-05-01", "10:00:00.000", 201);
+  const mayLater2 = makeTagPassIncident(29000101, 2, "2026-05-01", "10:00:05.000", 202);
+
+  assertEquals(
+    findTagPassMessageIdGaps([mayLater1, mayLater2], 2, "2026-04-20", 0),
+    [{ minId: 0, maxId: 29000099 }],
+  );
+
+  const storage = new InMemoryStorage();
+  const serial = 870100044;
+  const baseUrl = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-04-20`;
+  const nextSet1 = btoa("idMmin=29000102&idPmin=0&idRmin=0");
+  const nextUrl1 = `${baseUrl}&f=${nextSet1}`;
+  const leadingGapUrl = buildEmitTagPassGapUrl(baseUrl, {
+    idMmin: 0,
+    idMmax: 29000099,
+    idPmin: 0,
+    idRmin: 0,
+  });
+
+  const seenIds: number[] = [];
+  const transport: EmitTransport = {
+    async fetchPage(url) {
+      if (url === baseUrl) {
+        return makePage([mayLater1, mayLater2], nextUrl1, nextSet1, serial);
+      }
+      if (url === leadingGapUrl) {
+        return makePage([aprRace1, aprRace2], nextUrl1, nextSet1, serial);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  };
+
+  const stats = await pollEmitIncidents({
+    serial,
+    storage,
+    transport,
+    from: "2026-04-20",
+    maxDate: "2026-04-20",
+    once: true,
+    tagPassMessagePageSize: 2,
+    onIncident: ({ incident }) => {
+      seenIds.push(incident.Id);
+    },
+  });
+
+  assertEquals(seenIds, [28350001, 28350002]);
+  assertEquals(stats.incidentsSeen, 2);
+  assertEquals(stats.incidentsInserted, 2);
   assertEquals(stats.stoppedReason, "once_complete");
 });
 

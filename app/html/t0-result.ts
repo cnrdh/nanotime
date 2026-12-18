@@ -17,7 +17,18 @@ import {
   byGroupAndCatFastestFirst,
   getNdjson,
 } from "../helpers/t0api.ts";
-import type { ClientAthleteTimeEntry } from "../timing/race_machine.ts";
+import type {
+  ClientAthleteTimeEntry,
+  ClientIdealGroupEntry,
+  ClientRunEntry,
+} from "../timing/race_machine.ts";
+import type { IdealResultSummary } from "t0/server/storage/types.ts";
+import {
+  formatIdealFinishPair,
+  formatIdealRunsPair,
+  getIdealBucketResolutionMs,
+  type IdealBucketGroup,
+} from "t0/server/timing/ideal.ts";
 import {
   DEFAULT_PUBLIC_RESOLUTION,
   durationToNs,
@@ -193,6 +204,8 @@ export class T0Result extends LitElement {
         clockTime: entry?.finish ?? null,
         resultStatus: a.status ?? entry?.status ?? null,
         passes: entry?.passes ?? [],
+        ...(entry?.runs ? { runs: entry.runs } : {}),
+        ...(entry?.ideal ? { ideal: entry.ideal } : {}),
       };
     });
     this.times = results;
@@ -417,6 +430,9 @@ export class T0Result extends LitElement {
 
   override render() {
     const lang = this.context?.lang ?? "nb";
+    if (this.race?.competition === "ideal") {
+      return this.#renderIdealView(lang);
+    }
     const shownRacers = [...(this.#results ?? [])].reduce(
       (sum, [, list]) => sum + list.length,
       0,
@@ -917,6 +933,284 @@ export class T0Result extends LitElement {
       })()}
     `;
   }
+
+  #getFallbackIdealGroups(): IdealBucketGroup<ClientIdealGroupEntry>[] {
+    const bucketResMs = getIdealBucketResolutionMs(this.race as Race);
+    const rawPaired: {
+      athlete: Starter;
+      entry: ClientAthleteTimeEntry;
+      ideal: IdealResultSummary;
+      bucketSeconds: number;
+    }[] = [];
+
+    for (const row of this.times) {
+      if (!row.ideal) continue;
+      const bucketSeconds = Math.floor(row.ideal.diffMs / bucketResMs) + 1;
+      rawPaired.push({
+        athlete: row,
+        entry: {
+          id: row.id,
+          athlete: row.id,
+          status: row.resultStatus ?? null,
+          start: null,
+          finish: row.clockTime ?? null,
+          used: row.used ? row.used.toString() : null,
+          passes: [],
+          allSignals: [],
+          ...(row.runs ? { runs: row.runs } : {}),
+          ideal: row.ideal,
+        },
+        ideal: row.ideal,
+        bucketSeconds,
+      });
+    }
+
+    rawPaired.sort(
+      (a, b) =>
+        a.ideal.diffMs - b.ideal.diffMs ||
+        (a.athlete.bib ?? 999_999) - (b.athlete.bib ?? 999_999) ||
+        a.athlete.id.localeCompare(b.athlete.id),
+    );
+
+    const totalByBucket = new Map<number, number>();
+    const rankByBucket = new Map<number, number>();
+    let currentBucket: number | null = null;
+    let currentRank = 0;
+
+    const ranked = rawPaired.map((item) => {
+      if (item.bucketSeconds !== currentBucket) {
+        currentBucket = item.bucketSeconds;
+        currentRank += 1;
+        rankByBucket.set(item.bucketSeconds, currentRank);
+      }
+      totalByBucket.set(
+        item.bucketSeconds,
+        (totalByBucket.get(item.bucketSeconds) ?? 0) + 1,
+      );
+      const rankedIdeal: IdealResultSummary = {
+        ...item.ideal,
+        bucketSeconds: item.bucketSeconds,
+        rank: currentRank,
+      };
+      return {
+        athlete: item.athlete,
+        entry: { ...item.entry, ideal: rankedIdeal },
+        ideal: rankedIdeal,
+        rank: currentRank,
+        bucketSeconds: item.bucketSeconds,
+        finishFormatted: formatIdealFinishPair(rankedIdeal),
+        runsFormatted: formatIdealRunsPair(rankedIdeal),
+      };
+    });
+
+    const q = this.#query.trim().toLowerCase();
+    let filtered = ranked;
+    if (q) {
+      filtered = filtered.filter(({ athlete }) => {
+        const hay = [
+          athlete.bib !== undefined ? String(athlete.bib) : "",
+          `${athlete.gn ?? ""} ${athlete.fn ?? ""}`.trim(),
+          athlete.club ?? "",
+          athlete.tag1 ?? "",
+          athlete.tag2 ?? "",
+          ...(athlete.tags ?? []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        return hay.includes(q);
+      });
+    }
+    if (this.#topN > 0) {
+      filtered = filtered.slice(0, this.#topN);
+    }
+
+    const groups: IdealBucketGroup<ClientIdealGroupEntry>[] = [];
+    let group: IdealBucketGroup<ClientIdealGroupEntry> | null = null;
+    for (const item of filtered) {
+      if (!group || group.bucketSeconds !== item.bucketSeconds) {
+        group = {
+          bucketSeconds: item.bucketSeconds,
+          label: `<${item.bucketSeconds} s`,
+          rank: rankByBucket.get(item.bucketSeconds) ?? item.rank,
+          totalCount: totalByBucket.get(item.bucketSeconds) ?? 0,
+          entries: [],
+        };
+        groups.push(group);
+      }
+      group.entries.push(item);
+    }
+    return groups;
+  }
+
+  #renderIdealView(lang: string) {
+    const machine = this.race?.machine;
+    const isHydrating = Boolean(machine && !machine.hydrated);
+    const groups = machine
+      ? machine.getIdealGroups({
+        query: this.#query,
+        topN: this.#topN > 0 ? this.#topN : undefined,
+      })
+      : this.#getFallbackIdealGroups();
+
+    const activeFilters: string[] = [];
+    if (this.#topN === 3) activeFilters.push(t("common.podium", lang));
+    else if (this.#topN === 6) activeFilters.push(t("common.top6", lang));
+
+    const pairedTotal = machine
+      ? [...machine.getResults().values()].filter((r) => Boolean(r.ideal)).length
+      : this.times.filter((r) => Boolean(r.ideal)).length;
+    const isFiltered = Boolean(this.#query.trim() || this.#topN > 0);
+    const visibleTotal = groups.reduce((s, g) => s + g.entries.length, 0);
+
+    return html`
+      ${raceSearchBox({
+        query: this.#query,
+        placeholder: t("search.racersPlaceholder", lang),
+        activeFilters,
+        filtersOpen: this.#filtersOpen,
+        lang,
+        onInput: (v) => {
+          this.#query = v;
+        },
+        onClear: () => {
+          this.#query = "";
+        },
+        onToggleFilters: () => {
+          this.#filtersOpen = !this.#filtersOpen;
+        },
+      })}
+
+      ${this.#filtersOpen
+        ? html`
+          <div class="t0-facet-bar">
+            <div class="t0-facet-groups">
+              <span class="t0-facet-group" role="group" aria-label="${t(
+                "common.podium",
+                lang,
+              )}">
+                <span class="t0-facet-icon" title="${t("common.paired", lang)}">
+                  ${t0Icon("trophy")}
+                  <span class="t0-facet-count mono">${isFiltered ? `${visibleTotal} / ${pairedTotal}` : pairedTotal}</span>
+                </span>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#topN === 3}"
+                  @click="${() => {
+                    this.#topN = this.#topN === 3 ? 0 : 3;
+                  }}"
+                >
+                  <span>${t("common.podium", lang)}</span>
+                  ${chipCheck(this.#topN === 3)}
+                </button>
+                <button
+                  type="button"
+                  class="t0-chip"
+                  aria-pressed="${this.#topN === 6}"
+                  @click="${() => {
+                    this.#topN = this.#topN === 6 ? 0 : 6;
+                  }}"
+                >
+                  <span>${t("common.top6", lang)}</span>
+                  ${chipCheck(this.#topN === 6)}
+                </button>
+              </span>
+            </div>
+
+            <button
+              type="button"
+              class="t0-view-toggle"
+              aria-pressed="${this.#viewMode === "compact"}"
+              aria-label="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
+              title="${this.#viewMode === "compact" ? "Cards" : "Compact"}"
+              @click="${() => {
+                this.#viewMode = this.#viewMode === "compact"
+                  ? "cards"
+                  : "compact";
+              }}"
+            >
+              ${t0Icon(this.#viewMode === "compact" ? "layout-rows" : "table")}
+            </button>
+          </div>
+        `
+        : html`<div style="margin-bottom: 0.75rem;"></div>`}
+
+      ${isHydrating
+        ? html`
+          <div
+            class="text-sm text-muted-foreground"
+            aria-busy="true"
+            style="padding: 1.5rem 0.25rem;"
+          >
+            …
+          </div>
+        `
+        : groups.length === 0
+        ? html`
+          <p class="text-sm text-muted-foreground" style="padding: 1rem 0.25rem;">
+            ${t("ideal.noPairedYet", lang)}
+          </p>
+        `
+        : groups.map((bucket) => {
+          const countLabel = isFiltered && bucket.entries.length !== bucket.totalCount
+            ? `${bucket.entries.length} / ${bucket.totalCount}`
+            : String(bucket.entries.length);
+          const tableTemplate = html`
+            <table class="t0-table t0-ideal-table">
+              <colgroup>
+                <col class="t0-ideal-col-rank" />
+                <col class="t0-ideal-col-diff" />
+                <col class="t0-ideal-col-name" />
+                <col class="t0-ideal-col-bib" />
+                <col class="t0-ideal-col-tag" />
+                <col class="t0-ideal-col-finish" />
+                <col class="t0-ideal-col-runs" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th class="t0-col-nowrap">${t("ideal.colRank", lang)}</th>
+                  <th class="t0-col-num t0-col-nowrap">${t("ideal.colDiff", lang)}</th>
+                  <th>${t("ideal.colName", lang)}</th>
+                  <th class="t0-col-num t0-col-nowrap">${t("ideal.colBib", lang)}</th>
+                  <th class="t0-col-num t0-col-nowrap">${t("ideal.colTag", lang)}</th>
+                  <th class="t0-col-num t0-col-nowrap">${t("ideal.colFinish", lang)}</th>
+                  <th class="t0-col-num t0-col-nowrap">${t("ideal.colRuns", lang)}</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${bucket.entries.map((item) =>
+                  idealTableRow(item, lang, this.race?.id)
+                )}
+              </tbody>
+            </table>
+          `;
+          return html`
+            <section class="t0-ideal-bucket">
+              <div class="t0-section-header t0-ideal-bucket-head">
+                <h2 class="t0-ideal-bucket-title mono">
+                  <span>${bucket.label}</span>
+                  <span class="t0-ideal-bucket-count text-xs text-muted-foreground">(${countLabel})</span>
+                </h2>
+                <span class="t0-section-count text-xs text-muted-foreground mono">
+                  #${bucket.rank}
+                </span>
+              </div>
+
+              ${this.#viewMode === "compact"
+                ? html`<div class="t0-table-wrap">${tableTemplate}</div>`
+                : html`
+                  <div class="t0-athlete-list t0-ideal-screen-cards text-sm sm:text-base">
+                    ${bucket.entries.map((item) =>
+                      idealCardRow(item, lang, this.race?.id)
+                    )}
+                  </div>
+                  <div class="t0-table-wrap t0-print-block-only">${tableTemplate}</div>
+                `}
+            </section>
+          `;
+        })}
+    `;
+  }
 }
 
 interface TimeEntry {
@@ -925,6 +1219,8 @@ interface TimeEntry {
   status?: string | null;
   finish?: string | null;
   used: string | null;
+  runs?: ClientRunEntry[];
+  ideal?: IdealResultSummary;
   passes?: {
     id?: string;
     name: string;
@@ -939,6 +1235,8 @@ interface ResultRow extends Starter {
   rank?: number | null;
   clockTime?: string | null;
   resultStatus?: string | null;
+  runs?: ClientRunEntry[];
+  ideal?: IdealResultSummary;
   passes?: {
     id?: string;
     name: string;
@@ -1098,6 +1396,133 @@ const gapInfographic = (
   `;
 };
 
+const idealCardRow = (
+  item: ClientIdealGroupEntry,
+  lang: string,
+  raceId?: string,
+) => {
+  const { athlete, ideal, rank, finishFormatted, runsFormatted } = item;
+  const tag = athlete.tag1 || athlete.tags?.[0] || "";
+  const rankDisplay = rank >= 1 && rank <= 3
+    ? medalIcon(rank)
+    : String(rank);
+  const clubText = [athlete.club, athlete.team]
+    .filter((s) => s?.length)
+    .join(" / ");
+  return html`
+    <div
+      class="t0-athlete-card t0-ideal-card"
+      @click="${(e: Event) => openAthlete(e, athlete, rank)}"
+    >
+      <div
+        class="${rank <= 3
+          ? "text-base"
+          : "mono text-xs sm:text-sm text-muted-foreground"}"
+        title="${rank}."
+      >
+        ${rankDisplay}
+      </div>
+      <div class="t0-ideal-card-main">
+        <span class="text-sm sm:text-base font-medium t0-ideal-card-name">
+          <a
+            href="${raceAthleteHref(raceId, athlete)}"
+            style="text-decoration: none; color: inherit;"
+            @click="${(e: MouseEvent) =>
+              handleAthleteLinkClick(e, athlete, rank)}"
+          >${athlete.gn ?? ""} ${athlete.fn ?? ""}</a>
+        </span>
+        <span class="text-xs sm:text-sm text-muted-foreground t0-ideal-card-meta">
+          ${athlete.bib !== undefined
+            ? html`
+              <span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${athlete.bib}">
+                ${athlete.bib}
+              </span>
+            `
+            : null}
+          ${tag
+            ? html`<span class="mono" title="${t("ideal.colTag", lang)}">#${tag}</span>`
+            : null}
+          ${clubText
+            ? html`<span>${athlete.country ? flagIcon(athlete.country) : null} ${clubText}</span>`
+            : null}
+        </span>
+      </div>
+      <div class="mono t0-ideal-card-times">
+        <span class="text-sm sm:text-base font-semibold">${ideal.diffFormatted} s</span>
+        <span class="text-xs text-muted-foreground">${runsFormatted}</span>
+        <span class="text-xs text-muted-foreground">${finishFormatted}</span>
+      </div>
+    </div>
+  `;
+};
+
+const idealTableRow = (
+  item: ClientIdealGroupEntry,
+  lang: string,
+  raceId?: string,
+) => {
+  const { athlete, ideal, rank, finishFormatted, runsFormatted } = item;
+  const tag = athlete.tag1 || athlete.tags?.[0] || "";
+  return html`
+    <tr
+      class="t0-table-row"
+      @click="${(e: Event) => openAthlete(e, athlete, rank)}"
+    >
+      <td
+        class="mono t0-col-nowrap ${rank <= 3 ? "text-base" : "text-muted-foreground"}"
+        style="font-variant-numeric: tabular-nums;"
+        title="${rank}."
+      >
+        ${rank <= 3
+          ? html`
+            <span class="t0-screen-only">${medalIcon(rank)}</span>
+            <span class="t0-print-inline-only">${rank}</span>
+          `
+          : rank}
+      </td>
+      <td
+        class="mono t0-col-num t0-col-nowrap font-semibold"
+        style="font-variant-numeric: tabular-nums;"
+      >
+        ${ideal.diffFormatted}
+      </td>
+      <td class="t0-col-grow font-medium t0-ideal-cell-name">
+        <a
+          href="${raceAthleteHref(raceId, athlete)}"
+          style="text-decoration: none; color: inherit;"
+          @click="${(e: MouseEvent) =>
+            handleAthleteLinkClick(e, athlete, rank)}"
+        >${athlete.gn ?? ""} ${athlete.fn ?? ""}</a>
+      </td>
+      <td
+        class="mono t0-col-num t0-col-nowrap"
+        style="font-variant-numeric: tabular-nums;"
+        title="${athlete.bib !== undefined ? `${t("athlete.bib", lang)} ${athlete.bib}` : ""}"
+      >
+        ${athlete.bib !== undefined ? athlete.bib : ""}
+      </td>
+      <td
+        class="mono t0-col-num t0-col-nowrap text-muted-foreground"
+        style="font-variant-numeric: tabular-nums;"
+      >
+        ${tag}
+      </td>
+      <td
+        class="mono t0-col-num t0-col-nowrap text-muted-foreground"
+        style="font-variant-numeric: tabular-nums;"
+      >
+        ${finishFormatted}
+      </td>
+      <td
+        class="mono t0-col-num t0-col-nowrap"
+        style="font-variant-numeric: tabular-nums;"
+      >
+        ${runsFormatted}
+      </td>
+    </tr>
+  `;
+};
+
 const resultRow = (
   row: ResultRow,
   lang: string,
@@ -1131,6 +1556,16 @@ const resultRow = (
     : null;
   const pctInfo = computePctBehind(used, leaderUsed);
   const speedPace = formatSpeedPace(used, km, lang);
+  const runsSummary = !speedPace && row.runs && row.runs.length >= 2
+    ? row.runs
+      .map((r) =>
+        r.used
+          ? `${r.label ?? `R${r.run}`}: ${formatDurationAtResolution(r.used, resolution)}`
+          : null
+      )
+      .filter(Boolean)
+      .join(" · ")
+    : "";
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
     ? formatFlagLabel(resultStatus, lang)
@@ -1175,7 +1610,7 @@ const resultRow = (
       </div>
       <div
         class="mono ${!used ? "text-muted-foreground" : ""}"
-        title="${speedPace}"
+        title="${speedPace || runsSummary}"
         style="display: grid; justify-items: end; gap: 0.08rem; font-variant-numeric: tabular-nums;"
       >
         <span class="text-sm sm:text-base font-normal ${behind
@@ -1183,6 +1618,9 @@ const resultRow = (
           : ""}">${used
           ? formatDurationAtResolution(used, resolution)
           : flagLabel ?? ""}</span>
+        ${runsSummary
+          ? html`<span class="text-xs text-muted-foreground">${runsSummary}</span>`
+          : null}
         ${gapInfographic(pctInfo, speedPace)}
         ${behind
           ? html`
@@ -1228,6 +1666,16 @@ const resultCompactRow = (
     : null;
   const pctInfo = computePctBehind(used, leaderUsed);
   const speedPace = formatSpeedPace(used, km, lang);
+  const runsSummary = !speedPace && row.runs && row.runs.length >= 2
+    ? row.runs
+      .map((r) =>
+        r.used
+          ? `${r.label ?? `R${r.run}`}: ${formatDurationAtResolution(r.used, resolution)}`
+          : null
+      )
+      .filter(Boolean)
+      .join(" · ")
+    : "";
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const flagLabel = resultStatus && EXPLICIT_FLAGS.has(resultStatus)
     ? formatFlagLabel(resultStatus, lang)

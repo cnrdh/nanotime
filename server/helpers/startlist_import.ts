@@ -1,4 +1,4 @@
-import type { Starter, StarterStatusFlag } from "../types.ts";
+import type { Race, Starter, StarterStatusFlag } from "../types.ts";
 
 export interface StarterInput {
   id?: string;
@@ -151,6 +151,93 @@ export const normalizeStartPlanned = (
   };
 };
 
+export interface StarterImportDefaults {
+  defaultCat?: string;
+  defaultStartPlanned?: string;
+  defaultGroup?: string;
+}
+
+const resolveDefaultClockStr = (
+  raw: unknown,
+  timeZone: string,
+): string | undefined => {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const plain = normalizeStartPlanned(trimmed);
+    if ("startplanned" in plain && plain.startplanned) {
+      return plain.startplanned;
+    }
+    try {
+      if (trimmed.includes("[")) {
+        const zdt = Temporal.ZonedDateTime.from(trimmed).withTimeZone(
+          timeZone,
+        );
+        return `${pad2(zdt.hour)}:${pad2(zdt.minute)}:${pad2(zdt.second)}`;
+      }
+      if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(trimmed)) {
+        const zdt = Temporal.Instant.from(trimmed).toZonedDateTimeISO(
+          timeZone,
+        );
+        return `${pad2(zdt.hour)}:${pad2(zdt.minute)}:${pad2(zdt.second)}`;
+      }
+      const pdt = Temporal.PlainDateTime.from(trimmed.replace(" ", "T"));
+      return `${pad2(pdt.hour)}:${pad2(pdt.minute)}:${pad2(pdt.second)}`;
+    } catch {
+      return undefined;
+    }
+  }
+  try {
+    if (raw instanceof Temporal.ZonedDateTime) {
+      const zdt = raw.withTimeZone(timeZone);
+      return `${pad2(zdt.hour)}:${pad2(zdt.minute)}:${pad2(zdt.second)}`;
+    }
+    if (typeof raw === "object") {
+      const like = raw as Temporal.ZonedDateTimeLike;
+      const zdt = Temporal.ZonedDateTime.from({
+        ...like,
+        timeZone: like.timeZone ?? timeZone,
+      }).withTimeZone(timeZone);
+      return `${pad2(zdt.hour)}:${pad2(zdt.minute)}:${pad2(zdt.second)}`;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+};
+
+export const raceStarterImportDefaults = (
+  race?: Partial<
+    Pick<
+      Race,
+      "competition" | "startType" | "runs" | "categories" | "groups" | "active"
+    >
+  > | null,
+): StarterImportDefaults => {
+  if (!race) return {};
+  const defaults: StarterImportDefaults = {};
+
+  if (race.competition === "ideal") {
+    defaults.defaultCat = race.categories?.[0]?.name?.trim() || "Idealtid";
+  }
+
+  if (race.competition === "ideal" || race.startType === "mass") {
+    const timeZone = race.active?.timeZone || "Europe/Oslo";
+    const fromRun = resolveDefaultClockStr(race.runs?.[0]?.start, timeZone);
+    const fromActive = resolveDefaultClockStr(race.active?.from, timeZone);
+    const defaultStartPlanned = fromRun ?? fromActive;
+    if (defaultStartPlanned) {
+      defaults.defaultStartPlanned = defaultStartPlanned;
+    }
+    if (race.groups?.length === 1 && race.groups[0].name?.trim()) {
+      defaults.defaultGroup = race.groups[0].name.trim();
+    }
+  }
+
+  return defaults;
+};
+
 export const normalizeGender = (
   raw: unknown,
 ): { ok: true; gender: string } | { ok: false; error: string } => {
@@ -169,6 +256,11 @@ export const normalizeGender = (
     case "m":
     case "male":
       return { ok: true, gender: "m" };
+    case "x":
+    case "open":
+    case "mixed":
+    case "alle":
+      return { ok: true, gender: "x" };
     default:
       return { ok: false, error: `Invalid gender "${norm}"` };
   }
@@ -259,6 +351,7 @@ export const normalizeTagList = (
 export const normalizeStarterInput = (
   raw: StarterInput,
   index?: number,
+  defaults?: StarterImportDefaults,
 ):
   | { ok: true; value: NormalizedStarterFields }
   | { ok: false; error: string } => {
@@ -326,18 +419,30 @@ export const normalizeStarterInput = (
     }
   }
 
-  const cat = strVal(raw.cat ?? raw.class).trim();
+  const cat = strVal(raw.cat ?? raw.class).trim() ||
+    defaults?.defaultCat?.trim() ||
+    "";
   const club = strVal(raw.club).trim();
   const team = strVal(raw.team).trim();
-  const group = strVal(raw.group ?? raw.course).trim();
+  const group = strVal(raw.group ?? raw.course).trim() ||
+    defaults?.defaultGroup?.trim() ||
+    "";
   const country = strVal(raw.country).trim();
   const tags = normalizeTagList(raw);
+
+  let startplanned = startRes.startplanned;
+  if (!startplanned && defaults?.defaultStartPlanned?.trim()) {
+    const defStart = normalizeStartPlanned(defaults.defaultStartPlanned);
+    startplanned = "startplanned" in defStart
+      ? defStart.startplanned
+      : defaults.defaultStartPlanned.trim();
+  }
 
   const value: NormalizedStarterFields = {
     gn: nameRes.gn,
     fn: nameRes.fn,
     gender: genderRes.gender,
-    startplanned: startRes.startplanned,
+    startplanned,
     cat,
     tags,
   };
@@ -612,10 +717,36 @@ const parseJsonStartlist = (rawText: string): ParsedImportResult => {
   }
 
   let parsed: unknown;
+  let jsonErr: unknown = null;
   try {
     parsed = JSON.parse(cleaned);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Invalid JSON";
+    jsonErr = err;
+  }
+
+  if (jsonErr !== null) {
+    const lines = cleaned.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length > 0) {
+      const ndjsonStarters: StarterInput[] = [];
+      let allPlainObjects = true;
+      for (const line of lines) {
+        try {
+          const row = JSON.parse(line);
+          if (!row || typeof row !== "object" || Array.isArray(row)) {
+            allPlainObjects = false;
+            break;
+          }
+          ndjsonStarters.push(row as StarterInput);
+        } catch {
+          allPlainObjects = false;
+          break;
+        }
+      }
+      if (allPlainObjects) {
+        return { ok: true, starters: ndjsonStarters, errors: [] };
+      }
+    }
+    const msg = jsonErr instanceof Error ? jsonErr.message : "Invalid JSON";
     return { ok: false, starters: [], errors: [`Invalid JSON: ${msg}`] };
   }
 

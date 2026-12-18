@@ -38,8 +38,26 @@ import type { T0AthleteDialog } from "./t0-athlete-dialog.ts";
 
 const TIME_SIGNAL_OPS = new Set(["pass", "gate", "start"]);
 
-const hasTimeSignals = (race: T0RaceContext | null | undefined): boolean => {
+const hasTimeSignals = (
+  race: T0RaceContext | null | undefined,
+  canEdit = false,
+): boolean => {
   if (!race) return false;
+  if (race.competition === "ideal" && !canEdit) {
+    if (race.machine) {
+      if (race.machine.events.length > 0) return true;
+      for (const r of race.machine.getResults().values()) {
+        if (r.ideal) return true;
+      }
+    }
+    if (
+      !race.machine?.hydrated &&
+      race.signalChunks?.some((c) => c.lines > 0)
+    ) {
+      return true;
+    }
+    return false;
+  }
   if (race.machine) {
     if (race.machine.events.length > 0) return true;
     for (const ev of race.machine.signalLog) {
@@ -64,11 +82,12 @@ const hasTimeSignals = (race: T0RaceContext | null | undefined): boolean => {
 
 export const racePhaseTab = (
   race: T0RaceContext | null | undefined,
+  canEdit = false,
 ): "startlist" | "live" | "results" => {
   if (Array.isArray(race?.athletes) && race.athletes.length === 0) {
     return "startlist";
   }
-  if (!hasTimeSignals(race)) {
+  if (!hasTimeSignals(race, canEdit)) {
     return "startlist";
   }
   const rawFrom = race?.active?.from;
@@ -117,19 +136,19 @@ const canShowDebugTab = (
   hasTimerStations(race) &&
   hasDebugMessages(race);
 
-const hideTimingTabs = (race: T0RaceContext): boolean =>
-  racePhaseTab(race) === "startlist";
+const hideTimingTabs = (race: T0RaceContext, canEdit = false): boolean =>
+  racePhaseTab(race, canEdit) === "startlist";
 
 const resolveVisibleTab = (
   requested: RaceTab,
   race: T0RaceContext,
-  opts: { isLoggedIn: boolean },
+  opts: { isLoggedIn: boolean; canEdit?: boolean },
 ): RaceTab => {
   const athletesPresent = hasAthletes(race);
   if (!athletesPresent) {
     return requested === "setup" || requested === "timing" ? requested : "info";
   }
-  const beforeStart = hideTimingTabs(race);
+  const beforeStart = hideTimingTabs(race, Boolean(opts.canEdit));
   const defaultTab: RaceTab = beforeStart ? "startlist" : "results";
   if (requested === "debug" && !canShowDebugTab(race, opts.isLoggedIn)) {
     return defaultTab;
@@ -222,6 +241,7 @@ export class T0Race extends LitElement {
   #pendingAthleteParam: string | null = null;
   #activeAthleteId: string | null = null;
   #setupImportStarted = false;
+  #operatorChunkMode = false;
 
   #filters: RaceFilterState = {
     query: "",
@@ -342,7 +362,7 @@ export class T0Race extends LitElement {
       cat: detail.cat ?? "",
       filtersOpen: true,
     });
-    this.#selectTab(detail.tab ?? racePhaseTab(this.race));
+    this.#selectTab(detail.tab ?? racePhaseTab(this.race, canEditRace(this.context?.auth?.user, this.race)));
   };
 
   #handleStartlistUpdated = (e: Event) => {
@@ -366,6 +386,7 @@ export class T0Race extends LitElement {
     const lang = this.context?.lang ?? this.lang ?? "nb";
     const activeTab: PrintTab = resolveVisibleTab(this.activeTab, this.race, {
       isLoggedIn: Boolean(this.context?.auth?.user),
+      canEdit: canEditRace(this.context?.auth?.user, this.race),
     });
     const headerRight = escapeCssString(
       `${this.race.name} · ${printDocTitle(activeTab, lang)}`,
@@ -405,6 +426,7 @@ export class T0Race extends LitElement {
     const lang = this.context?.lang ?? this.lang ?? "nb";
     const activeTab: PrintTab = resolveVisibleTab(this.activeTab, this.race, {
       isLoggedIn: Boolean(this.context?.auth?.user),
+      canEdit: canEditRace(this.context?.auth?.user, this.race),
     });
     const filename = formatPrintFilename(this.race, activeTab, lang);
     if (filename) document.title = filename;
@@ -422,10 +444,87 @@ export class T0Race extends LitElement {
     else this.#handleAfterPrint();
   };
 
+  #buildMachineFetchers(operatorIdeal: boolean): RaceMachineFetchers {
+    if (operatorIdeal) {
+      return {
+        fetchChunkManifest: async (raceId, afterSeq, signal) => {
+          const res = await fetch(
+            apiUrl(`/race/${raceId}/chunks?after=${afterSeq}&operator=1`),
+            { signal, credentials: "same-origin" },
+          );
+          if (!res.ok) return null;
+          return (await res.json()) as ChunkManifestResponse;
+        },
+        fetchSignalChunk: async (raceId, name, signal) => {
+          const res = await fetch(
+            apiUrl(`/race/${raceId}/signal/${name}?operator=1`),
+            { signal, credentials: "same-origin" },
+          );
+          return await readSignalChunkResponse(name, res);
+        },
+        fetchLegacyLiveSnapshot: async (raceId, signal) => {
+          const res = await fetch(
+            apiUrl(`/live/${raceId}/snapshot?operator=1`),
+            { signal, credentials: "same-origin" },
+          );
+          if (!res.ok) return null;
+          return await res.text();
+        },
+        fetchLegacyTimesSnapshot: async (raceId, signal) => {
+          const res = await fetch(
+            apiUrl(`/times/${raceId}`),
+            { signal, credentials: "same-origin" },
+          );
+          if (!res.ok) return null;
+          return await res.text();
+        },
+      };
+    }
+    return {
+      fetchChunkManifest: async (raceId, afterSeq, signal) => {
+        const res = await fetch(
+          apiUrl(`/race/${raceId}/chunks?after=${afterSeq}`),
+          { signal },
+        );
+        if (!res.ok) return null;
+        return (await res.json()) as ChunkManifestResponse;
+      },
+      fetchSignalChunk: async (raceId, name, signal) => {
+        const prefetched = consumePrefetchedSignalChunk(raceId, name);
+        if (prefetched) return await prefetched;
+        const res = await fetchT0(`/race/${raceId}/signal/${name}`, {
+          signal,
+        });
+        return await readSignalChunkResponse(name, res);
+      },
+      fetchLegacyLiveSnapshot: async (raceId, signal) => {
+        const res = await fetchT0(`/live/${raceId}/snapshot`, { signal });
+        if (!res.ok) return null;
+        return await res.text();
+      },
+      fetchLegacyTimesSnapshot: async (raceId, signal) => {
+        const res = await fetchT0(`/times/${raceId}`, { signal });
+        if (!res.ok) return null;
+        return await res.text();
+      },
+    };
+  }
+
+  #syncOperatorChunkMode() {
+    if (!this.#machine || !this.context?.auth?.loaded) return;
+    const wantOp = canEditRace(this.context.auth.user, this.#machine.race) &&
+      this.#machine.race.competition === "ideal";
+    if (wantOp !== this.#operatorChunkMode) {
+      this.#operatorChunkMode = wantOp;
+      void this.#machine.resetAndRefresh(this.#buildMachineFetchers(wantOp));
+    }
+  }
+
   #handleRaceUpdated = (e: Event) => {
     const updated = (e as CustomEvent<{ race?: Race }>).detail?.race;
     if (!updated || !this.#machine) return;
     this.#machine.updateRace(updated);
+    this.#syncOperatorChunkMode();
   };
 
   #ensureOperatorBundles(canEdit: boolean, activeTab: RaceTab) {
@@ -554,36 +653,13 @@ export class T0Race extends LitElement {
             }
           });
 
-          const fetchers: RaceMachineFetchers = {
-            fetchChunkManifest: async (raceId, afterSeq, signal) => {
-              const res = await fetch(
-                apiUrl(`/race/${raceId}/chunks?after=${afterSeq}`),
-                { signal },
-              );
-              if (!res.ok) return null;
-              return (await res.json()) as ChunkManifestResponse;
-            },
-            fetchSignalChunk: async (raceId, name, signal) => {
-              const prefetched = consumePrefetchedSignalChunk(raceId, name);
-              if (prefetched) return await prefetched;
-              const res = await fetchT0(`/race/${raceId}/signal/${name}`, {
-                signal,
-              });
-              return await readSignalChunkResponse(name, res);
-            },
-            fetchLegacyLiveSnapshot: async (raceId, signal) => {
-              const res = await fetchT0(`/live/${raceId}/snapshot`, { signal });
-              if (!res.ok) return null;
-              return await res.text();
-            },
-            fetchLegacyTimesSnapshot: async (raceId, signal) => {
-              const res = await fetchT0(`/times/${raceId}`, { signal });
-              if (!res.ok) return null;
-              return await res.text();
-            },
-          };
-
-          machine.start(fetchers);
+          const opMode = Boolean(
+            this.context?.auth?.loaded &&
+              canEditRace(this.context.auth.user, meta as Race) &&
+              (meta as Race).competition === "ideal",
+          );
+          this.#operatorChunkMode = opMode;
+          machine.start(this.#buildMachineFetchers(opMode));
         } else {
           this.#notFound = true;
         }
@@ -628,10 +704,11 @@ export class T0Race extends LitElement {
 
   #handleTabKeydown(e: KeyboardEvent, currentIdx: number) {
     const isLoggedIn = Boolean(this.context?.auth?.user);
+    const canEdit = canEditRace(this.context?.auth?.user, this.race);
     const tabs = nav(this.context?.lang ?? this.lang ?? "nb", {
       hasAthletes: hasAthletes(this.race),
-      beforeStart: hideTimingTabs(this.race),
-      showSetup: canEditRace(this.context?.auth?.user, this.race),
+      beforeStart: hideTimingTabs(this.race, canEdit),
+      showSetup: canEdit,
       showDebug: this.#debugEnabled && canShowDebugTab(this.race, isLoggedIn),
     }).map((item) => item.key);
     let nextIdx = currentIdx;
@@ -786,12 +863,13 @@ export class T0Race extends LitElement {
     const { race } = this;
     const lang = this.context?.lang ?? this.lang ?? "nb";
     const athletesPresent = hasAthletes(race);
-    const startlistOnly = hideTimingTabs(race);
+    const canEdit = canEditRace(this.context?.auth?.user, race);
+    const startlistOnly = hideTimingTabs(race, canEdit);
     const isLoggedIn = Boolean(this.context?.auth?.user);
     const activeTab: RaceTab = resolveVisibleTab(this.activeTab, race, {
       isLoggedIn,
+      canEdit,
     });
-    const canEdit = canEditRace(this.context?.auth?.user, race);
     const showDebug = this.#debugEnabled && canShowDebugTab(race, isLoggedIn);
 
     return html`
@@ -896,6 +974,7 @@ export class T0Race extends LitElement {
   override updated() {
     this.#syncPrintPageStyle();
     if (!this.#loading && !this.#notFound && this.race?.id) {
+      this.#syncOperatorChunkMode();
       const canEdit = canEditRace(this.context?.auth?.user, this.race);
       this.#ensureOperatorBundles(canEdit, this.activeTab);
     }
@@ -972,8 +1051,11 @@ const computePrintStats = (race: T0RaceContext) => {
   }
   let ranked = 0;
   if (race?.machine) {
+    const isIdeal = race.competition === "ideal";
     for (const r of race.machine.getResults().values()) {
-      if (r.used && r.status !== "DSQ" && r.status !== "DNF" && r.status !== "DNS") {
+      if (isIdeal) {
+        if (r.ideal && r.status === "FIN") ranked++;
+      } else if (r.used && r.status !== "DSQ" && r.status !== "DNF" && r.status !== "DNS") {
         ranked++;
       }
     }
@@ -1065,11 +1147,23 @@ const racePrintHeader = ({
   if (fis?.airTemp) techBits.push(`Air ${fis.airTemp}`);
   if (fis?.snowTemp) techBits.push(`Snow ${fis.snowTemp}`);
 
+  const isIdeal = race.competition === "ideal";
+  const runsList = race.runs ?? [];
+  const idealRunSchedule = isIdeal && runsList.length >= 2
+    ? (() => {
+      const starts = runsList.map((r) => r.start).filter(Boolean).join(" / ");
+      const dur = runsList[0]?.durationMinutes;
+      return dur !== undefined ? `${starts} (${dur} min)` : starts;
+    })()
+    : "";
+
   const statBits: string[] = [
     `${t("info.starters", lang)}: ${stats.total}`,
   ];
   if (activeTab === "results" || activeTab === "live") {
-    statBits.push(`${t("common.completed", lang)}: ${stats.ranked}`);
+    statBits.push(
+      `${t(isIdeal ? "common.paired" : "common.completed", lang)}: ${stats.ranked}`,
+    );
     if (stats.dns > 0) statBits.push(`DNS: ${stats.dns}`);
     if (stats.dnf > 0) statBits.push(`DNF: ${stats.dnf}`);
     if (stats.dsq > 0) statBits.push(`DSQ: ${stats.dsq}`);
@@ -1097,6 +1191,7 @@ const racePrintHeader = ({
 
       <div class="t0-print-meta-row">
         ${dateText ? html`<span><strong>${dateText}</strong></span>` : null}
+        ${idealRunSchedule ? html`<span class="mono">${idealRunSchedule}</span>` : null}
         ${venue ? html`<span>${venue}</span>` : null}
         ${orgs ? html`<span>${orgs}</span>` : null}
         ${courses ? html`<span>${courses}</span>` : null}

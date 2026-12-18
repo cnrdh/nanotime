@@ -1,7 +1,6 @@
 import {
   formatIsoDurationNs,
   formatZdtIsoNs,
-  localDateTimeToEpochNs,
 } from "../helpers/fast_time.ts";
 import { emitBaseV1 } from "../ingest/emit/incidents_api.ts";
 import { parseEmitText } from "../ingest/emit/parse.ts";
@@ -20,197 +19,48 @@ import type {
   EmitIncidentRecord,
   RacePassRecord,
   RaceResultRecord,
+  RaceRunResultRecord,
   StorageBackend,
 } from "../storage/types.ts";
-import type { EmitStation, Race, Starter, Timer } from "../types.ts";
+import type { EmitStation, Group, Race, Starter, Timer } from "../types.ts";
+import {
+  type CalendarDateParts,
+  computeIdealAthleteResult,
+  raceCalendarDates,
+  resolveLocalClockOrIsoNs,
+  resolveRaceRunWindows,
+  toRaceZonedDateTime,
+} from "./ideal.ts";
 import type { LiveEventBus, LivePassEvent } from "./live_bus.ts";
 import { reduceRaceStateFromStorage } from "./reduce_race.ts";
-import { fallbackNsFromRawEmit } from "./signal_event.ts";
+import { canonicalEmitId, fallbackNsFromRawEmit } from "./signal_event.ts";
 
-export interface CalendarDateParts {
-  year: number;
-  month: number;
-  day: number;
-}
-
-const toZonedDateTime = (
-  val:
-    | Temporal.ZonedDateTime
-    | Temporal.ZonedDateTimeLike
-    | string
-    | undefined,
-  timeZone: string,
-): Temporal.ZonedDateTime => {
-  if (!val) {
-    throw new Error("Missing ZonedDateTime value");
-  }
-  if (val instanceof Temporal.ZonedDateTime) {
-    return val.withTimeZone(timeZone);
-  }
-  if (typeof val === "string") {
-    return Temporal.ZonedDateTime.from(val).withTimeZone(timeZone);
-  }
-  return Temporal.ZonedDateTime.from({
-    ...val,
-    timeZone: val.timeZone ?? timeZone,
-  }).withTimeZone(timeZone);
-};
-
-export const raceCalendarDates = (race: Race): CalendarDateParts[] => {
-  const timeZone = race.active?.timeZone || "Europe/Oslo";
-  const fromDate = toZonedDateTime(race.active.from, timeZone).toPlainDate();
-  const untilDate = race.active.until
-    ? toZonedDateTime(race.active.until, timeZone).toPlainDate()
-    : fromDate;
-
-  if (Temporal.PlainDate.compare(untilDate, fromDate) < 0) {
-    return [{
-      year: fromDate.year,
-      month: fromDate.month,
-      day: fromDate.day,
-    }];
-  }
-
-  const dates: CalendarDateParts[] = [];
-  let cursor = fromDate;
-  let guard = 0;
-  while (Temporal.PlainDate.compare(cursor, untilDate) <= 0 && guard < 3650) {
-    dates.push({
-      year: cursor.year,
-      month: cursor.month,
-      day: cursor.day,
-    });
-    cursor = cursor.add({ days: 1 });
-    guard += 1;
-  }
-  return dates;
-};
-
-const plainTimeRegex =
-  /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?$/;
-
-interface CachedRaceWindow {
-  key: string;
-  timeZone: string;
-  fromNs: bigint;
-  untilNs: bigint;
-  dates: CalendarDateParts[];
-}
-
-const raceWindowCache = new WeakMap<Race, CachedRaceWindow>();
-
-const getRaceWindowCached = (race: Race): CachedRaceWindow => {
-  const timeZone = race.active.timeZone || "Europe/Oslo";
-  const fromKey = String(race.active?.from ?? "");
-  const untilKey = String(race.active?.until ?? "");
-  const key = `${timeZone}\0${fromKey}\0${untilKey}`;
-  const existing = raceWindowCache.get(race);
-  if (existing && existing.key === key) {
-    return existing;
-  }
-  const fromZdt = toZonedDateTime(race.active.from, timeZone);
-  const untilZdt = race.active.until
-    ? toZonedDateTime(race.active.until, timeZone)
-    : fromZdt;
-  const dates = raceCalendarDates(race);
-  const entry: CachedRaceWindow = {
-    key,
-    timeZone,
-    fromNs: fromZdt.epochNanoseconds,
-    untilNs: untilZdt.epochNanoseconds,
-    dates: dates.length > 0
-      ? dates
-      : [{ year: fromZdt.year, month: fromZdt.month, day: fromZdt.day }],
-  };
-  raceWindowCache.set(race, entry);
-  return entry;
-};
+export { type CalendarDateParts, raceCalendarDates };
 
 export const computePlannedStartNs = (
   race: Race,
   athlete: Starter,
 ): bigint | null => {
   const trimmed = athlete.startplanned?.trim();
-  if (!trimmed) return null;
-
-  try {
-    const timeZone = race.active.timeZone || "Europe/Oslo";
-
-    // Full ZonedDateTime / Instant / PlainDateTime strings
-    if (
-      trimmed.includes("[") ||
-      trimmed.includes("T") ||
-      /^\d{4}-\d{2}-\d{2}/.test(trimmed)
-    ) {
-      if (trimmed.includes("[")) {
-        return Temporal.ZonedDateTime.from(trimmed)
-          .withTimeZone(timeZone)
-          .epochNanoseconds;
-      }
-      const normalized = trimmed.replace(" ", "T");
-      if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(normalized)) {
-        return Temporal.Instant.from(normalized).epochNanoseconds;
-      }
-      return Temporal.PlainDateTime.from(normalized)
-        .toZonedDateTime(timeZone)
-        .epochNanoseconds;
-    }
-
-    // Fast path for standard HH:MM[:SS[.frac]] PlainTime strings
-    const win = getRaceWindowCached(race);
-    const tm = plainTimeRegex.exec(trimmed);
-    let candidates: bigint[];
-    if (tm) {
-      const hour = Number(tm[1]);
-      const minute = Number(tm[2]);
-      const second = tm[3] ? Number(tm[3]) : 0;
-      const fracStr = tm[4] ? tm[4].padEnd(9, "0") : "";
-      const ms = fracStr ? Number(fracStr.slice(0, 3)) : 0;
-      const extraNs = fracStr ? BigInt(fracStr.slice(3)) : 0n;
-      candidates = [];
-      for (const { year, month, day } of win.dates) {
-        const ns = localDateTimeToEpochNs(
-          year,
-          month,
-          day,
-          hour,
-          minute,
-          second,
-          ms,
-          timeZone,
-          extraNs,
-        );
-        if (ns === null) return null;
-        candidates.push(ns);
-      }
-    } else {
-      const plainTime = Temporal.PlainTime.from(trimmed);
-      candidates = win.dates.map(({ year, month, day }) =>
-        Temporal.PlainDate.from({ year, month, day }).toZonedDateTime({
-          timeZone,
-          plainTime,
-        }).epochNanoseconds
-      );
-    }
-
-    if (win.untilNs > win.fromNs) {
-      const inWindow = candidates.find(
-        (ns) => ns >= win.fromNs && ns <= win.untilNs,
-      );
-      if (inWindow !== undefined) {
-        return inWindow;
-      }
-    }
-
-    const atOrAfterFrom = candidates.find((ns) => ns >= win.fromNs);
-    if (atOrAfterFrom !== undefined) {
-      return atOrAfterFrom;
-    }
-
-    return candidates[0] ?? null;
-  } catch {
-    return null;
+  if (trimmed) {
+    return resolveLocalClockOrIsoNs(trimmed, race);
   }
+  if (race.startType === "mass") {
+    const firstRunStart = race.runs?.[0]?.start?.trim();
+    if (firstRunStart) {
+      const resolved = resolveLocalClockOrIsoNs(firstRunStart, race);
+      if (resolved !== null) return resolved;
+    }
+    if (race.active?.from) {
+      try {
+        const timeZone = race.active.timeZone || "Europe/Oslo";
+        return toRaceZonedDateTime(race.active.from, timeZone).epochNanoseconds;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
 };
 
 export const resolveStartNs = (
@@ -270,28 +120,10 @@ const findMatchingTimer = (race: Race, timerId: string): Timer | undefined => {
   });
 };
 
-export const computeAthleteResult = ({
-  race,
-  athlete,
-  signals,
-  nowIso,
-}: {
-  race: Race;
-  athlete: Starter;
-  signals: TimeSignal[];
-  nowIso?: string;
-}): RaceResultRecord => {
-  const sorted = [...signals].sort((a, b) =>
-    a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0
-  );
-
-  const { startNs, startSource } = resolveStartNs(race, athlete);
-  const afterStart = startNs !== null
-    ? sorted.filter((s) => s.ns > startNs)
-    : sorted;
-
-  const group = (race.groups ?? []).find((g) => g.name === athlete.group);
-
+const buildFinishTimerIdSet = (
+  race: Race,
+  group: Group | undefined,
+): Set<string> => {
   const finishTimerIds = new Set<string>(["finish"]);
   for (const t of race.timers ?? []) {
     if (t.role === "finish") {
@@ -318,7 +150,25 @@ export const computeAthleteResult = ({
       }
     }
   }
+  return finishTimerIds;
+};
 
+const evaluateStandardRunPasses = ({
+  group,
+  startNs,
+  afterStart,
+  finishTimerIds,
+}: {
+  group: Group | undefined;
+  startNs: bigint | null;
+  afterStart: TimeSignal[];
+  finishTimerIds: Set<string>;
+}): {
+  passes: RacePassRecord[];
+  finishNs: bigint | null;
+  matchedFinishPass?: RacePassRecord;
+  firstFinishSignal?: TimeSignal;
+} => {
   const finishSignals = afterStart.filter(
     (s) =>
       finishTimerIds.has(s.timer) ||
@@ -470,12 +320,206 @@ export const computeAthleteResult = ({
   }
   const firstFinishSignal = finishSignals[0];
 
-  let finishNs: bigint | null = matchedFinishPass?.ns !== undefined
+  const finishNs: bigint | null = matchedFinishPass?.ns !== undefined
     ? matchedFinishPass.ns
     : groupHasFinishSpec
     ? null
     : firstFinishSignal?.ns ?? null;
 
+  return {
+    passes,
+    finishNs,
+    matchedFinishPass,
+    firstFinishSignal,
+  };
+};
+
+export const computeAthleteResult = ({
+  race,
+  athlete,
+  signals,
+  nowIso,
+}: {
+  race: Race;
+  athlete: Starter;
+  signals: TimeSignal[];
+  nowIso?: string;
+}): RaceResultRecord => {
+  const sorted = [...signals].sort((a, b) =>
+    a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0
+  );
+
+  const { startNs, startSource } = resolveStartNs(race, athlete);
+
+  if (race.competition === "ideal") {
+    return computeIdealAthleteResult({
+      race,
+      athlete,
+      signals: sorted,
+      startNs,
+      startSource,
+      nowIso,
+    });
+  }
+
+  const group = (race.groups ?? []).find((g) => g.name === athlete.group);
+  const finishTimerIds = buildFinishTimerIdSet(race, group);
+  const windows = (race.runs?.length ?? 0) > 0 ? resolveRaceRunWindows(race) : [];
+
+  if (windows.length >= 2) {
+    const runRecords: RaceRunResultRecord[] = [];
+    for (let k = 0; k < windows.length; k++) {
+      const w = windows[k];
+      let runStartNs = w.startNs;
+      if (k === 0) {
+        if (race.startType !== "mass") {
+          if (startNs !== null) runStartNs = startNs;
+        } else if (athlete.start !== undefined && athlete.start !== null) {
+          const gateStart = BigInt(athlete.start);
+          if (gateStart < w.endNs) runStartNs = gateStart;
+        }
+      }
+
+      const windowSignals = sorted.filter((s) =>
+        (w.minElapsedNs > 0n
+          ? s.ns - runStartNs >= w.minElapsedNs
+          : s.ns > runStartNs) &&
+        s.ns <= w.endNs
+      );
+
+      const evaluated = evaluateStandardRunPasses({
+        group,
+        startNs: runStartNs,
+        afterStart: windowSignals,
+        finishTimerIds,
+      });
+
+      const runLabel = w.label ?? `Run ${w.run}`;
+      const runPasses: RacePassRecord[] = evaluated.passes.length > 0
+        ? evaluated.passes
+        : evaluated.firstFinishSignal
+        ? [{
+          ...(evaluated.firstFinishSignal.id
+            ? { id: evaluated.firstFinishSignal.id }
+            : {}),
+          name: runLabel,
+          role: "finish",
+          timer: evaluated.firstFinishSignal.timer,
+          tag: evaluated.firstFinishSignal.tag,
+          ns: evaluated.firstFinishSignal.ns,
+          elapsedIso: evaluated.firstFinishSignal.ns > runStartNs
+            ? formatIsoDurationNs(evaluated.firstFinishSignal.ns - runStartNs)
+            : null,
+        }]
+        : [];
+
+      const runUsedNs = evaluated.finishNs !== null && evaluated.finishNs > runStartNs
+        ? evaluated.finishNs - runStartNs
+        : null;
+      const runTimer = evaluated.matchedFinishPass?.timer ??
+        evaluated.firstFinishSignal?.timer;
+      const runTag = evaluated.matchedFinishPass?.tag ??
+        evaluated.firstFinishSignal?.tag;
+
+      runRecords.push({
+        run: w.run,
+        label: runLabel,
+        startNs: runStartNs,
+        finishNs: evaluated.finishNs,
+        usedNs: runUsedNs,
+        usedDurationIso: runUsedNs !== null
+          ? formatIsoDurationNs(runUsedNs)
+          : null,
+        ...(runTimer !== undefined ? { timer: runTimer } : {}),
+        ...(runTag !== undefined ? { tag: runTag } : {}),
+        passes: runPasses,
+      });
+    }
+
+    const flattenedPasses: RacePassRecord[] = [];
+    for (const rr of runRecords) {
+      const labelPrefix = rr.label ?? `Run ${rr.run}`;
+      for (const p of rr.passes) {
+        flattenedPasses.push({
+          ...p,
+          name: p.name === labelPrefix ? p.name : `${labelPrefix} · ${p.name}`,
+        });
+      }
+    }
+
+    const overallStartNs = runRecords[0].startNs;
+    const overallStartSource: RaceResultRecord["startSource"] =
+      overallStartNs === startNs ? startSource : "planned";
+    const allFinished = runRecords.every(
+      (r) => r.finishNs !== null && r.usedNs !== null,
+    );
+    const anyStarted = startNs !== null ||
+      runRecords.some(
+        (r) => r.finishNs !== null || r.passes.some((p) => p.ns !== undefined),
+      );
+
+    let finishNs: bigint | null = null;
+    let usedNs: bigint | null = null;
+    let usedDurationIso: string | null = null;
+    let status: RaceResultRecord["status"] = "UNKNOWN";
+
+    if (athlete.status) {
+      status = athlete.status;
+    } else if (allFinished) {
+      finishNs = runRecords[runRecords.length - 1].finishNs;
+      usedNs = runRecords.reduce((sum, r) => sum + (r.usedNs ?? 0n), 0n);
+      usedDurationIso = formatIsoDurationNs(usedNs);
+      status = "FIN";
+    } else if (anyStarted) {
+      status = "STARTED";
+    }
+
+    const record: RaceResultRecord = {
+      raceId: race.id,
+      athleteId: athlete.id,
+      startNs: overallStartNs,
+      startSource: overallStartSource,
+      finishNs,
+      usedNs,
+      usedDurationIso,
+      status,
+      passes: flattenedPasses,
+      runs: runRecords,
+      updatedAt: nowIso ?? Temporal.Now.instant().toString(),
+    };
+    if (athlete.bib !== undefined) {
+      record.bib = athlete.bib;
+    }
+    return record;
+  }
+
+  const w1 = windows[0];
+  let afterStart: TimeSignal[];
+  if (w1) {
+    afterStart = sorted.filter((s) => {
+      if (startNs !== null) {
+        const afterMin = w1.minElapsedNs > 0n
+          ? s.ns - startNs >= w1.minElapsedNs
+          : s.ns > startNs;
+        if (!afterMin) return false;
+      }
+      if (w1.hasExplicitEnd && s.ns > w1.endNs) return false;
+      return true;
+    });
+  } else {
+    afterStart = startNs !== null
+      ? sorted.filter((s) => s.ns > startNs)
+      : sorted;
+  }
+
+  const evaluated = evaluateStandardRunPasses({
+    group,
+    startNs,
+    afterStart,
+    finishTimerIds,
+  });
+
+  let finishNs = evaluated.finishNs;
   let usedNs: bigint | null = null;
   let usedDurationIso: string | null = null;
   let status: RaceResultRecord["status"] = "UNKNOWN";
@@ -500,7 +544,7 @@ export const computeAthleteResult = ({
     usedNs,
     usedDurationIso,
     status,
-    passes,
+    passes: evaluated.passes,
     updatedAt: nowIso ?? Temporal.Now.instant().toString(),
   };
 
@@ -613,9 +657,9 @@ export const isSignalWithinRaceDates = (
   if (!race.active?.from) return true;
   try {
     const timeZone = race.active.timeZone || "Europe/Oslo";
-    const fromDate = toZonedDateTime(race.active.from, timeZone).toPlainDate();
+    const fromDate = toRaceZonedDateTime(race.active.from, timeZone).toPlainDate();
     const untilDate = race.active.until
-      ? toZonedDateTime(race.active.until, timeZone).toPlainDate()
+      ? toRaceZonedDateTime(race.active.until, timeZone).toPlainDate()
       : fromDate;
     const endDate = Temporal.PlainDate.compare(untilDate, fromDate) >= 0
       ? untilDate
@@ -710,6 +754,9 @@ export const processIncidentIntoSignals = async ({
         await storage.saveRaceResult(result);
         results.push(result);
 
+        if (race.competition === "ideal" && !result.ideal) {
+          continue;
+        }
         const matchingPass = result.passes.find(
           (p) =>
             p.ns === tagSignal.ns &&
@@ -796,108 +843,85 @@ export const recomputeRaceResults = async (
 export const listLivePassEventsFromStorage = async (
   race: Race,
   storage: StorageBackend,
+  opts: { includeUnpaired?: boolean } = {},
 ): Promise<LivePassEvent[]> => {
   const timeZone = race.active.timeZone || "Europe/Oslo";
-  const dates = raceCalendarDates(race);
-  const serials = emitTimerSerials(race);
-  const tagBearers = await buildTagBearerLookup(storage, race.id);
+  const [reduced, tagSignals] = await Promise.all([
+    reduceRaceStateFromStorage(race, storage, {
+      includeLiveEvents: true,
+      includeUnpairedIdeal: opts.includeUnpaired,
+    }),
+    storage.listRaceTagSignals(race.id),
+  ]);
 
-  // Collect all post-start candidate signals per athlete so we only emit valid
-  // race passes (ignoring post-finish wandering, non-group stations, and dual-chip dupes).
-  const rawEntries: {
-    athlete: Starter;
-    emit: EmitTagMessage;
-    sig: TimeSignal;
-    timer?: Timer;
-  }[] = [];
-  const signalsByAthlete = new Map<string, TimeSignal[]>();
+  const sigByEventId = new Map<string, TimeSignal>();
+  const sigByNsTag = new Map<string, TimeSignal>();
+  for (const sig of tagSignals) {
+    const cleanId = canonicalEmitId(sig.id);
+    const evId = cleanId
+      ? `emit:${sig.timer}:${cleanId}`
+      : `emit:${sig.timer}:${sig.tag}:${sig.seq}`;
+    sigByEventId.set(evId, sig);
+    sigByNsTag.set(`${sig.ns}\0${sig.tag}`, sig);
+  }
 
-  for (const { year, month, day } of dates) {
-    for (const serial of serials) {
-      const timer = findMatchingTimer(race, String(serial));
-      const records = await storage.listIncidentsOfDay({
-        serial,
-        year,
-        month,
-        day,
-      });
+  return reduced.liveEvents.map((ev) => {
+    const ns = BigInt(ev.ns);
+    const baseEventId = ev.eventId.includes(":") && ev.athlete?.id &&
+        ev.eventId.endsWith(`:${ev.athlete.id}`)
+      ? ev.eventId.slice(0, ev.eventId.length - ev.athlete.id.length - 1)
+      : ev.eventId;
 
-      for (const rec of records) {
-        const emit = parseEmitText(rec.originalMessage);
-        if (emit.B !== "M") continue;
-        const tagEmit = emit as EmitTagMessage;
-        const sig = tagSignalFromEmit(tagEmit, timeZone);
-        if (!sig) continue;
-
-        const athletes = tagBearers.get(sig.tag) ?? [];
-        for (const athlete of athletes) {
-          rawEntries.push({ athlete, emit: tagEmit, sig, timer });
-          const list = signalsByAthlete.get(athlete.id) ?? [];
-          list.push(sig);
-          signalsByAthlete.set(athlete.id, list);
+    let sigMatch = sigByEventId.get(baseEventId);
+    if (!sigMatch) {
+      for (const tag of ev.athlete.tags ?? []) {
+        const found = sigByNsTag.get(`${ns}\0${tag}`);
+        if (found) {
+          sigMatch = found;
+          break;
         }
       }
     }
-  }
 
-  // Compute valid passes per athlete
-  const validPassLookup = new Map<string, Map<string, { name: string; role: string }>>();
-  const hasGroupTimersSet = new Set<string>();
-  for (const [athleteId, sigs] of signalsByAthlete) {
-    const sampleEntry = rawEntries.find((e) => e.athlete.id === athleteId);
-    if (!sampleEntry) continue;
-    const athlete = sampleEntry.athlete;
-    const groupTimers = (race.groups ?? []).find((g) => g.name === athlete.group)
-      ?.timers ?? [];
-    if (groupTimers.length === 0) continue;
-    hasGroupTimersSet.add(athleteId);
+    const cleanSigId = canonicalEmitId(sigMatch?.id ?? "");
+    const rawNumericId = /^\d+$/.test(cleanSigId)
+      ? Number(cleanSigId)
+      : (() => {
+        const parts = baseEventId.split(":");
+        const tail = parts[parts.length - 1] ?? "";
+        return /^\d+$/.test(tail) ? Number(tail) : 0;
+      })();
 
-    const res = computeAthleteResult({ race, athlete, signals: sigs });
-    const passMap = new Map<string, { name: string; role: string }>();
-    for (const p of res.passes) {
-      if (p.ns !== undefined && p.timer !== undefined) {
-        passMap.set(`${normalizeTimerId(p.timer)}:${p.ns}`, {
-          name: p.name,
-          role: p.role,
-        });
-      }
-    }
-    validPassLookup.set(athleteId, passMap);
-  }
+    const transponderNum = sigMatch && /^\d+$/.test(sigMatch.tag)
+      ? Number(sigMatch.tag)
+      : (() => {
+        const firstTag = ev.athlete.tags?.[0];
+        return firstTag && /^\d+$/.test(firstTag) ? Number(firstTag) : null;
+      })();
 
-  const events: LivePassEvent[] = [];
-  for (const { athlete, emit: tagEmit, sig, timer } of rawEntries) {
-    let effectiveTimer = timer;
-    if (hasGroupTimersSet.has(athlete.id)) {
-      const matched = validPassLookup
-        .get(athlete.id)
-        ?.get(`${normalizeTimerId(sig.timer)}:${sig.ns}`);
-      if (!matched) continue;
-      effectiveTimer = {
-        id: normalizeTimerId(sig.timer),
-        type: "emit",
-        name: matched.name,
-        role: matched.role as "finish" | "start" | "pass",
-        via: emitBaseV1,
-      };
-    }
-
-    const ev = buildLivePassEvent({
-      race,
-      athlete,
-      emit: tagEmit,
-      signal: sig,
-      timer: effectiveTimer,
-    });
-    if (ev) {
-      events.push(ev);
-    }
-  }
-
-  events.sort((a, b) =>
-    a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : a.eventId.localeCompare(b.eventId)
-  );
-  return events;
+    return {
+      raceId: race.id,
+      eventId: ev.eventId,
+      ns,
+      payload: {
+        MessageType: "TagPassMessage",
+        Id: Number.isSafeInteger(rawNumericId) ? rawNumericId : 0,
+        UnitId: ev.UnitId,
+        PostCode: sigMatch?.code ?? 0,
+        IncidentNumber: sigMatch ? Number(sigMatch.seq) : ev.IncidentNumber,
+        TransponderNumber: transponderNum,
+        IncidentTimeStamp: ev.IncidentTimeStamp,
+        time: formatZdtIsoNs(ns, timeZone),
+        used: ev.used,
+        station: {
+          id: ev.station.id,
+          name: ev.station.name,
+          role: ev.station.role,
+        },
+        athlete: ev.athlete,
+      },
+    };
+  });
 };
 
 /**

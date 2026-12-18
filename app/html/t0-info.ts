@@ -241,7 +241,30 @@ export class T0Info extends LitElement {
     const venue = race.where?.venue?.name?.trim() || "";
     const athletes = race.athletes ?? [];
     const groups = race.groups ?? [];
+    const runs = race.runs ?? [];
     const timers = (race.timers ?? []) as Partial<EmitStation>[];
+
+    const competitionText = (() => {
+      switch (race.competition) {
+        case "ideal":
+          return t("info.competitionIdeal", lang);
+        case "standard":
+          return t("info.competitionStandard", lang);
+        default:
+          return "";
+      }
+    })();
+
+    const startTypeText = (() => {
+      switch (race.startType) {
+        case "mass":
+          return t("info.startMass", lang);
+        case "individual":
+          return t("info.startIndividual", lang);
+        default:
+          return "";
+      }
+    })();
 
     const resolvedLinks: RaceLink[] = Array.isArray(race.links)
       ? race.links
@@ -275,7 +298,39 @@ export class T0Info extends LitElement {
                 String(race.categories.length),
               )
               : null}
+            ${competitionText
+              ? detailRow(t("info.competition", lang), competitionText)
+              : null}
+            ${startTypeText
+              ? detailRow(t("info.startType", lang), startTypeText)
+              : null}
           </dl>
+
+          ${runs.length > 0
+            ? html`
+              <div class="t0-info-sublist">
+                <span class="text-xs text-muted-foreground font-medium">
+                  ${t("info.runs", lang)}
+                </span>
+                ${runs.map((r) => {
+                  const windowParts = [
+                    r.start,
+                    r.durationMinutes !== undefined
+                      ? `${r.durationMinutes} min`
+                      : r.end ?? "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return html`
+                    <div class="t0-info-course-row text-sm">
+                      <strong class="mono text-xs">${r.label || `Run ${r.run}`}</strong>
+                      <span class="mono text-xs text-muted-foreground">${windowParts}</span>
+                    </div>
+                  `;
+                })}
+              </div>
+            `
+            : null}
 
           ${groups.length > 0
             ? html`

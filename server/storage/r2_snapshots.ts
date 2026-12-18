@@ -5,6 +5,10 @@ import type { TimeSignal } from "../kv/time_signal.ts";
 import {
   listLivePassEventsFromStorage,
 } from "../timing/engine.ts";
+import {
+  getPairedIdealAthleteIds,
+  redactResultForPublicIdeal,
+} from "../timing/ideal.ts";
 import { reduceRaceStateFromStorage } from "../timing/reduce_race.ts";
 import type { Race, SignalChunk } from "../types.ts";
 import {
@@ -12,7 +16,11 @@ import {
   rawEmitChunkKey,
   signalChunkKey,
 } from "./signal_chunks.ts";
-import type { RaceResultRecord, StorageBackend } from "./types.ts";
+import type {
+  RacePassRecord,
+  RaceResultRecord,
+  StorageBackend,
+} from "./types.ts";
 
 export interface R2HttpMetadata {
   contentType?: string;
@@ -103,15 +111,40 @@ export const buildRaceTimesNdjson = async (
   const storedResultsByAthlete = new Map<string, RaceResultRecord>(
     storedResults.map((r) => [r.athleteId, r]),
   );
+  const pairedIds = race.competition === "ideal"
+    ? getPairedIdealAthleteIds(race, reduced)
+    : new Set<string>();
+
+  const mapPass = (p: RacePassRecord) => ({
+    ...(p.id !== undefined ? { id: p.id } : {}),
+    name: p.name,
+    role: p.role,
+    ...(p.rule !== undefined ? { rule: p.rule } : {}),
+    ...(p.km !== undefined ? { km: p.km } : {}),
+    ...(p.ns !== undefined
+      ? {
+        pass: {
+          timer: p.timer ?? "",
+          tag: p.tag ?? "",
+          ns: p.ns,
+          z: formatZdtIsoNs(p.ns, timeZone),
+        },
+      }
+      : {}),
+    elapsed: p.elapsedIso,
+  });
 
   const lines: string[] = [];
   for (const athlete of athletes) {
     const activeCount = reduced.activeSignalCountByAthleteId.get(athlete.id) ?? 0;
     const touched = reduced.touchedAthleteIds.has(athlete.id);
     const stored = storedResultsByAthlete.get(athlete.id);
-    const result = activeCount > 0 || touched || !stored
+    const rawResult = activeCount > 0 || touched || !stored
       ? reduced.resultsByAthleteId.get(athlete.id)!
       : stored;
+    const result = race.competition === "ideal"
+      ? redactResultForPublicIdeal(rawResult, pairedIds)
+      : rawResult;
 
     const start = result.startNs !== null
       ? formatZdtIsoNs(result.startNs, timeZone)
@@ -120,24 +153,19 @@ export const buildRaceTimesNdjson = async (
       ? formatZdtIsoNs(result.finishNs, timeZone)
       : null;
 
-    const passes = result.passes.map((p) => ({
-      ...(p.id !== undefined ? { id: p.id } : {}),
-      name: p.name,
-      role: p.role,
-      ...(p.rule !== undefined ? { rule: p.rule } : {}),
-      ...(p.km !== undefined ? { km: p.km } : {}),
-      ...(p.ns !== undefined
-        ? {
-          pass: {
-            timer: p.timer ?? "",
-            tag: p.tag ?? "",
-            ns: p.ns,
-            z: formatZdtIsoNs(p.ns, timeZone),
-          },
-        }
-        : {}),
-      elapsed: p.elapsedIso,
-    }));
+    const passes = result.passes.map(mapPass);
+    const runs = result.runs
+      ? result.runs.map((r) => ({
+        run: r.run,
+        ...(r.label !== undefined ? { label: r.label } : {}),
+        start: formatZdtIsoNs(r.startNs, timeZone),
+        finish: r.finishNs !== null ? formatZdtIsoNs(r.finishNs, timeZone) : null,
+        used: r.usedDurationIso,
+        ...(r.timer !== undefined ? { timer: r.timer } : {}),
+        ...(r.tag !== undefined ? { tag: r.tag } : {}),
+        passes: r.passes.map(mapPass),
+      }))
+      : undefined;
 
     lines.push(
       stringify({
@@ -148,6 +176,8 @@ export const buildRaceTimesNdjson = async (
         finish,
         used: result.usedDurationIso,
         passes,
+        ...(runs !== undefined ? { runs } : {}),
+        ...(result.ideal !== undefined ? { ideal: result.ideal } : {}),
       }),
     );
   }
@@ -197,27 +227,35 @@ export const publishRaceSnapshots = async (
       const key = raceSnapshotKey(race.id, kind);
       let body = "";
 
-      if (kind === "meta") {
-        const chunks = publishedChunks ??
-          (await storage.listRaceSignalChunks(race.id));
-        const raceWithChunks: Race = chunks.length > 0
-          ? { ...race, signalChunks: chunks }
-          : race;
-        body = stringify({ race: raceWithChunks });
-      } else if (kind === "startlist") {
-        const starters = await storage.listRaceAthletes(race.id);
-        body = starters.length > 0
-          ? starters.map((s) => stringify(s)).join("\n") + "\n"
-          : "";
-      } else if (kind === "times") {
-        body = await buildRaceTimesNdjson(race, storage);
-      } else if (kind === "live") {
-        const events = await listLivePassEventsFromStorage(race, storage);
-        body = events.length > 0
-          ? events.map((ev) =>
-            stringify({ ...ev.payload, eventId: ev.eventId })
-          ).join("\n") + "\n"
-          : "";
+      switch (kind) {
+        case "meta": {
+          const chunks = publishedChunks ??
+            (await storage.listRaceSignalChunks(race.id));
+          const raceWithChunks: Race = chunks.length > 0
+            ? { ...race, signalChunks: chunks }
+            : race;
+          body = stringify({ race: raceWithChunks });
+          break;
+        }
+        case "startlist": {
+          const starters = await storage.listRaceAthletes(race.id);
+          body = starters.length > 0
+            ? starters.map((s) => stringify(s)).join("\n") + "\n"
+            : "";
+          break;
+        }
+        case "times":
+          body = await buildRaceTimesNdjson(race, storage);
+          break;
+        case "live": {
+          const events = await listLivePassEventsFromStorage(race, storage);
+          body = events.length > 0
+            ? events.map((ev) =>
+              stringify({ ...ev.payload, eventId: ev.eventId })
+            ).join("\n") + "\n"
+            : "";
+          break;
+        }
       }
 
       await bucket.put(key, body, {

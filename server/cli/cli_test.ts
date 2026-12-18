@@ -1381,6 +1381,56 @@ test("race_config CLI inspects, dry-runs, updates SQLite, and syncs remote D1 + 
     assert.ok(schemaObj.properties.timing.properties.resolution.enum.includes(1_000_000_000));
     assertExists(schemaObj.properties.fis.properties.td);
 
+    // 5b. Schema exposes competition, startType, runs, timing.minElapsedSeconds, timing.bucketResolutionMs
+    const schemaRecord = schemaObj.properties as Record<string, unknown>;
+    assertExists(schemaRecord.competition);
+    assertExists(schemaRecord.startType);
+    assertExists(schemaRecord.runs);
+    const timingProps = (schemaRecord.timing as { properties: Record<string, unknown> }).properties;
+    assertExists(timingProps.minElapsedSeconds);
+    assertExists(timingProps.bucketResolutionMs);
+
+    // 5c. Configure Ideal-time fields via dot-path & JSON --set flags
+    const idealCfgRes = await runRaceConfig(
+      parseRaceConfigArgs([
+        "race-cfg-1",
+        "--sqlite",
+        dbPath,
+        "--set",
+        "competition=ideal",
+        "--set",
+        "startType=mass",
+        "--set",
+        'runs=[{"run":1,"label":"Run 1","start":"18:15:00","durationMinutes":14},{"run":2,"label":"Run 2","start":"18:35:00","durationMinutes":14}]',
+        "--set",
+        "timing.minElapsedSeconds=2",
+        "--set",
+        "timing.bucketResolutionMs=1000",
+      ]),
+      { log: () => {} },
+    );
+    assertEquals(idealCfgRes.changed, true);
+    const verifyIdealStorage = new SqliteStorage(dbPath);
+    const idealRace = await verifyIdealStorage.getRace("race-cfg-1");
+    assertEquals(idealRace?.competition, "ideal");
+    assertEquals(idealRace?.startType, "mass");
+    assertEquals(idealRace?.runs?.length, 2);
+    assertEquals(idealRace?.timing?.minElapsedSeconds, 2);
+    assertEquals(idealRace?.timing?.bucketResolutionMs, 1000);
+    await verifyIdealStorage.close();
+
+    // Clean up ideal fields before step 6
+    await runRaceConfig(
+      parseRaceConfigArgs([
+        "race-cfg-1",
+        "--sqlite",
+        dbPath,
+        "--set",
+        '{"competition":null,"startType":null,"runs":null,"timing":null}',
+      ]),
+      { log: () => {} },
+    );
+
     // 6. --set with JSON merge patch + --json output + --get (supports 1e9)
     const patchLogs: string[] = [];
     const patchRes = await runRaceConfig(

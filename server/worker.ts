@@ -92,7 +92,12 @@ export default {
 
       // Serve per-race snapshots directly from R2 when available (0 D1 reads)
       if (env.R2) {
-        root.get("/api/race/:id/signal/:name", async (c) => {
+        const isOperatorBypass = (c: Context): boolean => {
+          const op = c.req.query("operator");
+          return op === "1" || op === "true";
+        };
+        root.get("/api/race/:id/signal/:name", async (c, next) => {
+          if (isOperatorBypass(c)) return await next();
           const id = c.req.param("id");
           const name = c.req.param("name");
           if (!isValidRaceId(id) || !isValidSignalChunkName(name)) {
@@ -102,7 +107,8 @@ export default {
           // Do not fall through to full D1 rebuild on R2 miss (prevents unauthenticated DoS)
           return hit ?? c.json({ error: "Signal chunk not found" }, 404);
         });
-        root.get("/api/race/:id/raw/emit/:name", async (c) => {
+        root.get("/api/race/:id/raw/emit/:name", async (c, next) => {
+          if (isOperatorBypass(c)) return await next();
           const id = c.req.param("id");
           const name = c.req.param("name");
           if (!isValidRaceId(id) || !isValidRawEmitChunkName(name)) {
@@ -127,11 +133,12 @@ export default {
         root.get("/api/times/:raceid", async (c, next) => {
           const id = c.req.param("raceid");
           if (!isValidRaceId(id)) return c.json({ error: "Invalid race ID" }, 400);
-          if (c.req.query("athlete")) return await next();
+          if (c.req.query("athlete") || isOperatorBypass(c)) return await next();
           const hit = await serveR2Snapshot(c, env.R2, id, "times");
           return hit ?? await next();
         });
         root.get("/api/live/:id/snapshot", async (c, next) => {
+          if (isOperatorBypass(c)) return await next();
           const id = c.req.param("id");
           if (!isValidRaceId(id)) return c.json({ error: "Invalid race ID" }, 400);
           const hit = await serveR2Snapshot(c, env.R2, id, "live");

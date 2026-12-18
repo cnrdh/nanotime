@@ -793,4 +793,163 @@ describe("Race Setup API & Client Integration", () => {
     assert.equal(machine.signalLog.length, 1);
     machine.stop();
   });
+
+  it("validates competition, startType, runs, sibling timing preservation, POST /race, and R2 scrub on switch to ideal", async () => {
+    const { storage, orgA, race, app, cookies, patchRace, r2Writes } =
+      await createSetupHarness("completed");
+    race.public = true;
+    race.active = {
+      from: Temporal.ZonedDateTime.from("2026-04-20T18:00:00+02:00[Europe/Oslo]"),
+      until: Temporal.ZonedDateTime.from("2026-04-20T21:00:00+02:00[Europe/Oslo]"),
+      timeZone: "Europe/Oslo",
+    };
+    race.timers = [
+      { id: "870100044", serial: 870100044, type: "emit", name: "Mål", role: "finish", via: "emittiming", code: 248 },
+    ];
+    await storage.saveRace(race);
+    await storage.saveRaceAthlete(race.id, {
+      id: "ath-scrub",
+      bib: 201,
+      gn: "Unpaired",
+      fn: "Runner",
+      gender: "",
+      cat: "Idealtid",
+      tags: ["46"],
+      startplanned: "18:15:00",
+    });
+    await storage.saveRaceTagSignal({
+      raceId: race.id,
+      tag: "46",
+      timer: "870100044",
+      seq: 1n,
+      ns: Temporal.ZonedDateTime.from("2026-04-20T18:18:39.465+02:00[Europe/Oslo]").epochNanoseconds,
+      id: "emit:1",
+    });
+
+    // Validation 400 guards
+    const invalidPayloads: unknown[] = [
+      { competition: "relay" },
+      { startType: "wave" },
+      { competition: "ideal", runs: [{ run: 1, start: "18:15:00" }] },
+      { runs: [{ run: 2, start: "18:15:00" }] },
+      { runs: [{ run: 1, start: "18:20:00", end: "18:15:00" }] },
+      {
+        runs: [
+          { run: 1, start: "18:15:00", end: "18:40:00" },
+          { run: 2, start: "18:35:00", end: "18:50:00" },
+        ],
+      },
+      { runs: [{ run: 1, start: "18:15:00", durationMinutes: 0 }] },
+      { timing: { minElapsedSeconds: -1 } },
+      { timing: { bucketResolutionMs: 0 } },
+    ];
+    for (const payload of invalidPayloads) {
+      const bad = await patchRace(race.id, payload, { cookie: cookies.opA });
+      assert.equal(bad.status, 400, `Expected 400 for ${JSON.stringify(payload)}`);
+    }
+
+    // Valid Ideal PATCH + R2 signal scrub
+    r2Writes.length = 0;
+    const validIdeal = await patchRace(
+      race.id,
+      {
+        competition: "ideal",
+        startType: "mass",
+        runs: [
+          { run: 1, label: "Run 1", start: "18:15:00", durationMinutes: 14, minElapsedSeconds: 2 },
+          { run: 2, label: "Run 2", start: "18:35:00", durationMinutes: 14, minElapsedSeconds: 2 },
+        ],
+        timing: { resolution: 1000, minElapsedSeconds: 2, bucketResolutionMs: 1000 },
+      },
+      { cookie: cookies.opA },
+    );
+    assert.equal(validIdeal.status, 200);
+    const idealJson = (await validIdeal.json()) as { ok: boolean; race: Race };
+    assert.equal(idealJson.race.competition, "ideal");
+    assert.equal(idealJson.race.startType, "mass");
+    assert.equal(idealJson.race.runs?.length, 2);
+    // R2 snapshots rebuilt and unpaired Round 1 signal chunk scrubbed
+    assert.ok(r2Writes.includes(`v0/race/${race.id}/meta.json`));
+    assert.equal((await storage.listRaceSignalChunks(race.id, 0)).length, 0);
+
+    // Sibling timing preservation: patching resolution alone preserves minElapsedSeconds & bucketResolutionMs
+    const resOnly = await patchRace(
+      race.id,
+      { timing: { resolution: 100 } },
+      { cookie: cookies.opA },
+    );
+    assert.equal(resOnly.status, 200);
+    const afterResOnly = (await storage.getRace(race.id))!;
+    assert.equal(afterResOnly.timing?.resolution, 100);
+    assert.equal(afterResOnly.timing?.minElapsedSeconds, 2);
+    assert.equal(afterResOnly.timing?.bucketResolutionMs, 1000);
+
+    // Patching minElapsedSeconds alone preserves resolution & bucketResolutionMs
+    const minOnly = await patchRace(
+      race.id,
+      { timing: { minElapsedSeconds: 5 } },
+      { cookie: cookies.opA },
+    );
+    assert.equal(minOnly.status, 200);
+    const afterMinOnly = (await storage.getRace(race.id))!;
+    assert.equal(afterMinOnly.timing?.resolution, 100);
+    assert.equal(afterMinOnly.timing?.minElapsedSeconds, 5);
+    assert.equal(afterMinOnly.timing?.bucketResolutionMs, 1000);
+
+    // Null deletes optional keys
+    const clearPatch = await patchRace(
+      race.id,
+      { competition: null, startType: null, runs: null, timing: { minElapsedSeconds: null } },
+      { cookie: cookies.opA },
+    );
+    assert.equal(clearPatch.status, 200);
+    const afterClear = (await storage.getRace(race.id))!;
+    assert.equal(afterClear.competition, undefined);
+    assert.equal(afterClear.startType, undefined);
+    assert.equal(afterClear.runs, undefined);
+    assert.equal(afterClear.timing?.minElapsedSeconds, undefined);
+    assert.equal(afterClear.timing?.resolution, 100);
+
+    // POST /api/race accepts optional competition/startType/runs and rejects ideal <2 runs
+    const postBad = await app.request("https://nanotime.app/api/race", {
+      method: "POST",
+      headers: {
+        cookie: cookies.opA,
+        origin: "https://nanotime.app",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Bad Ideal",
+        date: "2026-04-20",
+        orgId: orgA.id,
+        competition: "ideal",
+      }),
+    });
+    assert.equal(postBad.status, 400);
+
+    const postOk = await app.request("https://nanotime.app/api/race", {
+      method: "POST",
+      headers: {
+        cookie: cookies.opA,
+        origin: "https://nanotime.app",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Good Ideal",
+        date: "2026-04-20",
+        orgId: orgA.id,
+        competition: "ideal",
+        startType: "mass",
+        runs: [
+          { run: 1, start: "18:15:00", durationMinutes: 14 },
+          { run: 2, start: "18:35:00", durationMinutes: 14 },
+        ],
+      }),
+    });
+    assert.equal(postOk.status, 201);
+    const createdJson = (await postOk.json()) as { race: Race };
+    assert.equal(createdJson.race.competition, "ideal");
+    assert.equal(createdJson.race.startType, "mass");
+    assert.equal(createdJson.race.runs?.length, 2);
+  });
 });

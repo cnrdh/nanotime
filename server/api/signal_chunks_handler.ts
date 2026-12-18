@@ -9,10 +9,19 @@ import {
   appendLiveSignalChunk,
   buildRaceDualChunks,
   type BuiltDualChunk,
+  collectPairedIdealChunkPayload,
   getRaceLifecycleStatus,
   type SignalChunkFormat,
 } from "../storage/signal_chunks.ts";
 import type { StorageBackend } from "../storage/types.ts";
+import {
+  getPairedIdealAthleteIds,
+  getSelectedIdealEventIds,
+} from "../timing/ideal.ts";
+import {
+  type ReducedRaceState,
+  reduceRaceStateFromStorage,
+} from "../timing/reduce_race.ts";
 import type { Race, StarterStatusFlag } from "../types.ts";
 import {
   serializeTimeSignal,
@@ -58,6 +67,28 @@ export const invalidateDualChunkCache = (
   }
 };
 
+const isOperatorQueryRequested = (c: Context): boolean => {
+  const q = c.req.query("operator");
+  return q === "1" || q === "true";
+};
+
+const requireOperatorAccess = async (
+  c: Context,
+  race: Race,
+  authConfig: AuthConfig,
+  storage: StorageBackend,
+): Promise<void> => {
+  const user = await readSessionUser(c, authConfig, storage);
+  if (!user) {
+    throw new HTTPException(401, { message: "Authentication required" });
+  }
+  if (!(await canOperateRace(user, race, storage))) {
+    throw new HTTPException(403, {
+      message: "You do not have operator access to this race",
+    });
+  }
+};
+
 /**
  * Coalesced per-storage local-dev cache for `buildRaceDualChunks`.
  * Prevents N parallel `/signal/:name` requests (and `/chunks` -> `/signal/:name`
@@ -68,6 +99,7 @@ const getCachedRaceDualChunks = async (
   race: Race,
   storage: StorageBackend,
   format: SignalChunkFormat = "nte0",
+  visibility: "public" | "operator" = "public",
 ): Promise<BuiltDualChunk[]> => {
   let cache = dualChunkCacheByStorage.get(storage);
   if (!cache) {
@@ -75,13 +107,19 @@ const getCachedRaceDualChunks = async (
     dualChunkCacheByStorage.set(storage, cache);
   }
   const cursor = await storage.getRaceSignalCursor(race.id);
-  const key = `${race.id}:${format}`;
+  const key = `${race.id}:${format}:${visibility}`;
   const now = Date.now();
   const existing = cache.get(key);
   if (existing && existing.cursor === cursor && existing.expiresAt > now) {
     return await existing.promise;
   }
-  const promise = buildRaceDualChunks(race, storage, undefined, format);
+  const promise = buildRaceDualChunks(
+    race,
+    storage,
+    undefined,
+    format,
+    visibility,
+  );
   cache.set(key, {
     cursor,
     expiresAt: now + DUAL_CHUNK_CACHE_TTL_MS,
@@ -118,20 +156,31 @@ export const createSignalChunksHandler = (
       storage,
     );
 
+    const isOperatorQuery = isOperatorQueryRequested(c);
+    if (isOperatorQuery) {
+      await requireOperatorAccess(c, race, authConfig, storage);
+    }
+
     const afterParam = Number(c.req.query("after") ?? "0");
     const afterSeq = Number.isFinite(afterParam) && afterParam >= 0
       ? Math.floor(afterParam)
       : 0;
 
     const status = getRaceLifecycleStatus(race);
-    let chunks = await storage.listRaceSignalChunks(raceId, afterSeq);
+    const visibility: "public" | "operator" =
+      isOperatorQuery && race.competition === "ideal" ? "operator" : "public";
 
-    // Local dev fallback when race_signal_chunks hasn't been seeded yet
-    if (chunks.length === 0 && afterSeq === 0) {
-      const allStored = await storage.listRaceSignalChunks(raceId, 0);
-      if (allStored.length === 0) {
-        const built = await getCachedRaceDualChunks(race, storage, "nte0");
-        chunks = built.map((b) => ({
+    let chunks;
+    if (visibility === "operator") {
+      const built = await getCachedRaceDualChunks(
+        race,
+        storage,
+        "nte0",
+        "operator",
+      );
+      chunks = built
+        .filter((b) => b.seq > afterSeq)
+        .map((b) => ({
           seq: b.seq,
           name: b.signalName,
           lines: b.lines,
@@ -139,12 +188,37 @@ export const createSignalChunksHandler = (
           ...(b.untilNs ? { untilNs: b.untilNs } : {}),
           ...(b.rawName ? { raw: b.rawName } : {}),
         }));
+    } else {
+      chunks = await storage.listRaceSignalChunks(raceId, afterSeq);
+
+      // Local dev fallback when race_signal_chunks hasn't been seeded yet
+      if (chunks.length === 0 && afterSeq === 0) {
+        const allStored = await storage.listRaceSignalChunks(raceId, 0);
+        if (allStored.length === 0) {
+          const built = await getCachedRaceDualChunks(
+            race,
+            storage,
+            "nte0",
+            "public",
+          );
+          chunks = built.map((b) => ({
+            seq: b.seq,
+            name: b.signalName,
+            lines: b.lines,
+            ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+            ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+            ...(b.rawName ? { raw: b.rawName } : {}),
+          }));
+        }
       }
     }
 
+    if (isOperatorQuery) {
+      c.header("Vary", "Cookie");
+    }
     c.header(
       "Cache-Control",
-      !isRacePublic(race)
+      isOperatorQuery || !isRacePublic(race)
         ? "private, no-store"
         : status === "live"
         ? "no-store"
@@ -180,19 +254,35 @@ export const createSignalChunkNdjsonHandler = (
       storage,
     );
 
-    const storedChunks = await storage.listRaceSignalChunks(raceId, 0);
+    const isOperatorQuery = isOperatorQueryRequested(c);
+    if (isOperatorQuery) {
+      await requireOperatorAccess(c, race, authConfig, storage);
+    }
+
+    const visibility: "public" | "operator" =
+      isOperatorQuery && race.competition === "ideal" ? "operator" : "public";
+    const storedChunks = visibility === "public"
+      ? await storage.listRaceSignalChunks(raceId, 0)
+      : [];
     const storedMatch = storedChunks.find((ch) => ch.name === name);
-    // Reject unknown chunk names immediately on seeded races (prevents full rebuild DoS on 404s)
-    if (storedChunks.length > 0 && !storedMatch) {
+    // Reject unknown chunk names immediately on seeded public races (prevents full rebuild DoS on 404s)
+    if (visibility === "public" && storedChunks.length > 0 && !storedMatch) {
       throw new HTTPException(404, { message: "Signal chunk not found" });
     }
 
     const requestedFormat: SignalChunkFormat = name.endsWith(".ndjson")
       ? "ndjson"
       : "nte0";
-    const built = await getCachedRaceDualChunks(race, storage, requestedFormat);
+    const built = await getCachedRaceDualChunks(
+      race,
+      storage,
+      requestedFormat,
+      visibility,
+    );
     const match = built.find((chunk) => chunk.signalName === name) ??
-      (storedMatch ? built.find((chunk) => chunk.seq === storedMatch.seq) : undefined);
+      (visibility === "public" && storedMatch
+        ? built.find((chunk) => chunk.seq === storedMatch.seq)
+        : undefined);
     if (!match) {
       throw new HTTPException(404, { message: "Signal chunk not found" });
     }
@@ -204,7 +294,8 @@ export const createSignalChunkNdjsonHandler = (
       status: 200,
       headers: {
         "content-type": match.signalContentType,
-        "cache-control": !isRacePublic(race)
+        ...(isOperatorQuery ? { vary: "Cookie" } : {}),
+        "cache-control": isOperatorQuery || !isRacePublic(race)
           ? "private, no-store"
           : match.signalName === name
           ? "public, max-age=31536000, immutable"
@@ -235,23 +326,42 @@ export const createRawEmitChunkTextHandler = (
       storage,
     );
 
-    const storedChunks = await storage.listRaceSignalChunks(raceId, 0);
+    const isOperatorQuery = isOperatorQueryRequested(c);
+    if (isOperatorQuery) {
+      await requireOperatorAccess(c, race, authConfig, storage);
+    }
+
+    const visibility: "public" | "operator" =
+      isOperatorQuery && race.competition === "ideal" ? "operator" : "public";
+    const storedChunks = visibility === "public"
+      ? await storage.listRaceSignalChunks(raceId, 0)
+      : [];
     const storedMatch = storedChunks.find((ch) => ch.raw === name);
-    if (storedChunks.length > 0 && !storedMatch) {
+    if (visibility === "public" && storedChunks.length > 0 && !storedMatch) {
       throw new HTTPException(404, { message: "Raw Emit chunk not found" });
     }
 
-    const built = await getCachedRaceDualChunks(race, storage, "nte0");
+    const built = await getCachedRaceDualChunks(
+      race,
+      storage,
+      "nte0",
+      visibility,
+    );
     const match = built.find((chunk) => chunk.rawName === name) ??
-      (storedMatch ? built.find((chunk) => chunk.seq === storedMatch.seq) : undefined);
+      (visibility === "public" && storedMatch
+        ? built.find((chunk) => chunk.seq === storedMatch.seq)
+        : undefined);
     if (!match?.rawBody) {
       throw new HTTPException(404, { message: "Raw Emit chunk not found" });
     }
 
     c.header("Content-Type", "text/plain; charset=utf-8");
+    if (isOperatorQuery) {
+      c.header("Vary", "Cookie");
+    }
     c.header(
       "Cache-Control",
-      !isRacePublic(race)
+      isOperatorQuery || !isRacePublic(race)
         ? "private, no-store"
         : match.rawName === name
         ? "public, max-age=31536000, immutable"
@@ -562,20 +672,102 @@ export const createAppendSignalEventHandler = (
         });
     }
 
+    let reducedBefore: ReducedRaceState | null = null;
+    let pairedBefore: Set<string> | null = null;
+    if (r2 && isRacePublic(race) && race.competition === "ideal") {
+      reducedBefore = await reduceRaceStateFromStorage(race, storage, {
+        includeGates: true,
+        includeFinishPhotocells: true,
+        includeLiveEvents: false,
+      });
+      pairedBefore = getPairedIdealAthleteIds(race, reducedBefore);
+    }
+
     const { inserted } = await storage.saveRaceEvent(raceId, event);
+    if (inserted) {
+      invalidateDualChunkCache(storage, raceId);
+    }
     let chunk = null;
     if (inserted && r2 && isRacePublic(race)) {
-      chunk = await appendLiveSignalChunk(
-        race,
-        { events: [event] },
-        storage,
-        r2,
-      );
-      // Keep R2 meta, times, and live snapshots in sync so completed/cached races see operator edits
-      await publishRaceSnapshots(race, storage, r2, {
-        only: ["meta", "times", "live"],
-        persistManifest: false,
-      });
+      if (race.competition !== "ideal") {
+        chunk = await appendLiveSignalChunk(
+          race,
+          { events: [event] },
+          storage,
+          r2,
+        );
+        // Keep R2 meta, times, and live snapshots in sync so completed/cached races see operator edits
+        await publishRaceSnapshots(race, storage, r2, {
+          only: ["meta", "times", "live"],
+          persistManifest: false,
+        });
+      } else {
+        const reducedAfter = await reduceRaceStateFromStorage(race, storage, {
+          includeGates: true,
+          includeFinishPhotocells: true,
+          includeLiveEvents: false,
+        });
+        const pairedAfter = getPairedIdealAthleteIds(race, reducedAfter);
+        const beforeSet = pairedBefore ?? new Set<string>();
+
+        switch (event.op) {
+          case "pass": {
+            const newlyPairedIds = [...pairedAfter].filter(
+              (id) => !beforeSet.has(id),
+            );
+            if (newlyPairedIds.length > 0) {
+              const payload = await collectPairedIdealChunkPayload(
+                race,
+                storage,
+                reducedAfter,
+                newlyPairedIds,
+              );
+              chunk =
+                payload.rawEmitLines.length > 0 || payload.events.length > 0
+                  ? await appendLiveSignalChunk(race, payload, storage, r2)
+                  : null;
+            }
+            await publishRaceSnapshots(race, storage, r2, {
+              only: ["meta", "times", "live"],
+              persistManifest: false,
+            });
+            break;
+          }
+          case "void":
+          case "flag":
+          case "tag": {
+            const pairedChanged =
+              beforeSet.size !== pairedAfter.size ||
+              [...beforeSet].some((id) => !pairedAfter.has(id));
+            const touchedPairedOrPublic = event.op === "void"
+              ? (reducedBefore
+                ? getSelectedIdealEventIds(race, reducedBefore).has(event.target)
+                : false)
+              : (beforeSet.has(event.athleteId) ||
+                pairedAfter.has(event.athleteId));
+
+            if (pairedChanged || touchedPairedOrPublic) {
+              const snap = await publishRaceSnapshots(race, storage, r2, {
+                only: ["signal", "meta", "times", "live"],
+              });
+              chunk = snap.signalChunks?.[snap.signalChunks.length - 1] ?? null;
+            } else {
+              await publishRaceSnapshots(race, storage, r2, {
+                only: ["meta", "times", "live"],
+                persistManifest: false,
+              });
+            }
+            break;
+          }
+          default: {
+            await publishRaceSnapshots(race, storage, r2, {
+              only: ["meta", "times", "live"],
+              persistManifest: false,
+            });
+            break;
+          }
+        }
+      }
     }
 
     return c.json(

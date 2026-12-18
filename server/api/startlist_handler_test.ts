@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
@@ -818,5 +819,85 @@ describe("Startlist API & Client Integration", () => {
     assert.equal(conflict.status, 409);
     // Atomic: bib 104 must NOT have been persisted
     assert.equal((await storage.listRaceAthletes(race.id)).length, 3);
+  });
+
+  it("imports Ideal-race CSV/TSV/NDJSON without gender/cat/startplanned using race-config defaults and normalizes open gender", async () => {
+    const { storage, race, cookies, req } = await createTestHarness("upcoming");
+    race.competition = "ideal";
+    race.startType = "mass";
+    race.runs = [
+      { run: 1, label: "Run 1", start: "18:15:00", durationMinutes: 14 },
+      { run: 2, label: "Run 2", start: "18:35:00", durationMinutes: 14 },
+    ];
+    race.categories = [{ id: "cat_ideal", name: "Idealtid", gender: "" }];
+    race.groups = [{ name: "1 km idealtid", timers: [] }];
+    await storage.saveRace(race);
+
+    const url = `/api/race/${race.id}/athletes`;
+
+    // 1. Minimal CSV omitting gender, cat, startplanned, group -> inherits race-config defaults
+    const minimalCsv = [
+      "bib,tag,name",
+      "201,1,Erle Sagerup-Nordkild",
+      "202,2,William Birkelund",
+    ].join("\n");
+    const minRes = await req("POST", url, {
+      cookie: cookies.opA,
+      body: { format: "csv", text: minimalCsv },
+    });
+    assert.equal(minRes.status, 201);
+    const minJson = (await minRes.json()) as { added: number; athletes: Starter[] };
+    assert.equal(minJson.added, 2);
+    assert.equal(minJson.athletes[0].gender, "");
+    assert.equal(minJson.athletes[0].cat, "Idealtid");
+    assert.equal(minJson.athletes[0].startplanned, "18:15:00");
+    assert.equal(minJson.athletes[0].group, "1 km idealtid");
+    assert.deepEqual(minJson.athletes[0].tags, ["1"]);
+
+    // 2. Open/mixed gender tokens ("x", "open", "mixed", "alle") normalize to "x", while invalid genders still 400
+    const openNdjson = [
+      JSON.stringify({ bib: 203, tag: "3", name: "Open X", gender: "x" }),
+      JSON.stringify({ bib: 204, tag: "4", name: "Open Word", gender: "open" }),
+      JSON.stringify({ bib: 205, tag: "5", name: "Mixed Word", gender: "mixed" }),
+      JSON.stringify({ bib: 206, tag: "6", name: "Alle Word", gender: "alle" }),
+    ].join("\n");
+    const openRes = await req("POST", url, {
+      cookie: cookies.opA,
+      body: { format: "json", text: openNdjson },
+    });
+    assert.equal(openRes.status, 201);
+    const openJson = (await openRes.json()) as { athletes: Starter[] };
+    assert.equal(openJson.athletes.length, 4);
+    assert.ok(openJson.athletes.every((a) => a.gender === "x"));
+
+    const invalidGenderRes = await req("POST", url, {
+      cookie: cookies.opA,
+      body: { format: "csv", text: "bib,name,gender\n207,Bad Gender,alien\n" },
+    });
+    assert.equal(invalidGenderRes.status, 400);
+
+    // 3. Full 2026 athletes_2026_nt.{csv,tsv,ndjson} when accessible outside restricted sandboxes
+    const fixtureDir = "/home/che/@cnrdh/ski_deno/data/2026-04-20";
+    for (const [ext, format] of [
+      ["csv", "csv"],
+      ["tsv", "csv"],
+      ["ndjson", "json"],
+    ] as const) {
+      const filePath = `${fixtureDir}/athletes_2026_nt.${ext}`;
+      if (!existsSync(filePath)) continue;
+      const { race: fRace, cookies: fCookies, req: fReq } =
+        await createTestHarness("upcoming");
+      const content = readFileSync(filePath, "utf8");
+      const res = await fReq("POST", `/api/race/${fRace.id}/athletes`, {
+        cookie: fCookies.opA,
+        body: { format, text: content },
+      });
+      assert.equal(res.status, 201, `Expected 201 importing ${filePath}`);
+      const imported = (await res.json()) as { added: number; athletes: Starter[] };
+      assert.equal(imported.added, 93);
+      assert.equal(imported.athletes[0].bib, 201);
+      assert.equal(imported.athletes[0].gender, "");
+      assert.equal(imported.athletes[0].cat, "Idealtid");
+    }
   });
 });

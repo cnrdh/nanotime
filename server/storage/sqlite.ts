@@ -12,8 +12,12 @@ import {
 import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
   EmitIncidentRecord,
+  IdealResultSummary,
+  IdealRunDetail,
   PollCheckpoint,
+  RacePassRecord,
   RaceResultRecord,
+  RaceRunResultRecord,
   StorageBackend,
 } from "./types.ts";
 
@@ -203,33 +207,82 @@ const normalizeIncidentRecord = (
   return rec;
 };
 
+const normalizePassRecord = (p: RacePassRecord): RacePassRecord => {
+  const pass: RacePassRecord = {
+    name: p.name,
+    role: p.role,
+    elapsedIso: p.elapsedIso ?? null,
+  };
+  if (p.id !== undefined) pass.id = p.id;
+  if (p.rule !== undefined) pass.rule = p.rule;
+  if (p.km !== undefined && p.km !== null) pass.km = Number(p.km);
+  if (p.timer !== undefined) pass.timer = p.timer;
+  if (p.tag !== undefined) pass.tag = p.tag;
+  if (p.ns !== undefined && p.ns !== null) pass.ns = BigInt(p.ns);
+  return pass;
+};
+
+const normalizeIdealRunDetail = (d: IdealRunDetail): IdealRunDetail => {
+  const detail: IdealRunDetail = {
+    run: Number(d.run),
+    ms: Number(d.ms),
+    used: String(d.used),
+    when: String(d.when),
+    finishClock: String(d.finishClock),
+    ns: String(d.ns),
+  };
+  if (d.eventId !== undefined && d.eventId !== null) {
+    detail.eventId = String(d.eventId);
+  }
+  return detail;
+};
+
+const normalizeRaceRunResult = (r: RaceRunResultRecord): RaceRunResultRecord => {
+  const run: RaceRunResultRecord = {
+    run: Number(r.run),
+    startNs: BigInt(r.startNs),
+    finishNs: r.finishNs !== null && r.finishNs !== undefined ? BigInt(r.finishNs) : null,
+    usedNs: r.usedNs !== null && r.usedNs !== undefined ? BigInt(r.usedNs) : null,
+    usedDurationIso: r.usedDurationIso ?? null,
+    passes: (r.passes ?? []).map(normalizePassRecord),
+  };
+  if (r.label !== undefined && r.label !== null) run.label = String(r.label);
+  if (r.timer !== undefined && r.timer !== null) run.timer = String(r.timer);
+  if (r.tag !== undefined && r.tag !== null) run.tag = String(r.tag);
+  return run;
+};
+
 const normalizeRaceResult = (raw: RaceResultRecord): RaceResultRecord => {
   const out: RaceResultRecord = {
     raceId: String(raw.raceId),
     athleteId: String(raw.athleteId),
-    startNs: raw.startNs !== null ? BigInt(raw.startNs) : null,
+    startNs: raw.startNs !== null && raw.startNs !== undefined ? BigInt(raw.startNs) : null,
     startSource: raw.startSource,
-    finishNs: raw.finishNs !== null ? BigInt(raw.finishNs) : null,
-    usedNs: raw.usedNs !== null ? BigInt(raw.usedNs) : null,
+    finishNs: raw.finishNs !== null && raw.finishNs !== undefined ? BigInt(raw.finishNs) : null,
+    usedNs: raw.usedNs !== null && raw.usedNs !== undefined ? BigInt(raw.usedNs) : null,
     usedDurationIso: raw.usedDurationIso ?? null,
     status: raw.status,
-    passes: (raw.passes ?? []).map((p) => {
-      const pass: RaceResultRecord["passes"][number] = {
-        name: p.name,
-        role: p.role,
-        elapsedIso: p.elapsedIso ?? null,
-      };
-      if (p.id !== undefined) pass.id = p.id;
-      if (p.rule !== undefined) pass.rule = p.rule;
-      if (p.timer !== undefined) pass.timer = p.timer;
-      if (p.tag !== undefined) pass.tag = p.tag;
-      if (p.ns !== undefined) pass.ns = BigInt(p.ns);
-      return pass;
-    }),
+    passes: (raw.passes ?? []).map(normalizePassRecord),
     updatedAt: String(raw.updatedAt),
   };
   if (raw.bib !== undefined && raw.bib !== null) {
     out.bib = Number(raw.bib);
+  }
+  if (Array.isArray(raw.runs)) {
+    out.runs = raw.runs.map(normalizeRaceRunResult);
+  }
+  if (raw.ideal !== undefined && raw.ideal !== null) {
+    const ideal: IdealResultSummary = {
+      diffMs: Number(raw.ideal.diffMs),
+      diffFormatted: String(raw.ideal.diffFormatted),
+      bucketSeconds: Number(raw.ideal.bucketSeconds),
+      rank: raw.ideal.rank !== null && raw.ideal.rank !== undefined
+        ? Number(raw.ideal.rank)
+        : null,
+      run1: normalizeIdealRunDetail(raw.ideal.run1),
+      run2: normalizeIdealRunDetail(raw.ideal.run2),
+    };
+    out.ideal = ideal;
   }
   return out;
 };

@@ -2,17 +2,21 @@ import type { Context } from "hono";
 import {
   deleteRaceSnapshots,
   publishRaceSnapshots,
+  type RaceSnapshotKind,
   type R2BucketLike,
 } from "../storage/r2_snapshots.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import type {
+  CompetitionType,
   EmitStation,
   Group,
   GroupTimerSpec,
   Race,
   RaceFisMetadata,
   RaceLink,
+  RaceRunConfig,
   RaceTimingConfig,
+  StartType,
   Timer,
   Where,
 } from "../types.ts";
@@ -25,6 +29,7 @@ import {
   readJsonBodyBounded,
   readSessionUser,
 } from "./auth.ts";
+import { invalidateDualChunkCache } from "./signal_chunks_handler.ts";
 
 const MAX_BODY_BYTES = 65_536;
 const MAX_NAME_LEN = 160;
@@ -44,8 +49,9 @@ const VALID_RESOLUTION_SET = new Set<number>(VALID_RESOLUTIONS);
 
 const LOCAL_ISO_DT_RE =
   /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?$/;
+const PLAIN_CLOCK_RE = /^\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?$/;
 
-class ValidationError extends Error {
+export class ValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ValidationError";
@@ -204,7 +210,7 @@ const parseWhereUpdate = (
   };
 };
 
-const parseTimingUpdate = (
+export const parseTimingUpdate = (
   raw: unknown,
   currentTiming: RaceTimingConfig | undefined,
 ): RaceTimingConfig | undefined => {
@@ -214,26 +220,360 @@ const parseTimingUpdate = (
   if (!isPlainObject(raw)) {
     throw new ValidationError("timing must be an object or null");
   }
-  if (!("resolution" in raw)) {
-    if (currentTiming?.resolution !== undefined) {
-      return { resolution: currentTiming.resolution };
+  const next: RaceTimingConfig = {};
+  if (currentTiming?.resolution !== undefined) {
+    next.resolution = currentTiming.resolution;
+  }
+  if (currentTiming?.minElapsedSeconds !== undefined) {
+    next.minElapsedSeconds = currentTiming.minElapsedSeconds;
+  }
+  if (currentTiming?.bucketResolutionMs !== undefined) {
+    next.bucketResolutionMs = currentTiming.bucketResolutionMs;
+  }
+
+  if ("resolution" in raw) {
+    const res = raw.resolution;
+    if (res === null || res === undefined) {
+      delete next.resolution;
+    } else if (
+      typeof res !== "number" ||
+      !Number.isInteger(res) ||
+      !VALID_RESOLUTION_SET.has(res)
+    ) {
+      throw new ValidationError(
+        "timing.resolution must be one of 1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000",
+      );
+    } else {
+      next.resolution = res;
     }
+  }
+
+  if ("minElapsedSeconds" in raw) {
+    const val = raw.minElapsedSeconds;
+    if (val === null || val === undefined) {
+      delete next.minElapsedSeconds;
+    } else if (typeof val !== "number" || !Number.isFinite(val) || val < 0) {
+      throw new ValidationError(
+        "timing.minElapsedSeconds must be a finite number >= 0",
+      );
+    } else {
+      next.minElapsedSeconds = val;
+    }
+  }
+
+  if ("bucketResolutionMs" in raw) {
+    const val = raw.bucketResolutionMs;
+    if (val === null || val === undefined) {
+      delete next.bucketResolutionMs;
+    } else if (
+      typeof val !== "number" ||
+      !Number.isSafeInteger(val) ||
+      val < 1
+    ) {
+      throw new ValidationError(
+        "timing.bucketResolutionMs must be a safe integer >= 1",
+      );
+    } else {
+      next.bucketResolutionMs = val;
+    }
+  }
+
+  return Object.keys(next).length > 0 ? next : undefined;
+};
+
+export const parseCompetitionUpdate = (
+  raw: unknown,
+): CompetitionType | undefined => {
+  if (raw === null) {
     return undefined;
   }
-  const res = raw.resolution;
-  if (res === null || res === undefined) {
+  if (typeof raw !== "string") {
+    throw new ValidationError('competition must be "standard" or "ideal"');
+  }
+  switch (raw.trim()) {
+    case "standard":
+      return "standard";
+    case "ideal":
+      return "ideal";
+    default:
+      throw new ValidationError('competition must be "standard" or "ideal"');
+  }
+};
+
+export const parseStartTypeUpdate = (raw: unknown): StartType | undefined => {
+  if (raw === null) {
     return undefined;
   }
-  if (
-    typeof res !== "number" ||
-    !Number.isInteger(res) ||
-    !VALID_RESOLUTION_SET.has(res)
-  ) {
+  if (typeof raw !== "string") {
+    throw new ValidationError('startType must be "mass" or "individual"');
+  }
+  switch (raw.trim()) {
+    case "mass":
+      return "mass";
+    case "individual":
+      return "individual";
+    default:
+      throw new ValidationError('startType must be "mass" or "individual"');
+  }
+};
+
+const toActiveZonedDateTime = (
+  val:
+    | Temporal.ZonedDateTime
+    | Temporal.ZonedDateTimeLike
+    | string
+    | undefined,
+  timeZone: string,
+): Temporal.ZonedDateTime | null => {
+  if (!val) return null;
+  try {
+    if (val instanceof Temporal.ZonedDateTime) {
+      return val.withTimeZone(timeZone);
+    }
+    if (typeof val === "string") {
+      return parseZonedInput(val, timeZone, "from");
+    }
+    return Temporal.ZonedDateTime.from({
+      ...val,
+      timeZone: val.timeZone ?? timeZone,
+    }).withTimeZone(timeZone);
+  } catch {
+    return null;
+  }
+};
+
+const resolveRunTimeNs = (
+  raw: unknown,
+  active: Race["active"] | undefined,
+  field: string,
+): { value: string; ns: bigint } => {
+  if (typeof raw !== "string") {
     throw new ValidationError(
-      "timing.resolution must be one of 1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000",
+      `${field} must be a HH:MM[:SS] time or ISO date-time string`,
     );
   }
-  return { resolution: res };
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new ValidationError(`${field} is required`);
+  }
+  const timeZone = active?.timeZone || "Europe/Oslo";
+
+  if (PLAIN_CLOCK_RE.test(trimmed)) {
+    let plainTime: Temporal.PlainTime;
+    try {
+      plainTime = Temporal.PlainTime.from(trimmed);
+    } catch {
+      throw new ValidationError(
+        `${field} must be a valid HH:MM[:SS] time or ISO date-time string`,
+      );
+    }
+
+    const fromZdt = toActiveZonedDateTime(active?.from, timeZone);
+    if (!fromZdt) {
+      const today = Temporal.Now.plainDateISO(timeZone);
+      return {
+        value: trimmed,
+        ns: today.toZonedDateTime({ timeZone, plainTime }).epochNanoseconds,
+      };
+    }
+    const untilZdt = toActiveZonedDateTime(active?.until, timeZone) ?? fromZdt;
+    const fromDate = fromZdt.toPlainDate();
+    const untilDate = Temporal.PlainDate.compare(
+        untilZdt.toPlainDate(),
+        fromDate,
+      ) >= 0
+      ? untilZdt.toPlainDate()
+      : fromDate;
+
+    const candidates: bigint[] = [];
+    let cursor = fromDate;
+    let guard = 0;
+    while (Temporal.PlainDate.compare(cursor, untilDate) <= 0 && guard < 3650) {
+      candidates.push(
+        cursor.toZonedDateTime({ timeZone, plainTime }).epochNanoseconds,
+      );
+      cursor = cursor.add({ days: 1 });
+      guard += 1;
+    }
+
+    const fromNs = fromZdt.epochNanoseconds;
+    const untilNs = untilZdt.epochNanoseconds;
+    if (untilNs > fromNs) {
+      const inWindow = candidates.find((ns) => ns >= fromNs && ns <= untilNs);
+      if (inWindow !== undefined) {
+        return { value: trimmed, ns: inWindow };
+      }
+    }
+    const atOrAfterFrom = candidates.find((ns) => ns >= fromNs);
+    return {
+      value: trimmed,
+      ns: atOrAfterFrom ?? candidates[0],
+    };
+  }
+
+  try {
+    if (trimmed.includes("[")) {
+      return {
+        value: trimmed,
+        ns: Temporal.ZonedDateTime.from(trimmed).withTimeZone(timeZone)
+          .epochNanoseconds,
+      };
+    }
+    if (/(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(trimmed)) {
+      return {
+        value: trimmed,
+        ns: Temporal.Instant.from(trimmed).epochNanoseconds,
+      };
+    }
+    if (!LOCAL_ISO_DT_RE.test(trimmed)) {
+      throw new ValidationError(
+        `${field} must be a valid HH:MM[:SS] time or ISO date-time string`,
+      );
+    }
+    const normalized = trimmed.replace(" ", "T");
+    return {
+      value: trimmed,
+      ns: Temporal.PlainDateTime.from(normalized).toZonedDateTime(timeZone)
+        .epochNanoseconds,
+    };
+  } catch (err) {
+    if (err instanceof ValidationError) throw err;
+    throw new ValidationError(
+      `${field} must be a valid HH:MM[:SS] time or ISO date-time string`,
+    );
+  }
+};
+
+export const parseRunsUpdate = (
+  raw: unknown,
+  active?: Race["active"],
+): RaceRunConfig[] | undefined => {
+  if (raw === null) {
+    return undefined;
+  }
+  if (!Array.isArray(raw)) {
+    throw new ValidationError("runs must be an array or null");
+  }
+
+  const resolvedWindows: { startNs: bigint; endNs: bigint | null }[] = [];
+  const runs = raw.map((item, idx): RaceRunConfig => {
+    if (!isPlainObject(item)) {
+      throw new ValidationError(`runs[${idx}] must be an object`);
+    }
+
+    let runNum = idx + 1;
+    if (item.run !== undefined && item.run !== null) {
+      if (
+        typeof item.run !== "number" ||
+        !Number.isSafeInteger(item.run) ||
+        item.run < 1
+      ) {
+        throw new ValidationError(
+          `runs[${idx}].run must be a positive integer`,
+        );
+      }
+      if (item.run !== idx + 1) {
+        throw new ValidationError(
+          `runs[${idx}].run must be sequential (expected ${idx + 1}, got ${item.run})`,
+        );
+      }
+      runNum = item.run;
+    }
+
+    const startParsed = resolveRunTimeNs(
+      item.start,
+      active,
+      `runs[${idx}].start`,
+    );
+
+    const runCfg: RaceRunConfig = {
+      run: runNum,
+      start: startParsed.value,
+    };
+
+    if (item.label !== undefined && item.label !== null) {
+      if (typeof item.label !== "string") {
+        throw new ValidationError(`runs[${idx}].label must be a string`);
+      }
+      const label = item.label.trim();
+      if (label.length > MAX_NAME_LEN) {
+        throw new ValidationError(
+          `runs[${idx}].label must be at most ${MAX_NAME_LEN} characters`,
+        );
+      }
+      if (label) {
+        runCfg.label = label;
+      }
+    }
+
+    let explicitEndNs: bigint | null = null;
+    if (item.end !== undefined && item.end !== null) {
+      const endParsed = resolveRunTimeNs(
+        item.end,
+        active,
+        `runs[${idx}].end`,
+      );
+      if (endParsed.ns < startParsed.ns) {
+        throw new ValidationError(
+          `runs[${idx}].end must be >= runs[${idx}].start`,
+        );
+      }
+      runCfg.end = endParsed.value;
+      explicitEndNs = endParsed.ns;
+    }
+
+    if (item.durationMinutes !== undefined && item.durationMinutes !== null) {
+      if (
+        typeof item.durationMinutes !== "number" ||
+        !Number.isFinite(item.durationMinutes) ||
+        item.durationMinutes <= 0
+      ) {
+        throw new ValidationError(
+          `runs[${idx}].durationMinutes must be a finite number > 0`,
+        );
+      }
+      runCfg.durationMinutes = item.durationMinutes;
+    }
+
+    if (item.minElapsedSeconds !== undefined && item.minElapsedSeconds !== null) {
+      if (
+        typeof item.minElapsedSeconds !== "number" ||
+        !Number.isFinite(item.minElapsedSeconds) ||
+        item.minElapsedSeconds < 0
+      ) {
+        throw new ValidationError(
+          `runs[${idx}].minElapsedSeconds must be a finite number >= 0`,
+        );
+      }
+      runCfg.minElapsedSeconds = item.minElapsedSeconds;
+    }
+
+    const windowEndNs = explicitEndNs !== null
+      ? explicitEndNs
+      : runCfg.durationMinutes !== undefined
+      ? startParsed.ns +
+        BigInt(Math.round(runCfg.durationMinutes * 60_000)) * 1_000_000n
+      : null;
+
+    if (idx > 0) {
+      const prev = resolvedWindows[idx - 1];
+      if (startParsed.ns <= prev.startNs) {
+        throw new ValidationError(
+          `runs[${idx}].start must be strictly after runs[${idx - 1}].start`,
+        );
+      }
+      if (prev.endNs !== null && prev.endNs > startParsed.ns) {
+        throw new ValidationError(
+          `runs[${idx - 1}] window must end at or before runs[${idx}].start`,
+        );
+      }
+    }
+
+    resolvedWindows.push({ startNs: startParsed.ns, endNs: windowEndNs });
+    return runCfg;
+  });
+
+  return runs;
 };
 
 const parseGroupsUpdate = (raw: unknown): Group[] => {
@@ -801,6 +1141,42 @@ export const createRaceSetupHandler = (
         }
       }
 
+      if ("competition" in body && body.competition !== undefined) {
+        const nextComp = parseCompetitionUpdate(body.competition);
+        if (nextComp === undefined) {
+          delete updated.competition;
+        } else {
+          updated.competition = nextComp;
+        }
+      }
+
+      if ("startType" in body && body.startType !== undefined) {
+        const nextStartType = parseStartTypeUpdate(body.startType);
+        if (nextStartType === undefined) {
+          delete updated.startType;
+        } else {
+          updated.startType = nextStartType;
+        }
+      }
+
+      if ("runs" in body && body.runs !== undefined) {
+        const nextRuns = parseRunsUpdate(body.runs, updated.active);
+        if (nextRuns === undefined) {
+          delete updated.runs;
+        } else {
+          updated.runs = nextRuns;
+        }
+      }
+
+      if (
+        updated.competition === "ideal" &&
+        (!updated.runs || updated.runs.length < 2)
+      ) {
+        throw new ValidationError(
+          "Ideal-time races require at least 2 configured runs",
+        );
+      }
+
       if ("groups" in body && body.groups !== undefined) {
         updated.groups = parseGroupsUpdate(body.groups);
       }
@@ -851,15 +1227,40 @@ export const createRaceSetupHandler = (
 
     await storage.saveRace(updated);
 
+    const signalAffectingChanged =
+      ("competition" in body && body.competition !== undefined) ||
+      ("startType" in body && body.startType !== undefined) ||
+      ("runs" in body && body.runs !== undefined) ||
+      ("timing" in body && body.timing !== undefined) ||
+      ("timers" in body && body.timers !== undefined) ||
+      ("groups" in body && body.groups !== undefined) ||
+      ("public" in body && body.public !== undefined);
+
+    if (signalAffectingChanged) {
+      invalidateDualChunkCache(storage, updated.id);
+    }
+
     if (r2) {
       const wasPublic = isRacePublic(race);
       const nowPublic = isRacePublic(updated);
       if (nowPublic) {
+        const isOrWasIdeal = race.competition === "ideal" ||
+          updated.competition === "ideal";
+        const idealSignalRebuild = isOrWasIdeal && (
+          ("competition" in body && body.competition !== undefined) ||
+          ("startType" in body && body.startType !== undefined) ||
+          ("runs" in body && body.runs !== undefined) ||
+          ("timing" in body && body.timing !== undefined) ||
+          ("public" in body && body.public === true)
+        );
+        const only: RaceSnapshotKind[] = idealSignalRebuild
+          ? ["signal", "meta", "startlist", "times", "live"]
+          : wasPublic
+          ? ["meta", "times", "live"]
+          : ["meta", "startlist", "times", "live"];
         await publishRaceSnapshots(updated, storage, r2, {
-          only: wasPublic
-            ? ["meta", "times", "live"]
-            : ["meta", "startlist", "times", "live"],
-          persistManifest: false,
+          only,
+          persistManifest: idealSignalRebuild,
         });
       } else if (wasPublic) {
         await deleteRaceSnapshots(updated.id, r2);

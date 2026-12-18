@@ -252,6 +252,7 @@ const findMessageTypeIdGaps = (
   messageType: "PortMessage" | "TagPassMessage",
   pageSize: number,
   maxDate?: string,
+  floorId?: number,
 ): IncidentIdGap[] => {
   const maxDay = extractDayKey(maxDate);
   const rows = incidents.filter(
@@ -275,10 +276,13 @@ const findMessageTypeIdGaps = (
       if (x.Id > cur.maxId) cur.maxId = x.Id;
     }
   }
-  if (byDay.size < 2) return [];
+  if (byDay.size === 0) return [];
 
   const days = [...byDay.values()].sort((a, b) => a.minId - b.minId);
   const gaps: IncidentIdGap[] = [];
+  if (floorId !== undefined && floorId < days[0].minId) {
+    gaps.push({ minId: floorId, maxId: days[0].minId - 1 });
+  }
   for (let i = 0; i < days.length - 1; i++) {
     if (maxDay && days[i].day > maxDay) continue;
     const minId = days[i].maxId + 1;
@@ -294,15 +298,23 @@ export const findPortMessageIdGaps = (
   incidents: readonly EmitIncident[],
   pageSize = DEFAULT_PORT_MESSAGE_PAGE_SIZE,
   maxDate?: string,
+  floorId?: number,
 ): PortIdGap[] =>
-  findMessageTypeIdGaps(incidents, "PortMessage", pageSize, maxDate);
+  findMessageTypeIdGaps(incidents, "PortMessage", pageSize, maxDate, floorId);
 
 export const findTagPassMessageIdGaps = (
   incidents: readonly EmitIncident[],
   pageSize = DEFAULT_TAG_PASS_MESSAGE_PAGE_SIZE,
   maxDate?: string,
+  floorId?: number,
 ): IncidentIdGap[] =>
-  findMessageTypeIdGaps(incidents, "TagPassMessage", pageSize, maxDate);
+  findMessageTypeIdGaps(
+    incidents,
+    "TagPassMessage",
+    pageSize,
+    maxDate,
+    floorId,
+  );
 
 const computeBackoffMs = (
   currentInterval: number,
@@ -458,13 +470,18 @@ export const pollEmitIncidents = async (
       urlChanged = Boolean(normalizedNext && normalizedNext !== pageUrl);
 
       // Recover PortMessages (TOP 100) and TagPassMessages (TOP 2500) silently
-      // skipped by Emit's M-ordered multi-date truncation bug.
+      // skipped by Emit's M-ordered multi-date & leading-ID truncation bug.
       const nextCursor = parseEmitCursorF(data?.NextSet);
       if (nextCursor) {
+        const pageCursor = parseEmitCursorF(
+          new URL(pageUrl).searchParams.get("f"),
+        );
+
         const drainGaps = async (
           messageType: "PortMessage" | "TagPassMessage",
           pageSize: number,
           maxGapPages: number,
+          initialFloorId: number,
           buildGapUrl: (range: IncidentIdGap) => string,
         ): Promise<void> => {
           if (maxGapPages <= 0) return;
@@ -473,10 +490,35 @@ export const pollEmitIncidents = async (
             messageType,
             pageSize,
             maxDay ?? undefined,
+            initialFloorId,
           );
           if (initialGaps.length === 0) return;
 
-          const gapQueue: IncidentIdGap[] = [...initialGaps];
+          const gapQueue: IncidentIdGap[] = [];
+          const seenRanges = new Set<string>();
+          const enqueueGap = (
+            next: IncidentIdGap,
+            parent?: IncidentIdGap,
+            front = false,
+          ): void => {
+            if (next.minId > next.maxId) return;
+            if (
+              parent !== undefined &&
+              next.maxId - next.minId >= parent.maxId - parent.minId
+            ) {
+              return;
+            }
+            const key = `${next.minId}:${next.maxId}`;
+            if (seenRanges.has(key)) return;
+            seenRanges.add(key);
+            if (front) gapQueue.unshift(next);
+            else gapQueue.push(next);
+          };
+
+          for (const g of initialGaps) {
+            enqueueGap(g);
+          }
+
           let gapPagesUsed = 0;
           while (
             gapQueue.length > 0 &&
@@ -516,15 +558,16 @@ export const pollEmitIncidents = async (
             }
 
             if (gapRows.length >= pageSize) {
+              const subGaps = findMessageTypeIdGaps(
+                gapRows,
+                messageType,
+                pageSize,
+                maxDay ?? undefined,
+                range.minId,
+              );
               if (gapInWindow > 0) {
-                const subGaps = findMessageTypeIdGaps(
-                  gapRows,
-                  messageType,
-                  pageSize,
-                  maxDay ?? undefined,
-                );
-                if (subGaps.length > 0) {
-                  gapQueue.unshift(...subGaps);
+                for (let i = subGaps.length - 1; i >= 0; i--) {
+                  enqueueGap(subGaps[i], range, true);
                 }
                 let maxRow = gapRows[0];
                 for (let i = 1; i < gapRows.length; i++) {
@@ -535,18 +578,29 @@ export const pollEmitIncidents = async (
                   maxRow.Id >= range.minId &&
                   maxRow.Id < range.maxId
                 ) {
-                  gapQueue.push({ minId: maxRow.Id + 1, maxId: range.maxId });
+                  enqueueGap(
+                    { minId: maxRow.Id + 1, maxId: range.maxId },
+                    range,
+                    false,
+                  );
                 }
               } else if (maxDay) {
-                let minGapId = gapRows[0].Id;
-                for (let i = 1; i < gapRows.length; i++) {
-                  if (gapRows[i].Id < minGapId) minGapId = gapRows[i].Id;
-                }
-                if (minGapId > range.minId) {
-                  gapQueue.unshift({
-                    minId: range.minId,
-                    maxId: minGapId - 1,
-                  });
+                if (subGaps.length > 0) {
+                  for (let i = subGaps.length - 1; i >= 0; i--) {
+                    enqueueGap(subGaps[i], range, true);
+                  }
+                } else {
+                  let minGapId = gapRows[0].Id;
+                  for (let i = 1; i < gapRows.length; i++) {
+                    if (gapRows[i].Id < minGapId) minGapId = gapRows[i].Id;
+                  }
+                  if (minGapId > range.minId) {
+                    enqueueGap(
+                      { minId: range.minId, maxId: minGapId - 1 },
+                      range,
+                      true,
+                    );
+                  }
                 }
               }
             }
@@ -557,6 +611,7 @@ export const pollEmitIncidents = async (
           "PortMessage",
           portMessagePageSize,
           maxPortGapPages,
+          pageCursor?.idPmin ?? 0,
           (range) =>
             buildEmitPortGapUrl(pageUrl, {
               idMmin: nextCursor.idMmin,
@@ -570,6 +625,7 @@ export const pollEmitIncidents = async (
           "TagPassMessage",
           tagPassMessagePageSize,
           maxTagPassGapPages,
+          pageCursor?.idMmin ?? 0,
           (range) =>
             buildEmitTagPassGapUrl(pageUrl, {
               idMmin: range.minId,

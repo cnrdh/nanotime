@@ -11,6 +11,7 @@ import type { LiveEventBus, LivePassEvent } from "../timing/live_bus.ts";
 import {
   assertCanViewRace,
   type AuthConfig,
+  canOperateRace,
   isRacePublic,
   isValidRaceId,
   readSessionUser,
@@ -33,10 +34,26 @@ export const createLiveSnapshotHandler = (
       authConfig,
       storage,
     );
-    const cacheControl = isRacePublic(race)
-      ? "public, max-age=1, stale-while-revalidate=5"
-      : "private, no-store";
-    const events = await listLivePassEventsFromStorage(race, storage);
+    const debugParam = c.req.query("debug");
+    const operatorParam = c.req.query("operator");
+    const isDebug = debugParam === "1" || debugParam === "true";
+    const isOperatorQuery = operatorParam === "1" || operatorParam === "true";
+    if (isDebug || isOperatorQuery) {
+      const user = await readSessionUser(c, authConfig, storage);
+      if (!user || !(await canOperateRace(user, race, storage))) {
+        throw new HTTPException(user ? 403 : 401, {
+          message: user
+            ? "Operator role required"
+            : "Authentication required",
+        });
+      }
+    }
+    const cacheControl = isDebug || isOperatorQuery || !isRacePublic(race)
+      ? "private, no-store"
+      : "public, max-age=1, stale-while-revalidate=5";
+    const events = await listLivePassEventsFromStorage(race, storage, {
+      includeUnpaired: isDebug,
+    });
     const lastId = events.length > 0 ? events[events.length - 1].eventId : "0";
     const etag = `"live-${events.length}-${lastId}"`;
     if (c.req.header("if-none-match") === etag) {
@@ -144,6 +161,14 @@ export const createLiveWatchHandler = (
 
       const unsubscribe = bus?.subscribe(race.id, (ev) => {
         if (closed || stream.aborted || abortController.signal.aborted) return;
+        if (!isDebug && race.competition === "ideal") {
+          if (!replayDone) {
+            watchDirty = true;
+          } else {
+            enqueueTask(scanStorageForUnseen);
+          }
+          return;
+        }
         if (!replayDone) {
           bufferedBusEvents.push(ev);
           return;

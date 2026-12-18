@@ -1,3 +1,15 @@
+import type {
+  IdealResultSummary,
+  RacePassRecord,
+} from "../../server/storage/types.ts";
+import {
+  computeIdealDiagnostics,
+  formatIdealFinishPair,
+  formatIdealRunsPair,
+  getIdealBucketResolutionMs,
+  type IdealBucketGroup,
+  type IdealDiagnostics,
+} from "../../server/timing/ideal.ts";
 import {
   type ReducedAthleteSignal,
   type ReducedLiveEvent,
@@ -33,6 +45,35 @@ export interface ClientAthletePass {
 
 export type ClientAthleteSignal = ReducedAthleteSignal;
 
+export interface ClientRunEntry {
+  run: number;
+  label?: string;
+  start: string;
+  finish: string | null;
+  used: string | null;
+  timer?: string;
+  tag?: string;
+  passes: ClientAthletePass[];
+}
+
+export interface ClientIdealGroupEntry {
+  athlete: Starter;
+  entry: ClientAthleteTimeEntry;
+  ideal: IdealResultSummary;
+  rank: number;
+  bucketSeconds: number;
+  finishFormatted: string;
+  runsFormatted: string;
+}
+
+export type IdealGroupFilter =
+  | string
+  | {
+    query?: string;
+    topN?: number;
+    predicate?: (athlete: Starter, entry: ClientAthleteTimeEntry) => boolean;
+  };
+
 export interface ClientAthleteTimeEntry {
   id: string;
   athlete: string;
@@ -42,6 +83,8 @@ export interface ClientAthleteTimeEntry {
   used: string | null;
   passes: ClientAthletePass[];
   allSignals: ClientAthleteSignal[];
+  runs?: ClientRunEntry[];
+  ideal?: IdealResultSummary;
 }
 
 export interface AthleteAuditEntry {
@@ -216,12 +259,33 @@ export class RaceStateMachine {
       for (const [id, entry] of this.#legacyResults) {
         out.set(id, entry);
       }
+      if (this.race.competition === "ideal") {
+        this.#recomputeLegacyIdealRanks(out);
+      }
       this.#resultsCache = out;
       this.#resultsCacheVersion = this.version;
       return out;
     }
 
     const reduced = this.#getReduced();
+    const mapPass = (p: RacePassRecord): ClientAthletePass => ({
+      ...(p.id !== undefined ? { id: p.id } : {}),
+      name: p.name,
+      role: p.role,
+      ...(p.rule !== undefined ? { rule: p.rule } : {}),
+      ...(p.km !== undefined ? { km: p.km } : {}),
+      ...(p.ns !== undefined
+        ? {
+          pass: {
+            timer: p.timer ?? "",
+            tag: p.tag ?? "",
+            ns: p.ns.toString(),
+            z: zdtIsoFromNs(p.ns, this.timeZone),
+          },
+        }
+        : {}),
+      elapsed: p.elapsedIso,
+    });
 
     for (const athlete of reduced.athletes) {
       const result = reduced.resultsByAthleteId.get(athlete.id);
@@ -247,24 +311,19 @@ export class RaceStateMachine {
         ? zdtIsoFromNs(result.finishNs, this.timeZone)
         : null;
 
-      const passes: ClientAthletePass[] = result.passes.map((p) => ({
-        ...(p.id !== undefined ? { id: p.id } : {}),
-        name: p.name,
-        role: p.role,
-        ...(p.rule !== undefined ? { rule: p.rule } : {}),
-        ...(p.km !== undefined ? { km: p.km } : {}),
-        ...(p.ns !== undefined
-          ? {
-            pass: {
-              timer: p.timer ?? "",
-              tag: p.tag ?? "",
-              ns: p.ns.toString(),
-              z: zdtIsoFromNs(p.ns, this.timeZone),
-            },
-          }
-          : {}),
-        elapsed: p.elapsedIso,
-      }));
+      const passes: ClientAthletePass[] = result.passes.map(mapPass);
+      const runs: ClientRunEntry[] | undefined = result.runs
+        ? result.runs.map((r) => ({
+          run: r.run,
+          ...(r.label !== undefined ? { label: r.label } : {}),
+          start: zdtIsoFromNs(r.startNs, this.timeZone),
+          finish: r.finishNs !== null ? zdtIsoFromNs(r.finishNs, this.timeZone) : null,
+          used: r.usedDurationIso,
+          ...(r.timer !== undefined ? { timer: r.timer } : {}),
+          ...(r.tag !== undefined ? { tag: r.tag } : {}),
+          passes: r.passes.map(mapPass),
+        }))
+        : undefined;
 
       out.set(athlete.id, {
         id: athlete.id,
@@ -275,12 +334,190 @@ export class RaceStateMachine {
         used: result.usedDurationIso,
         passes,
         allSignals: reduced.auditSignalsByAthleteId.get(athlete.id) ?? [],
+        ...(runs !== undefined ? { runs } : {}),
+        ...(result.ideal !== undefined ? { ideal: result.ideal } : {}),
       });
     }
 
     this.#resultsCache = out;
     this.#resultsCacheVersion = this.version;
     return out;
+  }
+
+  #recomputeLegacyIdealRanks(entries: Map<string, ClientAthleteTimeEntry>): void {
+    const bucketResMs = getIdealBucketResolutionMs(this.race);
+    const athletesById = new Map(this.#initialStarters.map((a) => [a.id, a]));
+    const paired: { id: string; entry: ClientAthleteTimeEntry; ideal: IdealResultSummary; bib: number }[] = [];
+    for (const [id, entry] of entries) {
+      if (!entry.ideal) continue;
+      const ath = athletesById.get(id);
+      paired.push({ id, entry, ideal: entry.ideal, bib: ath?.bib ?? 999_999 });
+    }
+    paired.sort((a, b) =>
+      a.ideal.diffMs - b.ideal.diffMs ||
+      a.bib - b.bib ||
+      a.id.localeCompare(b.id)
+    );
+    let currentBucket: number | null = null;
+    let currentRank = 0;
+    for (const item of paired) {
+      const bucketSeconds = Math.floor(item.ideal.diffMs / bucketResMs) + 1;
+      if (bucketSeconds !== currentBucket) {
+        currentBucket = bucketSeconds;
+        currentRank += 1;
+      }
+      entries.set(item.id, {
+        ...item.entry,
+        ideal: {
+          ...item.ideal,
+          bucketSeconds,
+          rank: currentRank,
+        },
+      });
+    }
+  }
+
+  /**
+   * Computes grouped Ideal-time leaderboard buckets (`<1 s`, `<2 s`, ...) with
+   * dense sequential ranking across non-empty buckets. Any search/filter runs
+   * AFTER rank assignment so filtered athletes retain their true overall rank.
+   */
+  getIdealGroups(
+    filter?: IdealGroupFilter,
+  ): IdealBucketGroup<ClientIdealGroupEntry>[] {
+    const bucketResMs = getIdealBucketResolutionMs(this.race);
+    const athletes = this.getAthletes();
+    const results = this.getResults();
+    const reduced = this.hasSignalSource ? this.#getReduced() : null;
+
+    const rawPaired: {
+      athlete: Starter;
+      entry: ClientAthleteTimeEntry;
+      ideal: IdealResultSummary;
+      diffNs: bigint | null;
+      bucketSeconds: number;
+    }[] = [];
+
+    for (const athlete of athletes) {
+      const entry = results.get(athlete.id);
+      if (!entry?.ideal) continue;
+      const diffNs = reduced?.resultsByAthleteId.get(athlete.id)?.usedNs ?? null;
+      const bucketSeconds = Math.floor(entry.ideal.diffMs / bucketResMs) + 1;
+      rawPaired.push({
+        athlete,
+        entry,
+        ideal: entry.ideal,
+        diffNs,
+        bucketSeconds,
+      });
+    }
+
+    rawPaired.sort((a, b) => {
+      if (a.diffNs !== null && b.diffNs !== null) {
+        if (a.diffNs < b.diffNs) return -1;
+        if (a.diffNs > b.diffNs) return 1;
+      }
+      if (a.ideal.diffMs !== b.ideal.diffMs) {
+        return a.ideal.diffMs - b.ideal.diffMs;
+      }
+      const bibDiff = (a.athlete.bib ?? 999_999) - (b.athlete.bib ?? 999_999);
+      if (bibDiff !== 0) return bibDiff;
+      return a.athlete.id.localeCompare(b.athlete.id);
+    });
+
+    const totalByBucket = new Map<number, number>();
+    const rankByBucket = new Map<number, number>();
+    let currentBucket: number | null = null;
+    let currentRank = 0;
+
+    const rankedEntries: ClientIdealGroupEntry[] = rawPaired.map((item) => {
+      if (item.bucketSeconds !== currentBucket) {
+        currentBucket = item.bucketSeconds;
+        currentRank += 1;
+        rankByBucket.set(item.bucketSeconds, currentRank);
+      }
+      totalByBucket.set(
+        item.bucketSeconds,
+        (totalByBucket.get(item.bucketSeconds) ?? 0) + 1,
+      );
+      const rankedIdeal: IdealResultSummary = {
+        ...item.ideal,
+        bucketSeconds: item.bucketSeconds,
+        rank: currentRank,
+      };
+      return {
+        athlete: item.athlete,
+        entry: { ...item.entry, ideal: rankedIdeal },
+        ideal: rankedIdeal,
+        rank: currentRank,
+        bucketSeconds: item.bucketSeconds,
+        finishFormatted: formatIdealFinishPair(rankedIdeal),
+        runsFormatted: formatIdealRunsPair(rankedIdeal),
+      };
+    });
+
+    const queryStr = typeof filter === "string"
+      ? filter.trim().toLowerCase()
+      : (filter?.query ?? "").trim().toLowerCase();
+    const predicate = typeof filter === "object" && filter !== null
+      ? filter.predicate
+      : undefined;
+    const topN = typeof filter === "object" && filter !== null
+      ? filter.topN
+      : undefined;
+
+    let filtered = rankedEntries;
+    if (predicate) {
+      filtered = filtered.filter((item) => predicate(item.athlete, item.entry));
+    }
+    if (queryStr) {
+      filtered = filtered.filter(({ athlete }) => {
+        const fullName = `${athlete.gn ?? ""} ${athlete.fn ?? ""}`.trim();
+        const tagsStr = [
+          athlete.tag1 ?? "",
+          athlete.tag2 ?? "",
+          ...(athlete.tags ?? []),
+        ].join(" ");
+        const haystack = [
+          athlete.bib !== undefined ? String(athlete.bib) : "",
+          fullName,
+          athlete.club ?? "",
+          tagsStr,
+        ]
+          .join(" ")
+          .toLowerCase();
+        return haystack.includes(queryStr);
+      });
+    }
+    if (typeof topN === "number" && topN > 0) {
+      filtered = filtered.slice(0, topN);
+    }
+
+    const groups: IdealBucketGroup<ClientIdealGroupEntry>[] = [];
+    let group: IdealBucketGroup<ClientIdealGroupEntry> | null = null;
+    for (const item of filtered) {
+      if (!group || group.bucketSeconds !== item.bucketSeconds) {
+        group = {
+          bucketSeconds: item.bucketSeconds,
+          label: `<${item.bucketSeconds} s`,
+          rank: rankByBucket.get(item.bucketSeconds) ?? item.rank,
+          totalCount: totalByBucket.get(item.bucketSeconds) ?? 0,
+          entries: [],
+        };
+        groups.push(group);
+      }
+      group.entries.push(item);
+    }
+    return groups;
+  }
+
+  /** Operator Ideal-time diagnostics from unredacted signal log. */
+  getIdealDiagnostics(): IdealDiagnostics {
+    return computeIdealDiagnostics(
+      this.race,
+      this.#getReduced().signalLog,
+      this.#initialStarters,
+    );
   }
 
   /** O(1) derived result + full signal/blame list for a single athlete. */
@@ -467,6 +704,8 @@ export class RaceStateMachine {
           used: raw.used ?? null,
           passes: Array.isArray(raw.passes) ? raw.passes : [],
           allSignals: Array.isArray(raw.allSignals) ? raw.allSignals : [],
+          ...(Array.isArray(raw.runs) ? { runs: raw.runs } : {}),
+          ...(raw.ideal ? { ideal: raw.ideal } : {}),
         });
         loaded++;
       } catch {
@@ -685,16 +924,37 @@ export class RaceStateMachine {
   /**
    * Forces a fresh manifest fetch from seq 0 regardless of race phase
    * (`upcoming`, `live`, or already-hydrated `completed`). Used after an
-   * explicit operator sync (`POST /api/race/:id/sync`) so newly ingested Emit
-   * passes or rebuilt chunks appear immediately without a page reload.
+   * explicit operator sync (`POST /api/race/:id/sync`) or when switching to
+   * operator `?operator=1` chunk loading (`reset: true`).
    */
-  async refreshFromServer(): Promise<number> {
+  async refreshFromServer(
+    opts: { reset?: boolean; fetchers?: RaceMachineFetchers } = {},
+  ): Promise<number> {
+    if (opts.fetchers) {
+      this.#fetchers = opts.fetchers;
+    }
     if (this.#stopped || !this.#fetchers) return 0;
     if (this.#inFlight && this.#inFlightPromise) {
       await this.#inFlightPromise.catch(() => 0);
       if (this.#stopped || !this.#fetchers) return 0;
     }
     if (this.#inFlight) return 0;
+
+    if (opts.reset) {
+      this.#seenEventIds.clear();
+      this.#seenChunkNames.clear();
+      this.#rawEvents.length = 0;
+      this.#legacyEvents.length = 0;
+      this.#legacyResults.clear();
+      this.lastChunkSeq = 0;
+      this.#lastEventTailNs = null;
+      this.hydrated = false;
+      this.#reduced = null;
+      this.#reducedVersion = -1;
+      this.#resultsCacheVersion = -1;
+      this.version++;
+      this.rebuildGeneration++;
+    }
 
     const fetchers = this.#fetchers;
     this.#inFlight = true;
@@ -756,6 +1016,11 @@ export class RaceStateMachine {
 
     this.#inFlightPromise = run();
     return this.#inFlightPromise;
+  }
+
+  /** Resets seen chunks/events and reloads from seq 0 (e.g. upgrading to operator chunks). */
+  async resetAndRefresh(fetchers?: RaceMachineFetchers): Promise<number> {
+    return this.refreshFromServer({ reset: true, fetchers });
   }
 
   #nextPollDelayMs(): number {

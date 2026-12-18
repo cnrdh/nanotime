@@ -2637,3 +2637,184 @@ t0-debug-details {
     justify-content: stretch;
   }
 }
+
+/* Ideal-Time ("Idealtid") Leaderboard, Operator Diagnostics & Breakdown (pure CSS Grid only) */
+.t0-print-block-only,
+.t0-print-inline-only {
+  display: none;
+}
+
+.t0-ideal-bucket {
+  display: grid;
+  gap: 0.35rem;
+  margin-bottom: 1rem;
+}
+
+.t0-ideal-bucket-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.t0-ideal-bucket-title {
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: baseline;
+  justify-content: start;
+  gap: 0.45rem;
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.t0-ideal-card {
+  grid-template-columns: 3ch minmax(0, 1fr) auto;
+}
+
+.t0-ideal-card-main {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.t0-ideal-card-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t0-ideal-card-meta {
+  display: inline-grid;
+  grid-auto-flow: column;
+  justify-content: start;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.t0-ideal-card-times {
+  display: grid;
+  justify-items: end;
+  gap: 0.08rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.t0-ideal-table {
+  table-layout: fixed;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.t0-ideal-table .t0-col-nowrap {
+  width: auto;
+}
+
+.t0-ideal-col-rank {
+  width: 2.75rem;
+}
+
+.t0-ideal-col-diff {
+  width: 4.5rem;
+}
+
+.t0-ideal-col-name {
+  width: auto;
+}
+
+.t0-ideal-col-bib {
+  width: 3.4rem;
+}
+
+.t0-ideal-col-tag {
+  width: 3.6rem;
+}
+
+.t0-ideal-col-finish {
+  width: 9.75rem;
+}
+
+.t0-ideal-col-runs {
+  width: 11.25rem;
+}
+
+.t0-ideal-cell-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 680px) {
+  .t0-ideal-col-finish {
+    width: 0;
+    display: none;
+  }
+  .t0-ideal-table th:nth-child(6),
+  .t0-ideal-table td:nth-child(6) {
+    display: none;
+  }
+}
+
+.t0-ideal-diag {
+  display: grid;
+  gap: 0.65rem;
+  margin-bottom: 0.85rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.t0-ideal-diag-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.t0-ideal-diag-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, max-content));
+  gap: 0.45rem 1rem;
+  font-size: 0.82rem;
+}
+
+.t0-ideal-diag-list {
+  display: grid;
+  gap: 0.3rem;
+  margin-top: 0.45rem;
+}
+
+.t0-ideal-diag-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.35rem 0.55rem;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border);
+  background: var(--background);
+  font-size: 0.8rem;
+}
+
+.t0-ideal-runs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.t0-ideal-run-box {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--secondary);
+}
+
+@media (max-width: 600px) {
+  .t0-ideal-runs-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

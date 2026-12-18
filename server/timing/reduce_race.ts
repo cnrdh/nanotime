@@ -11,6 +11,7 @@ import {
   computePlannedStartNs,
   resolveStartNs,
 } from "./engine.ts";
+import { assignIdealBucketRanks } from "./ideal.ts";
 import {
   canonicalEmitId,
   compareSignalEvents,
@@ -95,6 +96,8 @@ export interface ReduceRaceStateParams {
   photocellOptions?: PurePhotocellMatchOptions;
   /** When false, skip building the live pass feed (useful for server results-only recompute). Default: true. */
   includeLiveEvents?: boolean;
+  /** When true on Ideal-time races, include unpaired Round 1/2 run passes in `liveEvents` (operator-only). Default: false. */
+  includeUnpairedIdeal?: boolean;
 }
 
 export interface ReducedRaceState {
@@ -276,6 +279,7 @@ export const reduceRaceState = ({
   gateOptions,
   photocellOptions,
   includeLiveEvents = true,
+  includeUnpairedIdeal = false,
 }: ReduceRaceStateParams): ReducedRaceState => {
   const timeZone = race.active?.timeZone || "Europe/Oslo";
 
@@ -836,12 +840,21 @@ export const reduceRaceState = ({
     }
   }
 
+  // Assign Ideal-time whole-second bucket ranks AFTER photocell finish pairing
+  if (race.competition === "ideal") {
+    assignIdealBucketRanks(race, resultsByAthleteId, athletesById);
+  }
+
   // 7c. Derive clean, deduplicated liveEvents from final per-athlete results
   for (const athlete of athletesById.values()) {
     const bucket = signalsByAthlete.get(athlete.id);
     const result = resultsByAthleteId.get(athlete.id)!;
 
     if (!includeLiveEvents || !bucket || bucket.liveCandidates.length === 0) {
+      continue;
+    }
+
+    if (race.competition === "ideal" && !includeUnpairedIdeal && !result.ideal) {
       continue;
     }
 
@@ -853,10 +866,16 @@ export const reduceRaceState = ({
       if (!byNs.has(cand.nsBig)) byNs.set(cand.nsBig, cand);
     }
 
-    if (result.passes.length > 0) {
+    const authoritativePasses = result.passes.length > 0
+      ? result.passes
+      : race.competition === "ideal" && includeUnpairedIdeal && result.runs
+      ? result.runs.flatMap((r) => r.passes)
+      : [];
+
+    if (authoritativePasses.length > 0) {
       // Authoritative course splits from computeAthleteResult: excludes post-finish
       // walkovers, debounces parallel loops, and labels multi-lap splits accurately.
-      for (const passRec of result.passes) {
+      for (const passRec of authoritativePasses) {
         if (passRec.ns === undefined) continue;
         const cand = byTimerNs.get(`${passRec.timer ?? ""}\0${passRec.ns}`) ??
           byNs.get(passRec.ns);
@@ -1016,6 +1035,7 @@ export const reduceRaceStateFromStorage = async (
     includeGates?: boolean;
     includeFinishPhotocells?: boolean;
     includeLiveEvents?: boolean;
+    includeUnpairedIdeal?: boolean;
     gateOptions?: PureGateMatchOptions;
     photocellOptions?: PurePhotocellMatchOptions;
   } = {},
@@ -1048,5 +1068,6 @@ export const reduceRaceStateFromStorage = async (
     gateOptions: opts.gateOptions,
     photocellOptions: opts.photocellOptions,
     includeLiveEvents: opts.includeLiveEvents ?? false,
+    includeUnpairedIdeal: opts.includeUnpairedIdeal ?? false,
   });
 };

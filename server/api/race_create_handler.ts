@@ -12,6 +12,12 @@ import {
   readJsonBodyBounded,
   readSessionUser,
 } from "./auth.ts";
+import {
+  parseCompetitionUpdate,
+  parseRunsUpdate,
+  parseStartTypeUpdate,
+  ValidationError,
+} from "./race_setup_handler.ts";
 
 export interface PublicOrgListItem {
   id: string;
@@ -122,6 +128,9 @@ interface CreateRaceBody {
   orgName?: unknown;
   country?: unknown;
   timeZone?: unknown;
+  competition?: unknown;
+  startType?: unknown;
+  runs?: unknown;
 }
 
 const findRaceEmbeddedOrgById = async (
@@ -196,6 +205,31 @@ export const createRaceCreateHandler = (
       return c.json({ error: "Invalid race date or time zone" }, 400);
     }
 
+    let competition: Race["competition"];
+    let startType: Race["startType"];
+    let runs: Race["runs"];
+    try {
+      if (body && "competition" in body && body.competition !== undefined) {
+        competition = parseCompetitionUpdate(body.competition);
+      }
+      if (body && "startType" in body && body.startType !== undefined) {
+        startType = parseStartTypeUpdate(body.startType);
+      }
+      if (body && "runs" in body && body.runs !== undefined) {
+        runs = parseRunsUpdate(body.runs, { from, until, timeZone });
+      }
+      if (competition === "ideal" && (!runs || runs.length < 2)) {
+        throw new ValidationError(
+          "Ideal-time races require at least 2 configured runs",
+        );
+      }
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return c.json({ error: err.message }, 400);
+      }
+      throw err;
+    }
+
     let targetOrg: Org | null = null;
 
     if (orgId) {
@@ -265,6 +299,9 @@ export const createRaceCreateHandler = (
         until,
         timeZone,
       },
+      ...(competition !== undefined ? { competition } : {}),
+      ...(startType !== undefined ? { startType } : {}),
+      ...(runs !== undefined ? { runs } : {}),
       timers: [],
       categories: [],
     };

@@ -2,9 +2,23 @@ import type { Context } from "hono";
 import { streamText } from "hono/streaming";
 import { formatZdtIsoNs } from "../helpers/fast_time.ts";
 import { stringify } from "../helpers/json.ts";
-import type { RaceResultRecord, StorageBackend } from "../storage/types.ts";
+import type {
+  RacePassRecord,
+  RaceResultRecord,
+  StorageBackend,
+} from "../storage/types.ts";
+import {
+  getPairedIdealAthleteIds,
+  getSelectedIdealEventIds,
+  redactResultForPublicIdeal,
+} from "../timing/ideal.ts";
 import { reduceRaceStateFromStorage } from "../timing/reduce_race.ts";
-import { assertCanViewRace, type AuthConfig } from "./auth.ts";
+import {
+  assertCanViewRace,
+  type AuthConfig,
+  canOperateRace,
+  readSessionUser,
+} from "./auth.ts";
 
 export const createTimesHandler = (
   storage: StorageBackend,
@@ -19,6 +33,13 @@ export const createTimesHandler = (
       authConfig,
       storage,
     );
+
+    const user = await readSessionUser(c, authConfig, storage);
+    const isOperator = await canOperateRace(user, race, storage);
+    if (isOperator) {
+      c.header("Cache-Control", "private, no-store");
+      c.header("Vary", "Cookie");
+    }
 
     const timeZone = race.active.timeZone || "Europe/Oslo";
     const allAthletes = await storage.listRaceAthletes(raceid);
@@ -40,9 +61,35 @@ export const createTimesHandler = (
     const storedResultsByAthlete = new Map<string, RaceResultRecord>(
       storedResults.map((r) => [r.athleteId, r]),
     );
+    const shouldRedactIdeal = !isOperator && race.competition === "ideal";
+    const pairedIds = reduced && race.competition === "ideal"
+      ? getPairedIdealAthleteIds(race, reduced)
+      : new Set<string>();
+    const isSingle = athleteid !== undefined;
+    const selectedEventIds = shouldRedactIdeal && reduced && isSingle
+      ? getSelectedIdealEventIds(race, reduced)
+      : null;
+
+    const mapPass = (p: RacePassRecord) => ({
+      ...(p.id !== undefined ? { id: p.id } : {}),
+      name: p.name,
+      role: p.role,
+      ...(p.rule !== undefined ? { rule: p.rule } : {}),
+      ...(p.km !== undefined ? { km: p.km } : {}),
+      ...(p.ns !== undefined
+        ? {
+          pass: {
+            timer: p.timer ?? "",
+            tag: p.tag ?? "",
+            ns: p.ns,
+            z: formatZdtIsoNs(p.ns, timeZone),
+          },
+        }
+        : {}),
+      elapsed: p.elapsedIso,
+    });
 
     return streamText(c, async (stream) => {
-      const isSingle = athleteid !== undefined;
       const lines: string[] = [];
 
       for (const athlete of targetAthletes) {
@@ -50,9 +97,12 @@ export const createTimesHandler = (
         const activeCount = reduced.activeSignalCountByAthleteId.get(athlete.id) ?? 0;
         const touched = reduced.touchedAthleteIds.has(athlete.id);
         const stored = storedResultsByAthlete.get(athlete.id);
-        const result = activeCount > 0 || touched || !stored
+        const rawResult = activeCount > 0 || touched || !stored
           ? reduced.resultsByAthleteId.get(athlete.id)!
           : stored;
+        const result = shouldRedactIdeal
+          ? redactResultForPublicIdeal(rawResult, pairedIds)
+          : rawResult;
 
         const start = isSingle && result.startNs !== null
           ? formatZdtIsoNs(result.startNs, timeZone)
@@ -61,58 +111,63 @@ export const createTimesHandler = (
           ? formatZdtIsoNs(result.finishNs, timeZone)
           : null;
 
-        const passes = result.passes.map((p) => ({
-          ...(p.id !== undefined ? { id: p.id } : {}),
-          name: p.name,
-          role: p.role,
-          ...(p.rule !== undefined ? { rule: p.rule } : {}),
-          ...(p.km !== undefined ? { km: p.km } : {}),
-          ...(p.ns !== undefined
-            ? {
-              pass: {
-                timer: p.timer ?? "",
-                tag: p.tag ?? "",
-                ns: p.ns,
-                z: formatZdtIsoNs(p.ns, timeZone),
-              },
-            }
-            : {}),
-          elapsed: p.elapsedIso,
-        }));
+        const passes = result.passes.map(mapPass);
+        const runs = result.runs
+          ? result.runs.map((r) => ({
+            run: r.run,
+            ...(r.label !== undefined ? { label: r.label } : {}),
+            start: formatZdtIsoNs(r.startNs, timeZone),
+            finish: r.finishNs !== null ? formatZdtIsoNs(r.finishNs, timeZone) : null,
+            used: r.usedDurationIso,
+            ...(r.timer !== undefined ? { timer: r.timer } : {}),
+            ...(r.tag !== undefined ? { tag: r.tag } : {}),
+            passes: r.passes.map(mapPass),
+          }))
+          : undefined;
 
         let times: unknown[] | undefined;
         let allSignals: unknown[] | undefined;
 
         if (isSingle) {
-          const auditSignals = reduced.auditSignalsByAthleteId.get(athlete.id) ?? [];
+          if (shouldRedactIdeal && !pairedIds.has(athlete.id)) {
+            times = [];
+            allSignals = [];
+          } else {
+            const rawAudit = reduced.auditSignalsByAthleteId.get(athlete.id) ?? [];
+            const auditSignals = shouldRedactIdeal && selectedEventIds
+              ? rawAudit.filter((s) =>
+                !s.voided && selectedEventIds.has(s.eventId)
+              )
+              : rawAudit;
 
-          times = auditSignals
-            .filter((s) =>
-              !s.voided &&
-              (result.startNs === null || BigInt(s.ns) > result.startNs)
-            )
-            .map((s) => ({
+            times = auditSignals
+              .filter((s) =>
+                !s.voided &&
+                (result.startNs === null || BigInt(s.ns) > result.startNs)
+              )
+              .map((s) => ({
+                timer: s.timer,
+                tag: s.tag ?? "",
+                ns: BigInt(s.ns),
+                z: new Temporal.ZonedDateTime(BigInt(s.ns), timeZone),
+              }));
+
+            allSignals = auditSignals.map((s) => ({
+              eventId: s.eventId,
               timer: s.timer,
-              tag: s.tag ?? "",
-              ns: BigInt(s.ns),
-              z: new Temporal.ZonedDateTime(BigInt(s.ns), timeZone),
+              ...(s.tag ? { tag: s.tag } : {}),
+              ...(s.seq !== undefined ? { seq: s.seq } : {}),
+              ns: s.ns,
+              z: s.z,
+              time: s.z,
+              src: s.src,
+              by: s.by,
+              ...(s.note ? { note: s.note } : {}),
+              ...(s.raw ? { raw: s.raw } : {}),
+              ...(s.voided ? { voided: true } : {}),
+              preStart: result.startNs !== null && BigInt(s.ns) <= result.startNs,
             }));
-
-          allSignals = auditSignals.map((s) => ({
-            eventId: s.eventId,
-            timer: s.timer,
-            ...(s.tag ? { tag: s.tag } : {}),
-            ...(s.seq !== undefined ? { seq: s.seq } : {}),
-            ns: s.ns,
-            z: s.z,
-            time: s.z,
-            src: s.src,
-            by: s.by,
-            ...(s.note ? { note: s.note } : {}),
-            ...(s.raw ? { raw: s.raw } : {}),
-            ...(s.voided ? { voided: true } : {}),
-            preStart: result.startNs !== null && BigInt(s.ns) <= result.startNs,
-          }));
+          }
         }
 
         lines.push(
@@ -124,6 +179,8 @@ export const createTimesHandler = (
             finish,
             used: result.usedDurationIso,
             passes,
+            ...(runs !== undefined ? { runs } : {}),
+            ...(result.ideal !== undefined ? { ideal: result.ideal } : {}),
             ...(times !== undefined ? { times } : {}),
             ...(allSignals !== undefined ? { allSignals } : {}),
           }),

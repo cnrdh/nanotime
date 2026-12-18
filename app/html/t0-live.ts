@@ -30,6 +30,8 @@ import {
   T0RaceContext,
 } from "./context.ts";
 import type { Race, Starter } from "t0/server/types.ts";
+import type { IdealResultSummary } from "t0/server/storage/types.ts";
+import { formatIdealRunsPair } from "t0/server/timing/ideal.ts";
 import {
   type ChunkManifestResponse,
   type RaceMachineFetchers,
@@ -45,6 +47,7 @@ interface LiveMessage {
   used: string | null;
   usedMs: number | null;
   usedFormatted: string;
+  ideal?: IdealResultSummary;
   searchHay: string;
   station: { id: string; name: string; role: string };
   athlete: Starter;
@@ -204,6 +207,7 @@ export class T0Live extends LitElement {
   accessor #operatorReady = false;
 
   #operatorLoadPromise: Promise<void> | null = null;
+  #standaloneOperatorMode = false;
 
   override createRenderRoot() {
     return this;
@@ -245,6 +249,18 @@ export class T0Live extends LitElement {
       this.#startedRaceId = this.race.id;
       this.#mode = this.#isPastRace() ? "sim" : "live";
       this.#startLiveMessageSourcing();
+      return;
+    }
+    if (
+      this.#machine &&
+      this.#machine !== this.race?.machine &&
+      this.context?.auth?.loaded
+    ) {
+      const wantOp = this.#canEdit() && this.race?.competition === "ideal";
+      if (wantOp !== this.#standaloneOperatorMode) {
+        this.#standaloneOperatorMode = wantOp;
+        void this.#machine.resetAndRefresh(this.#createMachineFetchers());
+      }
     }
   }
 
@@ -302,6 +318,9 @@ export class T0Live extends LitElement {
       { id: "", name: "", role: "pass" };
     const time = String(payload.IncidentTimeStamp ?? "");
     const resolution = raceResolution(this.race);
+    const ideal = this.race?.competition === "ideal" && this.#machine
+      ? this.#machine.getAthleteResult(athlete.id)?.ideal
+      : undefined;
     const msg: LiveMessage = {
       id: evId || String(payload.Id),
       order: this.#total + 1,
@@ -310,7 +329,12 @@ export class T0Live extends LitElement {
       time,
       used,
       usedMs: durationToMs(used),
-      usedFormatted: used ? formatDurationAtResolution(used, resolution) : time,
+      usedFormatted: ideal
+        ? `${ideal.diffFormatted} s`
+        : used
+        ? formatDurationAtResolution(used, resolution)
+        : time,
+      ...(ideal ? { ideal } : {}),
       searchHay: `${athlete.bib ?? ""} ${athlete.gn ?? ""} ${
         athlete.fn ?? ""
       } ${athlete.club ?? ""} ${athlete.team ?? ""} ${athlete.cat ?? ""} ${
@@ -335,6 +359,36 @@ export class T0Live extends LitElement {
   }
 
   #createMachineFetchers(): RaceMachineFetchers {
+    const isOperatorIdeal = Boolean(
+      this.#canEdit() && this.race?.competition === "ideal",
+    );
+    this.#standaloneOperatorMode = isOperatorIdeal;
+    if (isOperatorIdeal) {
+      return {
+        fetchChunkManifest: async (raceId, afterSeq, signal) => {
+          const res = await fetch(
+            apiUrl(`/race/${raceId}/chunks?after=${afterSeq}&operator=1`),
+            { signal, credentials: "same-origin" },
+          );
+          if (!res.ok) return null;
+          return (await res.json()) as ChunkManifestResponse;
+        },
+        fetchSignalChunk: async (raceId, name, signal) => {
+          const res = await fetch(
+            apiUrl(`/race/${raceId}/signal/${name}?operator=1`),
+            { signal, credentials: "same-origin" },
+          );
+          return await readSignalChunkResponse(name, res);
+        },
+        fetchLegacyLiveSnapshot: async (raceId, signal) => {
+          const res = await fetch(
+            apiUrl(`/live/${raceId}/snapshot?operator=1`),
+            { signal, credentials: "same-origin" },
+          );
+          return res.ok ? await res.text() : null;
+        },
+      };
+    }
     return {
       fetchChunkManifest: async (raceId, afterSeq, signal) => {
         const res = await fetch(
@@ -353,6 +407,15 @@ export class T0Live extends LitElement {
         return res.ok ? await res.text() : null;
       },
     };
+  }
+
+  #pairedIdealIds(machine: RaceStateMachine): Set<string> | null {
+    if (this.race?.competition !== "ideal") return null;
+    const ids = new Set<string>();
+    for (const [id, entry] of machine.getResults()) {
+      if (entry.ideal) ids.add(id);
+    }
+    return ids;
   }
 
   #startLiveMessageSourcing() {
@@ -397,8 +460,12 @@ export class T0Live extends LitElement {
           this.#machineCursor = 0;
         }
         let added = 0;
+        const pairedIds = this.#pairedIdealIds(machine);
         while (this.#machineCursor < events.length) {
           const ev = events[this.#machineCursor++];
+          if (pairedIds && !pairedIds.has(ev.athlete.id)) {
+            continue;
+          }
           if (
             this.#ingestPayload(
               ev as unknown as Record<string, unknown>,
@@ -452,8 +519,12 @@ export class T0Live extends LitElement {
           this.#machineCursor = 0;
         }
         let added = 0;
+        const pairedIds = this.#pairedIdealIds(sharedForSim);
         while (this.#machineCursor < events.length) {
           const ev = events[this.#machineCursor++];
+          if (pairedIds && !pairedIds.has(ev.athlete.id)) {
+            continue;
+          }
           if (
             this.#ingestPayload(
               ev as unknown as Record<string, unknown>,
@@ -472,19 +543,22 @@ export class T0Live extends LitElement {
         if (replayStarted) return;
         replayStarted = true;
         lastRebuildGen = sharedForSim.rebuildGeneration;
-        if (sharedForSim.events.length === 0) {
-          this.#machineCursor = 0;
+        const pairedIds = this.#pairedIdealIds(sharedForSim);
+        const snapshot = pairedIds
+          ? sharedForSim.events.filter((ev) => pairedIds.has(ev.athlete.id))
+          : [...sharedForSim.events];
+        if (snapshot.length === 0) {
+          this.#machineCursor = sharedForSim.events.length;
           this.#replayDone = true;
           this.#connected = false;
           this.#scheduleFlush();
           return;
         }
-        const snapshot = [...sharedForSim.events];
         this.#connected = true;
         let idx = 0;
         const step = () => {
           if (idx >= snapshot.length) {
-            this.#machineCursor = snapshot.length;
+            this.#machineCursor = sharedForSim.events.length;
             this.#replayDone = true;
             this.#connected = false;
             this.#burstTimer = null;
@@ -756,7 +830,22 @@ export class T0Live extends LitElement {
     );
 
     const resolution = raceResolution(this.race);
+    const isIdeal = race.competition === "ideal";
     const getCatRanks = (cat: string) => {
+      if (isIdeal) {
+        const idealRanks = new Map<string, StationStanding>();
+        for (const list of this.#messages.values()) {
+          for (const m of list) {
+            if (m.ideal?.rank != null) {
+              idealRanks.set(m.id, {
+                rank: m.ideal.rank,
+                behind: `<${m.ideal.bucketSeconds} s`,
+              });
+            }
+          }
+        }
+        return idealRanks;
+      }
       let ranks = this.#catRanksCache.get(cat);
       if (!ranks) {
         const allSectionRows = this.#messages.get(cat) ?? [];
@@ -767,6 +856,9 @@ export class T0Live extends LitElement {
     };
 
     const canEdit = this.#canEdit();
+    const idealDiag = isIdeal && canEdit && this.#machine
+      ? this.#machine.getIdealDiagnostics()
+      : null;
 
     return html`
       ${raceSearchBox({
@@ -1072,6 +1164,79 @@ export class T0Live extends LitElement {
       ${canEdit && this.#operatorReady
         ? html`<t0-live-operator .race="${race}" .lang="${lang}"></t0-live-operator>`
         : null}
+      ${idealDiag
+        ? html`
+          <section class="t0-ideal-diag" aria-label="${t("ideal.diagnosticsTitle", lang)}">
+            <div class="t0-ideal-diag-head">
+              <strong class="text-sm">${t("ideal.diagnosticsTitle", lang)}</strong>
+              <span class="t0-role-pill">${t("account.roleOperator", lang)}</span>
+            </div>
+            <div class="t0-ideal-diag-stats mono">
+              <span>${t("ideal.run1", lang)}: <strong>${idealDiag.run1Count}</strong></span>
+              <span>${t("ideal.run2", lang)}: <strong>${idealDiag.run2Count}</strong></span>
+              <span>${t("ideal.paired", lang)}: <strong>${idealDiag.pairedCount}</strong></span>
+              <span>${t("ideal.outOfWindow", lang)}: <strong>${idealDiag.outOfWindowCount}</strong></span>
+              ${idealDiag.duplicateInWindowCount > 0
+                ? html`<span>${t("ideal.duplicates", lang)}: <strong>${idealDiag.duplicateInWindowCount}</strong></span>`
+                : null}
+            </div>
+            ${idealDiag.unpairedRun1.length > 0
+              ? html`
+                <details>
+                  <summary class="text-xs text-muted-foreground" style="cursor: pointer;">
+                    ${t("ideal.unpairedRun1", lang, { count: idealDiag.unpairedRun1.length })}
+                  </summary>
+                  <div class="t0-ideal-diag-list">
+                    ${idealDiag.unpairedRun1.map((u) => html`
+                      <div
+                        class="t0-ideal-diag-row"
+                        style="cursor: pointer;"
+                        @click="${(e: Event) => openAthlete(e, u.athlete, null)}"
+                      >
+                        <span class="t0-bib-badge mono">${u.bib ?? "—"}</span>
+                        <span>
+                          ${u.athlete.gn ?? ""} ${u.athlete.fn ?? ""}
+                          ${u.tag ? html`<span class="mono text-xs text-muted-foreground">(#${u.tag})</span>` : null}
+                        </span>
+                        <span class="mono text-xs text-muted-foreground">
+                          ${t("ideal.run1", lang)}: ${u.used} @ ${u.clock}
+                        </span>
+                      </div>
+                    `)}
+                  </div>
+                </details>
+              `
+              : null}
+            ${idealDiag.unpairedRun2.length > 0
+              ? html`
+                <details>
+                  <summary class="text-xs text-muted-foreground" style="cursor: pointer;">
+                    ${t("ideal.unpairedRun2", lang, { count: idealDiag.unpairedRun2.length })}
+                  </summary>
+                  <div class="t0-ideal-diag-list">
+                    ${idealDiag.unpairedRun2.map((u) => html`
+                      <div
+                        class="t0-ideal-diag-row"
+                        style="cursor: pointer;"
+                        @click="${(e: Event) => openAthlete(e, u.athlete, null)}"
+                      >
+                        <span class="t0-bib-badge mono">${u.bib ?? "—"}</span>
+                        <span>
+                          ${u.athlete.gn ?? ""} ${u.athlete.fn ?? ""}
+                          ${u.tag ? html`<span class="mono text-xs text-muted-foreground">(#${u.tag})</span>` : null}
+                        </span>
+                        <span class="mono text-xs text-muted-foreground">
+                          ${t("ideal.run2", lang)}: ${u.used} @ ${u.clock}
+                        </span>
+                      </div>
+                    `)}
+                  </div>
+                </details>
+              `
+              : null}
+          </section>
+        `
+        : null}
       ${this.#groupBy === "flat"
         ? (this.#viewMode === "compact"
           ? html`
@@ -1243,12 +1408,13 @@ const liveEmitRow = (
   m: LiveMessage,
   i: number,
 ) => {
-  const { isNew, time, usedFormatted, station, athlete } = m;
+  const { isNew, time, usedFormatted, station, athlete, ideal } = m;
   const rank = standing?.rank ?? null;
   const behind = standing?.behind ?? null;
   const { bib, cat, gn, fn, club, country } = athlete;
   const isFinish = station.role === "finish";
-  const rankDisplay = isFinish && rank !== null && rank >= 1 && rank <= 3
+  const stationLabel = ideal ? formatIdealRunsPair(ideal) : station.name;
+  const rankDisplay = (isFinish || Boolean(ideal)) && rank !== null && rank >= 1 && rank <= 3
     ? medalIcon(rank)
     : rank !== null
     ? String(rank)
@@ -1295,8 +1461,7 @@ const liveEmitRow = (
           ${showCat && cat ? html`<span>${cat}</span>` : null}
         </span>
       </div>
-      <div class="text-xs sm:text-sm text-muted-foreground">${station
-        .name}</div>
+      <div class="text-xs sm:text-sm text-muted-foreground ${ideal ? "mono" : ""}">${stationLabel}</div>
       <div
         class="mono text-sm sm:text-base"
         title="${time}"
@@ -1320,12 +1485,13 @@ const liveCompactRow = (
 (
   m: LiveMessage,
 ) => {
-  const { isNew, time, usedFormatted, station, athlete } = m;
+  const { isNew, time, usedFormatted, station, athlete, ideal } = m;
   const rank = standing?.rank ?? null;
   const behind = standing?.behind ?? null;
   const { bib, cat, gn, fn } = athlete;
   const isFinish = station.role === "finish";
-  const rankDisplay = isFinish && rank !== null && rank >= 1 && rank <= 3
+  const stationLabel = ideal ? formatIdealRunsPair(ideal) : station.name;
+  const rankDisplay = (isFinish || Boolean(ideal)) && rank !== null && rank >= 1 && rank <= 3
     ? medalIcon(rank)
     : rank !== null
     ? String(rank)
@@ -1360,9 +1526,9 @@ const liveCompactRow = (
             : null}
         </span>
       </td>
-      <td class="t0-col-nowrap text-xs text-muted-foreground"
+      <td class="t0-col-nowrap text-xs text-muted-foreground ${ideal ? "mono" : ""}"
         style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-        ${station.name}
+        ${stationLabel}
       </td>
       <td
         class="mono t0-col-num t0-col-nowrap t0-result-behind"

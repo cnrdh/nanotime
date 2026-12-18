@@ -3,6 +3,7 @@ import { streamText } from "hono/streaming";
 import { stringify } from "../helpers/json.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import { computePlannedStartNs } from "../timing/engine.ts";
+import { isTerminalNonFinishStatus } from "../timing/ideal.ts";
 import type { Race } from "../types.ts";
 import {
   type AuthConfig,
@@ -59,6 +60,11 @@ export const createRacelistHandler = (
           continue;
         }
 
+        const isOperator = viewer
+          ? await canOperateRace(viewer, race, storage)
+          : false;
+        const redactIdeal = race.competition === "ideal" && !isOperator;
+
         const [athletes, results] = await Promise.all([
           storage.listRaceAthletes(race.id),
           storage.listRaceResults(race.id),
@@ -72,6 +78,40 @@ export const createRacelistHandler = (
 
         for (const a of athletes) {
           const res = resultById.get(a.id);
+          if (redactIdeal) {
+            const isPairedIdealFinisher = Boolean(res?.ideal) &&
+              res?.status === "FIN";
+            const explicitOrNonFinish = a.status ??
+              (isTerminalNonFinishStatus(res?.status) ? res?.status : "");
+            if (!TERMINAL_FLAGS.has(explicitOrNonFinish)) {
+              activeStarters++;
+              if (isPairedIdealFinisher) finishedStarters++;
+              const pNs = computePlannedStartNs(race, a);
+              if (
+                pNs !== null &&
+                (lastPlannedStartNs === null || pNs > lastPlannedStartNs)
+              ) {
+                lastPlannedStartNs = pNs;
+              }
+            }
+            if (isPairedIdealFinisher) {
+              if (res?.finishNs !== null && res?.finishNs !== undefined) {
+                if (lastEventNs === null || res.finishNs > lastEventNs) {
+                  lastEventNs = res.finishNs;
+                }
+              }
+              for (const p of res?.passes ?? []) {
+                if (
+                  p.ns !== undefined &&
+                  (lastEventNs === null || p.ns > lastEventNs)
+                ) {
+                  lastEventNs = p.ns;
+                }
+              }
+            }
+            continue;
+          }
+
           const flag = a.status ?? res?.status ?? "";
           if (!TERMINAL_FLAGS.has(flag)) {
             activeStarters++;

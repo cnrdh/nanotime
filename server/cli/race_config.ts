@@ -4,6 +4,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  parseRunsUpdate,
+} from "../api/race_setup_handler.ts";
 import { stringify } from "../helpers/json.ts";
 import {
   publishRaceSnapshots,
@@ -78,6 +81,62 @@ export const RACE_CONFIG_JSON_SCHEMA: JsonSchemaNode = {
       minLength: 1,
       description: "Race display title",
     },
+    public: {
+      type: ["boolean", "null"],
+      description: "Public visibility flag (false = offline draft)",
+    },
+    links: {
+      type: ["array", "null"],
+      description: "External links displayed on the race Info view",
+      items: { type: "object" },
+    },
+    competition: {
+      type: ["string", "null"],
+      enum: ["standard", "ideal", null],
+      description: 'Competition format: "standard" (fastest time) | "ideal" (Ideal-time)',
+    },
+    startType: {
+      type: ["string", "null"],
+      enum: ["mass", "individual", null],
+      description: 'Start format: "mass" | "individual"',
+    },
+    runs: {
+      type: ["array", "null"],
+      description: "Configured run windows for multi-run / Ideal-time races",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          run: {
+            type: "integer",
+            minimum: 1,
+            description: "1-based sequential run number",
+          },
+          label: {
+            type: ["string", "null"],
+            description: 'Optional display label (e.g. "Run 1", "Runde 1")',
+          },
+          start: {
+            type: "string",
+            minLength: 1,
+            description: "Local wall-clock HH:MM[:SS] or ISO ZonedDateTime",
+          },
+          end: {
+            type: ["string", "null"],
+            description: "Optional explicit window end (HH:MM[:SS] or ISO ZDT)",
+          },
+          durationMinutes: {
+            type: ["number", "null"],
+            description: "Optional max window length in minutes from start",
+          },
+          minElapsedSeconds: {
+            type: ["number", "null"],
+            minimum: 0,
+            description: "Optional per-run minimum elapsed seconds after start",
+          },
+        },
+      },
+    },
     timing: {
       type: ["object", "null"],
       description: "Timing display and tie-ranking configuration",
@@ -89,6 +148,18 @@ export const RACE_CONFIG_JSON_SCHEMA: JsonSchemaNode = {
           default: DEFAULT_RESOLUTION,
           description:
             "Public display & tie-ranking precision as ticks/sec: 1 (1s), 10 (0.1s), 100 (0.01s), 1000 (1ms), 1e6 (1µs), 1e9 (1ns)",
+        },
+        minElapsedSeconds: {
+          type: ["number", "null"],
+          minimum: 0,
+          description:
+            "Minimum elapsed seconds after run/race start before a passing is valid (default: 2 for ideal, 0 for standard)",
+        },
+        bucketResolutionMs: {
+          type: ["integer", "null"],
+          minimum: 1,
+          description:
+            "Grouping bucket size in ms for Ideal-time races (default: 1000)",
         },
       },
     },
@@ -620,14 +691,24 @@ const mergePatchObjects = (
 };
 
 const matchesJsonType = (value: unknown, expected: string): boolean => {
-  if (expected === "null") return value === null;
-  if (expected === "boolean") return typeof value === "boolean";
-  if (expected === "string") return typeof value === "string";
-  if (expected === "number") return typeof value === "number" && Number.isFinite(value);
-  if (expected === "integer") return typeof value === "number" && Number.isInteger(value);
-  if (expected === "array") return Array.isArray(value);
-  if (expected === "object") return isPlainObject(value);
-  return true;
+  switch (expected) {
+    case "null":
+      return value === null;
+    case "boolean":
+      return typeof value === "boolean";
+    case "string":
+      return typeof value === "string";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "array":
+      return Array.isArray(value);
+    case "object":
+      return isPlainObject(value);
+    default:
+      return true;
+  }
 };
 
 const validateNodeAgainstSchema = (
@@ -683,11 +764,18 @@ const validateNodeAgainstSchema = (
       validateNodeAgainstSchema(value[k], childNode, childPath);
     }
   }
+
+  if (Array.isArray(value) && node.items) {
+    for (let i = 0; i < value.length; i++) {
+      validateNodeAgainstSchema(value[i], node.items, `${path}[${i}]`);
+    }
+  }
 };
 
 export const validateRaceConfigPatch = (
   patch: Record<string, unknown>,
   raceId: string,
+  active?: Race["active"],
 ): void => {
   const sanitized: Record<string, unknown> = { ...patch };
   if ("id" in sanitized) {
@@ -702,6 +790,9 @@ export const validateRaceConfigPatch = (
     );
   }
   validateNodeAgainstSchema(sanitized, RACE_CONFIG_JSON_SCHEMA, "");
+  if (Array.isArray(sanitized.runs)) {
+    sanitized.runs = parseRunsUpdate(sanitized.runs, active);
+  }
   // Copy back any coerced values (e.g. timing.resolutionMs "1s" -> 1000)
   for (const [k, v] of Object.entries(sanitized)) {
     patch[k] = v;
@@ -724,10 +815,15 @@ const flattenSchemaRows = (
         : Array.isArray(child.type)
         ? child.type.join(" | ")
         : child.type;
-      const range = child.enum
-        ? ` (1..1e9)`
+      const nonNullEnum = child.enum?.filter((x) => x !== null) ?? [];
+      const range = nonNullEnum.length > 0
+        ? nonNullEnum.every((x) => typeof x === "number")
+          ? ` (1..1e9)`
+          : ` (${nonNullEnum.map(String).join("|")})`
         : child.minimum !== undefined && child.maximum !== undefined
         ? ` (${child.minimum}..${child.maximum})`
+        : child.minimum !== undefined
+        ? ` (>= ${child.minimum})`
         : "";
       const def = child.default !== undefined ? ` [default: ${String(child.default)}]` : "";
       rows.push({
@@ -918,6 +1014,15 @@ export const runRaceConfig = async (
         log(`Name:        ${race.name}`);
         log(`Date:        ${dateStr}`);
         log(`Resolution:  ${formatResolutionLabel(prevRes)}`);
+        if (race.competition) {
+          log(`Competition: ${race.competition}`);
+        }
+        if (race.startType) {
+          log(`Start type:  ${race.startType}`);
+        }
+        if (race.runs && race.runs.length > 0) {
+          log(`Runs:        ${race.runs.length}`);
+        }
         if (race.fis && Object.keys(race.fis).length > 0) {
           log(`FIS:         ${stringify(race.fis)}`);
         }
@@ -933,7 +1038,10 @@ export const runRaceConfig = async (
       };
     }
 
-    validateRaceConfigPatch(patch, race.id);
+    const effectiveActive = isPlainObject(patch.active)
+      ? (patch.active as unknown as Race["active"])
+      : race.active;
+    validateRaceConfigPatch(patch, race.id, effectiveActive);
 
     const beforePlain = toPlainRaceJson(race);
     // Drop legacy timing.resolutionMs once timing.resolution is explicitly updated
@@ -947,6 +1055,9 @@ export const runRaceConfig = async (
     }
 
     const updatedRace = mergedPlain as unknown as Race;
+    if (updatedRace.runs !== undefined) {
+      updatedRace.runs = parseRunsUpdate(updatedRace.runs, updatedRace.active);
+    }
     const nextRes = updatedRace.timing?.resolution;
     const changed = JSON.stringify(beforePlain) !== JSON.stringify(mergedPlain);
 

@@ -17,7 +17,11 @@ import {
 import { t } from "../helpers/language.ts";
 import { canEditRace } from "../helpers/race_auth.ts";
 import { racePhaseTab } from "./t0-race.ts";
-import type { AthleteAuditEntry } from "../timing/race_machine.ts";
+import type {
+  AthleteAuditEntry,
+  ClientRunEntry,
+} from "../timing/race_machine.ts";
+import type { IdealResultSummary } from "t0/server/storage/types.ts";
 
 interface AthletePassInfo {
   id?: string;
@@ -54,9 +58,27 @@ interface AthleteTimesResponse {
   start?: string | null;
   finish?: string | null;
   used?: string | null;
+  runs?: ClientRunEntry[];
+  ideal?: IdealResultSummary;
   passes?: AthletePassInfo[];
   allSignals?: AthleteSignalDebug[];
 }
+
+const genderLabel = (gender: string | undefined, lang: string): string => {
+  switch (gender) {
+    case "f":
+      return t("common.women", lang);
+    case "m":
+      return t("common.men", lang);
+    case "x":
+      return t("common.openGender", lang);
+    default:
+      return "";
+  }
+};
+
+const isRankableGender = (gender: string | undefined): boolean =>
+  gender === "f" || gender === "m" || gender === "x";
 
 interface RankStanding {
   rank: number;
@@ -334,10 +356,13 @@ export class T0AthleteDialog extends LitElement {
       ? athletes.filter((a) => a.group === athlete.group)
       : athletes;
     const sameGroupIds = new Set(sameGroup.map((a) => a.id));
+    const hasGender = isRankableGender(athlete.gender);
     const sameGenderIds = new Set(
-      sameGroup
-        .filter((a) => athlete.gender && a.gender === athlete.gender)
-        .map((a) => a.id),
+      hasGender
+        ? sameGroup
+          .filter((a) => a.gender === athlete.gender)
+          .map((a) => a.id)
+        : [],
     );
     const sameClassIds = new Set(
       sameGroup
@@ -622,15 +647,24 @@ export class T0AthleteDialog extends LitElement {
         : [];
     const debugCount = auditEntries.length > 0 ? auditEntries.length : allSignals.length;
     const status = ath?.status ?? td?.status ?? "";
+    const isIdeal = this.#race?.competition === "ideal";
+    const ideal = td?.ideal;
+    const isPairedIdeal = Boolean(ideal);
+    const hideUnpairedIdeal = isIdeal && !isPairedIdeal && !canEdit;
     const explicitFlags = new Set(["DNS", "DNF", "DSQ", "LPD", "FIN", "COM"]);
+    const nonFinishFlags = new Set(["DNS", "DNF", "DSQ", "LPD"]);
     const resolution = raceResolution(this.#race);
-    const displayResult = td?.used
+    const displayResult = hideUnpairedIdeal
+      ? (nonFinishFlags.has(status) ? status : "")
+      : isIdeal && ideal
+      ? `${ideal.diffFormatted} s`
+      : td?.used
       ? formatDurationAtResolution(td.used, resolution)
       : explicitFlags.has(status)
       ? (status === "FIN" || status === "COM" ? t("common.completed", lang) : status)
       : "";
 
-    const targetTab = racePhaseTab(this.#race);
+    const targetTab = racePhaseTab(this.#race, canEdit);
     const targetTabLabel = targetTab === "startlist"
       ? t("nav.startlist", lang)
       : targetTab === "live"
@@ -750,37 +784,57 @@ export class T0AthleteDialog extends LitElement {
               <!-- Metadata -->
               <section style="display: grid; gap: 0.5rem;">
                 <dl class="t0-dialog-meta">
-                  ${this.#rankClass !== null
-                    ? metaItem(
-                      ath.cat
-                        ? t("athlete.classWithName", lang, { cat: ath.cat })
-                        : t("athlete.classRank", lang),
-                      fmtRankSummary(this.#rankClass),
-                      true,
-                    )
-                    : null}
-                  ${this.#rankGender !== null
-                    ? metaItem(
-                      `${
-                        ath.gender === "f"
-                          ? t("common.women", lang)
-                          : t("common.men", lang)
-                      }${ath.group ? ` ${ath.group}` : ""}`,
-                      fmtRankSummary(this.#rankGender),
-                      true,
-                    )
-                    : null}
-                  ${this.#rankTotal !== null
-                    ? metaItem(
-                      ath.group
-                        ? t("athlete.overallWithGroup", lang, { group: ath.group })
-                        : t("athlete.overallRank", lang),
-                      fmtRankSummary(this.#rankTotal),
-                      true,
-                      ath.group
-                        ? t("athlete.rankAcrossGroup", lang, { group: ath.group })
-                        : undefined,
-                    )
+                  ${isIdeal && ideal
+                    ? html`
+                      ${ideal.rank !== null
+                        ? metaItem(
+                          t("ideal.rankLabel", lang),
+                          fmtRankBadge(ideal.rank, true),
+                          true,
+                        )
+                        : null}
+                      ${metaItem(
+                        t("ideal.bucketLabel", lang),
+                        `<${ideal.bucketSeconds} s`,
+                        true,
+                      )}
+                      ${metaItem(
+                        t("ideal.diffLabel", lang),
+                        `${ideal.diffFormatted} s`,
+                        true,
+                      )}
+                    `
+                    : !hideUnpairedIdeal
+                    ? html`
+                      ${this.#rankClass !== null
+                        ? metaItem(
+                          ath.cat
+                            ? t("athlete.classWithName", lang, { cat: ath.cat })
+                            : t("athlete.classRank", lang),
+                          fmtRankSummary(this.#rankClass),
+                          true,
+                        )
+                        : null}
+                      ${this.#rankGender !== null && isRankableGender(ath.gender)
+                        ? metaItem(
+                          `${genderLabel(ath.gender, lang)}${ath.group ? ` ${ath.group}` : ""}`,
+                          fmtRankSummary(this.#rankGender),
+                          true,
+                        )
+                        : null}
+                      ${this.#rankTotal !== null
+                        ? metaItem(
+                          ath.group
+                            ? t("athlete.overallWithGroup", lang, { group: ath.group })
+                            : t("athlete.overallRank", lang),
+                          fmtRankSummary(this.#rankTotal),
+                          true,
+                          ath.group
+                            ? t("athlete.rankAcrossGroup", lang, { group: ath.group })
+                            : undefined,
+                        )
+                        : null}
+                    `
                     : null}
                   ${ath.bib !== undefined
                     ? metaItem(
@@ -811,14 +865,14 @@ export class T0AthleteDialog extends LitElement {
                     ath.startplanned || "—",
                     true,
                   )}
-                  ${td?.start
+                  ${!hideUnpairedIdeal && td?.start
                     ? metaItem(
                       t("athlete.startTime", lang),
                       fmtClockFine(td.start),
                       true,
                     )
                     : null}
-                  ${td?.finish
+                  ${!hideUnpairedIdeal && td?.finish
                     ? metaItem(
                       t("athlete.finishTime", lang),
                       fmtClockFine(td.finish),
@@ -833,10 +887,51 @@ export class T0AthleteDialog extends LitElement {
                 </dl>
               </section>
 
-              <!-- Split Times -->
+              <!-- Split Times / Ideal Breakdown -->
               <section style="display: grid; gap: 0.45rem;">
                 ${this.#loading
                   ? html`<span class="text-xs text-muted-foreground">…</span>`
+                  : hideUnpairedIdeal
+                  ? html`<span class="text-xs text-muted-foreground">—</span>`
+                  : isIdeal && ideal
+                  ? html`
+                    <div class="t0-ideal-runs-grid">
+                      <div class="t0-ideal-run-box">
+                        <span class="text-xs text-muted-foreground">${t("ideal.run1", lang)}</span>
+                        <span class="mono text-base font-semibold" style="font-variant-numeric: tabular-nums;">
+                          ${ideal.run1.used}
+                        </span>
+                        <span class="mono text-xs text-muted-foreground" style="font-variant-numeric: tabular-nums;">
+                          @ ${ideal.run1.finishClock}
+                        </span>
+                      </div>
+                      <div class="t0-ideal-run-box">
+                        <span class="text-xs text-muted-foreground">${t("ideal.run2", lang)}</span>
+                        <span class="mono text-base font-semibold" style="font-variant-numeric: tabular-nums;">
+                          ${ideal.run2.used}
+                        </span>
+                        <span class="mono text-xs text-muted-foreground" style="font-variant-numeric: tabular-nums;">
+                          @ ${ideal.run2.finishClock}
+                        </span>
+                      </div>
+                    </div>
+                  `
+                  : isIdeal && canEdit && td?.runs && td.runs.length > 0
+                  ? html`
+                    <div class="t0-ideal-runs-grid">
+                      ${td.runs.map((r) => html`
+                        <div class="t0-ideal-run-box">
+                          <span class="text-xs text-muted-foreground">${r.label || `${t("ideal.colRuns", lang)} ${r.run}`}</span>
+                          <span class="mono text-base font-semibold" style="font-variant-numeric: tabular-nums;">
+                            ${r.used ? formatDurationAtResolution(r.used, resolution) : "—"}
+                          </span>
+                          ${r.finish
+                            ? html`<span class="mono text-xs text-muted-foreground">@ ${fmtClock(r.finish)}</span>`
+                            : null}
+                        </div>
+                      `)}
+                    </div>
+                  `
                   : stationRows.length === 0
                   ? html`<span class="text-xs text-muted-foreground">—</span>`
                   : html`
@@ -959,8 +1054,10 @@ export class T0AthleteDialog extends LitElement {
                 `
                 : null}
 
-              <!-- Debug: Gated behind bug icon -->
-              <section style="display: grid; gap: 0.5rem;">
+              <!-- Debug: Gated behind bug icon (hidden for unpaired public Ideal athletes) -->
+              ${!hideUnpairedIdeal
+                ? html`
+                  <section style="display: grid; gap: 0.5rem;">
                 <button
                   type="button"
                   aria-expanded="${this.#debugOpen}"
@@ -1101,6 +1198,8 @@ export class T0AthleteDialog extends LitElement {
                     `)
                   : null}
               </section>
+                `
+                : null}
             </div>
           `
           : null}

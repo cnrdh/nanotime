@@ -12,17 +12,21 @@ import { raceResolution, VALID_RESOLUTIONS } from "../helpers/duration.ts";
 import { defaultRaceLinks, safeExternalHref } from "../helpers/race_links.ts";
 import { t0Icon } from "./icon.ts";
 import type {
+  CompetitionType,
   EmitStation,
   Group,
   GroupTimerSpec,
   Race,
   RaceLink,
+  RaceRunConfig,
+  StartType,
   Timer,
 } from "t0/server/types.ts";
 
 type StationRole = "start" | "pass" | "finish";
 type SetupTask =
   | "athletes"
+  | "competition"
   | "name"
   | "where"
   | "when"
@@ -31,6 +35,16 @@ type SetupTask =
   | "fetch"
   | "courses"
   | "resolution";
+
+interface RunDraft {
+  uid: string;
+  run: number;
+  label: string;
+  start: string;
+  end: string;
+  durationMinutes: string;
+  minElapsedSeconds: string;
+}
 
 interface TimingFetchSummary {
   serials: number[];
@@ -186,6 +200,25 @@ const normalizeTimePart = (raw: string): string | null => {
   return `${m[1]}:${m[2]}:${String(ss).padStart(2, "0")}`;
 };
 
+const addMinutesToClock = (raw: string, addMin: number): string => {
+  const norm = normalizeTimePart(raw);
+  if (!norm) return "18:35:00";
+  const [hh, mm, ss] = norm.split(":").map(Number);
+  const totalSec =
+    (((hh * 3600 + mm * 60 + ss + addMin * 60) % 86400) + 86400) % 86400;
+  const nh = Math.floor(totalSec / 3600);
+  const nm = Math.floor((totalSec % 3600) / 60);
+  const ns = totalSec % 60;
+  return `${String(nh).padStart(2, "0")}:${String(nm).padStart(2, "0")}:${String(ns).padStart(2, "0")}`;
+};
+
+const isValidRunTimeInput = (raw: string): boolean => {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (normalizeTimePart(trimmed) !== null) return true;
+  return /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(trimmed);
+};
+
 const toZonedIsoString = (
   dateStr: string,
   timeStr: string,
@@ -293,6 +326,31 @@ const copy = (lang: string) => {
       splitStations: "Emit-stasjoner",
       resolutionTitle: "Tidsoppløsning",
       resolution: "Oppløsning",
+      competitionTitle: "Konkurranse og runder",
+      competitionHint: "Konkurranseform, starttype, runder og idealtid-vindu.",
+      competitionTypeLabel: "Konkurranseform",
+      compStandard: "Standard",
+      compIdeal: "Idealtid",
+      startTypeLabel: "Starttype",
+      startIndividual: "Enkeltstart",
+      startMass: "Massestart",
+      multiRunLabel: "Flere runder",
+      runsHeading: "Runder",
+      addRun: "Legg til runde",
+      runBadge: "Runde",
+      runLabel: "Navn",
+      runStart: "Starttid",
+      runDuration: "Vindu (min)",
+      runEnd: "Sluttid",
+      runMinElapsed: "Min sek",
+      minElapsedSecondsLabel: "Min. passeringstid (sek)",
+      bucketResolutionLabel: "Kategori-oppløsning (ms)",
+      errIdealMinRuns: "Idealtid krever minst 2 runder.",
+      errRunStart: "Hver runde må ha en gyldig starttid (TT:MM:SS).",
+      errRunEnd: "Ugyldig sluttid på runde.",
+      errRunDuration: "Varighet (min) må være større enn 0.",
+      errMinElapsed: "Minimumstid (sek) må være >= 0.",
+      errBucketRes: "Kategori-oppløsning (ms) må være et heltall >= 1.",
       roleStart: "Start",
       rolePass: "Passering",
       roleFinish: "Mål",
@@ -374,6 +432,31 @@ const copy = (lang: string) => {
       splitStations: "Emit stations",
       resolutionTitle: "Timing resolution",
       resolution: "Resolution",
+      competitionTitle: "Competition & runs",
+      competitionHint: "Competition format, start type, runs, and ideal-time windows.",
+      competitionTypeLabel: "Competition format",
+      compStandard: "Standard",
+      compIdeal: "Ideal time",
+      startTypeLabel: "Start type",
+      startIndividual: "Individual",
+      startMass: "Mass start",
+      multiRunLabel: "Multiple runs",
+      runsHeading: "Runs",
+      addRun: "Add run",
+      runBadge: "Run",
+      runLabel: "Label",
+      runStart: "Start",
+      runDuration: "Window (min)",
+      runEnd: "End",
+      runMinElapsed: "Min sec",
+      minElapsedSecondsLabel: "Min elapsed (sec)",
+      bucketResolutionLabel: "Bucket size (ms)",
+      errIdealMinRuns: "Ideal-time races require at least 2 runs.",
+      errRunStart: "Each run requires a valid start time (HH:MM:SS).",
+      errRunEnd: "Invalid run end time.",
+      errRunDuration: "Duration (min) must be greater than 0.",
+      errMinElapsed: "Min elapsed seconds must be >= 0.",
+      errBucketRes: "Bucket resolution (ms) must be an integer >= 1.",
       roleStart: "Start",
       rolePass: "Pass",
       roleFinish: "Finish",
@@ -438,6 +521,21 @@ export class T0RaceSetup extends LitElement {
 
   @state()
   accessor #resolution = 10;
+
+  @state()
+  accessor #competition: CompetitionType = "standard";
+
+  @state()
+  accessor #startType: StartType = "individual";
+
+  @state()
+  accessor #runs: RunDraft[] = [];
+
+  @state()
+  accessor #minElapsedSeconds = "";
+
+  @state()
+  accessor #bucketResolutionMs = "";
 
   @state()
   accessor #stations: StationDraft[] = [];
@@ -610,6 +708,27 @@ export class T0RaceSetup extends LitElement {
     this.#untilDate = untilParts.date || fromParts.date;
     this.#untilTime = untilParts.time || "23:59:00";
     this.#resolution = raceResolution(race);
+    this.#competition = race.competition === "ideal" ? "ideal" : "standard";
+    this.#startType = race.startType === "mass" ? "mass" : "individual";
+    this.#minElapsedSeconds = race.timing?.minElapsedSeconds !== undefined
+      ? String(race.timing.minElapsedSeconds)
+      : "";
+    this.#bucketResolutionMs = race.timing?.bucketResolutionMs !== undefined
+      ? String(race.timing.bucketResolutionMs)
+      : "";
+    this.#runs = (race.runs ?? []).map((r, idx) => ({
+      uid: this.#nextUid("run"),
+      run: r.run ?? idx + 1,
+      label: r.label ?? "",
+      start: r.start ?? "",
+      end: r.end ?? "",
+      durationMinutes: r.durationMinutes !== undefined
+        ? String(r.durationMinutes)
+        : "",
+      minElapsedSeconds: r.minElapsedSeconds !== undefined
+        ? String(r.minElapsedSeconds)
+        : "",
+    }));
 
     const rawTimers = race.timers ?? [];
     const rawEmit: Partial<EmitStation>[] = [];
@@ -673,6 +792,86 @@ export class T0RaceSetup extends LitElement {
 
     this.#error = "";
     this.#dirtyTasks.clear();
+  }
+
+  #seedDefaultRuns(minCount: number) {
+    const baseStart = normalizeTimePart(this.#fromTime) ?? "18:15:00";
+    const next = [...this.#runs];
+    while (next.length < minCount) {
+      const idx = next.length;
+      const prevStart = idx > 0 ? next[idx - 1].start : "";
+      const start = idx === 0
+        ? baseStart
+        : addMinutesToClock(prevStart || baseStart, 20);
+      next.push({
+        uid: this.#nextUid("run"),
+        run: idx + 1,
+        label: `Run ${idx + 1}`,
+        start,
+        end: "",
+        durationMinutes: this.#competition === "ideal" ? "14" : "",
+        minElapsedSeconds: "",
+      });
+    }
+    this.#runs = next.map((r, idx) => ({ ...r, run: idx + 1 }));
+  }
+
+  #setCompetition(next: CompetitionType) {
+    if (this.#competition === next) return;
+    this.#competition = next;
+    if (next === "ideal") {
+      this.#startType = "mass";
+      this.#resolution = 1000;
+      if (!this.#minElapsedSeconds.trim()) {
+        this.#minElapsedSeconds = "2";
+      }
+      if (!this.#bucketResolutionMs.trim()) {
+        this.#bucketResolutionMs = "1000";
+      }
+      if (this.#runs.length < 2) {
+        this.#seedDefaultRuns(2);
+      }
+    }
+    this.#markDirty("competition");
+  }
+
+  #setStartType(next: StartType) {
+    if (this.#startType === next) return;
+    this.#startType = next;
+    this.#markDirty("competition");
+  }
+
+  #toggleMultiRun() {
+    if (this.#competition === "ideal") return;
+    if (this.#runs.length >= 2) {
+      this.#runs = this.#runs.slice(0, 1).map((r, idx) => ({
+        ...r,
+        run: idx + 1,
+      }));
+    } else {
+      this.#seedDefaultRuns(2);
+    }
+    this.#markDirty("competition");
+  }
+
+  #addRun = () => {
+    this.#seedDefaultRuns(this.#runs.length + 1);
+    this.#markDirty("competition");
+  };
+
+  #removeRun(uid: string) {
+    if (this.#competition === "ideal" && this.#runs.length <= 2) return;
+    this.#runs = this.#runs
+      .filter((r) => r.uid !== uid)
+      .map((r, idx) => ({ ...r, run: idx + 1 }));
+    this.#markDirty("competition");
+  }
+
+  #updateRun(uid: string, patch: Partial<RunDraft>) {
+    this.#runs = this.#runs.map((r) =>
+      r.uid === uid ? { ...r, ...patch } : r
+    );
+    this.#markDirty("competition");
   }
 
   #addStation = () => {
@@ -1305,10 +1504,109 @@ export class T0RaceSetup extends LitElement {
         return saved !== null;
       }
 
+      case "competition": {
+        let minElapsedVal: number | undefined;
+        if (this.#minElapsedSeconds.trim() !== "") {
+          const parsed = Number(this.#minElapsedSeconds.trim().replace(",", "."));
+          if (!Number.isFinite(parsed) || parsed < 0) {
+            this.#error = msg.errMinElapsed;
+            return false;
+          }
+          minElapsedVal = parsed;
+        }
+
+        let bucketResVal: number | undefined;
+        if (this.#bucketResolutionMs.trim() !== "") {
+          const parsed = Number(this.#bucketResolutionMs.trim());
+          if (!Number.isSafeInteger(parsed) || parsed < 1) {
+            this.#error = msg.errBucketRes;
+            return false;
+          }
+          bucketResVal = parsed;
+        }
+
+        if (this.#competition === "ideal" && this.#runs.length < 2) {
+          this.#error = msg.errIdealMinRuns;
+          return false;
+        }
+
+        const runsOut: RaceRunConfig[] = [];
+        for (let i = 0; i < this.#runs.length; i++) {
+          const r = this.#runs[i];
+          const start = r.start.trim();
+          if (!isValidRunTimeInput(start)) {
+            this.#error = msg.errRunStart;
+            return false;
+          }
+          const runCfg: RaceRunConfig = {
+            run: i + 1,
+            start,
+          };
+          const label = r.label.trim();
+          if (label) runCfg.label = label;
+
+          const end = r.end.trim();
+          if (end) {
+            if (!isValidRunTimeInput(end)) {
+              this.#error = msg.errRunEnd;
+              return false;
+            }
+            runCfg.end = end;
+          }
+
+          if (r.durationMinutes.trim() !== "") {
+            const dur = Number(r.durationMinutes.trim().replace(",", "."));
+            if (!Number.isFinite(dur) || dur <= 0) {
+              this.#error = msg.errRunDuration;
+              return false;
+            }
+            runCfg.durationMinutes = dur;
+          }
+
+          if (r.minElapsedSeconds.trim() !== "") {
+            const me = Number(r.minElapsedSeconds.trim().replace(",", "."));
+            if (!Number.isFinite(me) || me < 0) {
+              this.#error = msg.errMinElapsed;
+              return false;
+            }
+            runCfg.minElapsedSeconds = me;
+          }
+
+          runsOut.push(runCfg);
+        }
+
+        const timingPayload: Record<string, unknown> = {
+          resolution: this.#resolution,
+          minElapsedSeconds: minElapsedVal !== undefined ? minElapsedVal : null,
+          bucketResolutionMs: bucketResVal !== undefined ? bucketResVal : null,
+        };
+
+        const saved = await this.#patchRaceSlice(
+          "competition",
+          {
+            competition: this.#competition,
+            startType: this.#startType,
+            runs: runsOut.length > 0 ? runsOut : null,
+            timing: timingPayload,
+          },
+          msg.errSaveFailed,
+        );
+        return saved !== null;
+      }
+
       case "resolution": {
+        const timingPayload: Record<string, unknown> = {
+          ...(this.race.timing?.minElapsedSeconds !== undefined
+            ? { minElapsedSeconds: this.race.timing.minElapsedSeconds }
+            : {}),
+          ...(this.race.timing?.bucketResolutionMs !== undefined
+            ? { bucketResolutionMs: this.race.timing.bucketResolutionMs }
+            : {}),
+          resolution: this.#resolution,
+        };
         const saved = await this.#patchRaceSlice(
           "resolution",
-          { timing: { resolution: this.#resolution } },
+          { timing: timingPayload },
           msg.errSaveFailed,
         );
         return saved !== null;
@@ -1531,6 +1829,32 @@ export class T0RaceSetup extends LitElement {
     }
   }
 
+  #competitionLabel(
+    comp: CompetitionType,
+    msg: ReturnType<typeof copy>,
+  ): string {
+    switch (comp) {
+      case "ideal":
+        return msg.compIdeal;
+      case "standard":
+      default:
+        return msg.compStandard;
+    }
+  }
+
+  #startTypeLabel(
+    st: StartType,
+    msg: ReturnType<typeof copy>,
+  ): string {
+    switch (st) {
+      case "mass":
+        return msg.startMass;
+      case "individual":
+      default:
+        return msg.startIndividual;
+    }
+  }
+
   #renderTaskError() {
     return this.#error
       ? html`<p class="t0-form-error" role="alert">${this.#error}</p>`
@@ -1735,6 +2059,30 @@ export class T0RaceSetup extends LitElement {
         ? courseLabels.join(" · ")
         : `${courseLabels.slice(0, 4).join(" · ")} · +${courseLabels.length - 4}`
       : "";
+
+    const runCount = Math.max(1, this.#runs.length);
+    const runWord = runCount === 1
+      ? (isNo ? "runde" : "run")
+      : (isNo ? "runder" : "runs");
+    const runStarts = this.#runs
+      .map((r) => r.start.trim().slice(0, 5))
+      .filter(Boolean)
+      .join(", ");
+    const sharedDur = this.#runs.length > 0 &&
+        this.#runs[0].durationMinutes.trim() &&
+        this.#runs.every(
+          (r) => r.durationMinutes.trim() === this.#runs[0].durationMinutes.trim(),
+        )
+      ? `${this.#runs[0].durationMinutes.trim()} min`
+      : "";
+    const runsMeta = runStarts
+      ? `(${[runStarts, sharedDur].filter(Boolean).join(" · ")})`
+      : "";
+    const competitionSummary = [
+      this.#competitionLabel(this.#competition, msg),
+      this.#startTypeLabel(this.#startType, msg),
+      `${runCount} ${runWord}${runsMeta ? ` ${runsMeta}` : ""}`,
+    ].join(" · ");
 
     const showEvent = this.section !== "timing";
     const showTiming = this.section !== "event";
@@ -2099,6 +2447,268 @@ export class T0RaceSetup extends LitElement {
 
         ${showTiming
           ? html`
+          <!-- Competition & runs -->
+          ${this.#renderTaskCard({
+            task: "competition",
+            icon: "trophy",
+            title: msg.competitionTitle,
+            hint: msg.competitionHint,
+            summary: competitionSummary,
+            body: () => html`
+              <form class="t0-setup-form" @submit="${this.#onFormSubmit("competition")}" novalidate>
+                <div class="t0-setup-grid-2">
+                  <div class="t0-field">
+                    <span class="t0-label">${msg.competitionTypeLabel}</span>
+                    <div class="t0-setup-segmented" role="group" aria-label="${msg.competitionTypeLabel}">
+                      <button
+                        type="button"
+                        class="t0-setup-seg-btn"
+                        aria-pressed="${this.#competition === "standard"}"
+                        @click="${() => this.#setCompetition("standard")}"
+                      >
+                        ${msg.compStandard}
+                      </button>
+                      <button
+                        type="button"
+                        class="t0-setup-seg-btn"
+                        aria-pressed="${this.#competition === "ideal"}"
+                        @click="${() => this.#setCompetition("ideal")}"
+                      >
+                        ${msg.compIdeal}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="t0-field">
+                    <span class="t0-label">${msg.startTypeLabel}</span>
+                    <div class="t0-setup-segmented" role="group" aria-label="${msg.startTypeLabel}">
+                      <button
+                        type="button"
+                        class="t0-setup-seg-btn"
+                        aria-pressed="${this.#startType === "individual"}"
+                        @click="${() => this.#setStartType("individual")}"
+                      >
+                        ${msg.startIndividual}
+                      </button>
+                      <button
+                        type="button"
+                        class="t0-setup-seg-btn"
+                        aria-pressed="${this.#startType === "mass"}"
+                        @click="${() => this.#setStartType("mass")}"
+                      >
+                        ${msg.startMass}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                ${this.#competition !== "ideal"
+                  ? html`
+                    <div class="t0-setup-toggle-row">
+                      <span class="t0-label">${msg.multiRunLabel}</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        class="t0-switch"
+                        aria-checked="${this.#runs.length >= 2}"
+                        aria-label="${msg.multiRunLabel}"
+                        @click="${() => this.#toggleMultiRun()}"
+                      >
+                        <span class="t0-switch-thumb" aria-hidden="true"></span>
+                      </button>
+                    </div>
+                  `
+                  : null}
+
+                ${this.#competition === "ideal"
+                  ? html`
+                    <div class="t0-setup-grid-2">
+                      <div class="t0-field">
+                        <label class="t0-label" for="t0-ideal-min-elapsed">
+                          ${msg.minElapsedSecondsLabel}
+                        </label>
+                        <input
+                          id="t0-ideal-min-elapsed"
+                          type="number"
+                          min="0"
+                          step="any"
+                          class="t0-setup-input mono"
+                          placeholder="2"
+                          .value="${this.#minElapsedSeconds}"
+                          @input="${(e: InputEvent) => {
+                            this.#minElapsedSeconds = (e.target as HTMLInputElement).value;
+                            this.#markDirty("competition");
+                          }}"
+                        />
+                      </div>
+
+                      <div class="t0-field">
+                        <label class="t0-label" for="t0-ideal-bucket-ms">
+                          ${msg.bucketResolutionLabel}
+                        </label>
+                        <input
+                          id="t0-ideal-bucket-ms"
+                          type="number"
+                          min="1"
+                          step="1"
+                          class="t0-setup-input mono"
+                          placeholder="1000"
+                          .value="${this.#bucketResolutionMs}"
+                          @input="${(e: InputEvent) => {
+                            this.#bucketResolutionMs = (e.target as HTMLInputElement).value;
+                            this.#markDirty("competition");
+                          }}"
+                        />
+                      </div>
+                    </div>
+                  `
+                  : null}
+
+                ${this.#runs.length > 0 || this.#competition === "ideal"
+                  ? html`
+                    <div class="t0-setup-splits-wrap">
+                      <div class="t0-setup-section-head">
+                        <span class="t0-label">${msg.runsHeading}</span>
+                        <button
+                          type="button"
+                          class="t0-btn-secondary"
+                          @click="${this.#addRun}"
+                        >
+                          ${t0Icon("plus")}
+                          <span>${msg.addRun}</span>
+                        </button>
+                      </div>
+
+                      <div class="t0-setup-list">
+                        ${this.#runs.map((r, rIdx) => html`
+                          <div class="t0-setup-item-card">
+                            <div class="t0-setup-item-head">
+                              <div class="t0-setup-run-head">
+                                <span class="t0-setup-run-badge mono">${msg.runBadge} ${r.run}</span>
+                                <span class="mono text-xs text-muted-foreground">
+                                  ${[
+                                    r.start.trim(),
+                                    r.durationMinutes.trim() ? `${r.durationMinutes.trim()} min` : r.end.trim(),
+                                  ].filter(Boolean).join(" · ")}
+                                </span>
+                              </div>
+                              <div class="t0-setup-item-actions">
+                                <button
+                                  type="button"
+                                  class="t0-setup-btn-danger"
+                                  ?disabled="${this.#competition === "ideal" && this.#runs.length <= 2}"
+                                  @click="${() => this.#removeRun(r.uid)}"
+                                >
+                                  ${msg.remove}
+                                </button>
+                              </div>
+                            </div>
+
+                            <div class="t0-setup-run-fields">
+                              <div class="t0-field">
+                                <label class="t0-label" for="t0-run-label-${rIdx}">
+                                  ${msg.runLabel}
+                                </label>
+                                <input
+                                  id="t0-run-label-${rIdx}"
+                                  type="text"
+                                  class="t0-setup-input"
+                                  placeholder="Run ${r.run}"
+                                  .value="${r.label}"
+                                  @input="${(e: InputEvent) =>
+                                    this.#updateRun(r.uid, {
+                                      label: (e.target as HTMLInputElement).value,
+                                    })}"
+                                />
+                              </div>
+
+                              <div class="t0-field">
+                                <label class="t0-label" for="t0-run-start-${rIdx}">
+                                  ${msg.runStart}
+                                </label>
+                                <input
+                                  id="t0-run-start-${rIdx}"
+                                  type="time"
+                                  step="1"
+                                  class="t0-setup-input mono"
+                                  required
+                                  .value="${r.start}"
+                                  @input="${(e: InputEvent) =>
+                                    this.#updateRun(r.uid, {
+                                      start: (e.target as HTMLInputElement).value,
+                                    })}"
+                                />
+                              </div>
+
+                              <div class="t0-field">
+                                <label class="t0-label" for="t0-run-dur-${rIdx}">
+                                  ${msg.runDuration}
+                                </label>
+                                <input
+                                  id="t0-run-dur-${rIdx}"
+                                  type="number"
+                                  min="1"
+                                  step="any"
+                                  class="t0-setup-input mono"
+                                  placeholder="14"
+                                  .value="${r.durationMinutes}"
+                                  @input="${(e: InputEvent) =>
+                                    this.#updateRun(r.uid, {
+                                      durationMinutes: (e.target as HTMLInputElement).value,
+                                      end: "",
+                                    })}"
+                                />
+                              </div>
+
+                              <div class="t0-field">
+                                <label class="t0-label" for="t0-run-end-${rIdx}">
+                                  ${msg.runEnd}
+                                </label>
+                                <input
+                                  id="t0-run-end-${rIdx}"
+                                  type="time"
+                                  step="1"
+                                  class="t0-setup-input mono"
+                                  .value="${r.end}"
+                                  @input="${(e: InputEvent) =>
+                                    this.#updateRun(r.uid, {
+                                      end: (e.target as HTMLInputElement).value,
+                                      durationMinutes: "",
+                                    })}"
+                                />
+                              </div>
+
+                              <div class="t0-field">
+                                <label class="t0-label" for="t0-run-min-${rIdx}">
+                                  ${msg.runMinElapsed}
+                                </label>
+                                <input
+                                  id="t0-run-min-${rIdx}"
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  class="t0-setup-input mono"
+                                  placeholder="2"
+                                  .value="${r.minElapsedSeconds}"
+                                  @input="${(e: InputEvent) =>
+                                    this.#updateRun(r.uid, {
+                                      minElapsedSeconds: (e.target as HTMLInputElement).value,
+                                    })}"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        `)}
+                      </div>
+                    </div>
+                  `
+                  : null}
+
+                ${this.#renderTaskError()}
+              </form>
+            `,
+          })}
+
           <!-- Manage athletes -->
           ${this.#renderTaskCard({
             task: "athletes",

@@ -11,6 +11,7 @@ import {
   type NormalizedStarterFields,
   normalizeStarterInput,
   parseStartlistText,
+  raceStarterImportDefaults,
   type ReconciledRowStatus,
   reconcileIncomingStarters,
   type StarterInput,
@@ -343,8 +344,9 @@ export class T0StartlistEditor extends LitElement {
     }
     const normalized: NormalizedStarterFields[] = [];
     const errors: string[] = [];
+    const defaults = raceStarterImportDefaults(this.race);
     for (let i = 0; i < parsed.starters.length; i++) {
-      const res = normalizeStarterInput(parsed.starters[i], i);
+      const res = normalizeStarterInput(parsed.starters[i], i, defaults);
       if ("value" in res && res.ok) normalized.push(res.value);
       else if ("error" in res) errors.push(res.error);
     }
@@ -384,9 +386,10 @@ export class T0StartlistEditor extends LitElement {
     this.#showAllPreview = false;
     const text = await file.text();
     this.#bulkText = text;
-    if (file.name.toLowerCase().endsWith(".json")) {
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith(".json") || lowerName.endsWith(".ndjson")) {
       this.#bulkFormat = "json";
-    } else if (file.name.toLowerCase().endsWith(".csv")) {
+    } else if (lowerName.endsWith(".csv") || lowerName.endsWith(".tsv")) {
       this.#bulkFormat = "csv";
     } else {
       this.#bulkFormat = "auto";
@@ -453,7 +456,10 @@ export class T0StartlistEditor extends LitElement {
 
     this.#clearMessages();
     const rawInput = this.#buildFormInput();
-    const norm = normalizeStarterInput(rawInput);
+    const defaults = this.mode === "create"
+      ? raceStarterImportDefaults(this.race)
+      : undefined;
+    const norm = normalizeStarterInput(rawInput, undefined, defaults);
     if (!norm.ok) {
       this.#error = "error" in norm ? norm.error : "Invalid starter input";
       return;
@@ -780,6 +786,7 @@ export class T0StartlistEditor extends LitElement {
             <option value="">${nb ? "Ikke oppgitt" : "Unspecified"}</option>
             <option value="f">${nb ? "Kvinne (f)" : "Women (f)"}</option>
             <option value="m">${nb ? "Mann (m)" : "Men (m)"}</option>
+            <option value="x">${nb ? "Åpen (x)" : "Open (x)"}</option>
           </select>
         </div>
 
@@ -883,7 +890,7 @@ export class T0StartlistEditor extends LitElement {
         >
           <input
             type="file"
-            accept=".csv,.json,.txt,text/csv,application/json,text/plain"
+            accept=".csv,.tsv,.json,.ndjson,.txt,text/csv,text/tab-separated-values,application/json,application/x-ndjson,text/plain"
             class="t0-op-file-hidden"
             @change="${(e: Event) => void this.#onFileSelected(e)}"
           />
@@ -906,7 +913,7 @@ export class T0StartlistEditor extends LitElement {
                     ? "Slipp CSV- eller JSON-fil her, eller klikk for å velge"
                     : "Drop a CSV or JSON file here, or click to choose"}
                 </strong>
-                <span class="mono text-xs text-muted-foreground">.csv · .json · .txt</span>
+                <span class="mono text-xs text-muted-foreground">.csv · .tsv · .json · .ndjson · .txt</span>
               </span>
             `}
         </label>

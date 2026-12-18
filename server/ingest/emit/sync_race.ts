@@ -1,15 +1,21 @@
 import { isRacePublic } from "../../api/auth.ts";
+import { invalidateDualChunkCache } from "../../api/signal_chunks_handler.ts";
 import {
   publishRaceSnapshots,
   type R2BucketLike,
 } from "../../storage/r2_snapshots.ts";
-import { appendLiveSignalChunk } from "../../storage/signal_chunks.ts";
+import {
+  appendLiveSignalChunk,
+  collectPairedIdealChunkPayload,
+} from "../../storage/signal_chunks.ts";
 import type { StorageBackend } from "../../storage/types.ts";
 import {
   buildTagBearerLookup,
   emitTimerSerials,
   processIncidentIntoSignals,
 } from "../../timing/engine.ts";
+import { getPairedIdealAthleteIds } from "../../timing/ideal.ts";
+import { reduceRaceStateFromStorage } from "../../timing/reduce_race.ts";
 import type { RaceSignalEvent } from "../../timing/signal_event.ts";
 import { matchStartGateSignalsBatch } from "../../timing/start_gate.ts";
 import type { Race } from "../../types.ts";
@@ -90,6 +96,22 @@ export const pollRaceTimingOnce = async (
       inserted: 0,
       errors: [],
     };
+  }
+
+  const r2 = opts.r2;
+  let pairedBefore: Set<string> | null = null;
+  if (
+    r2 &&
+    isRacePublic(race) &&
+    race.competition === "ideal" &&
+    !opts.forcePublishAll
+  ) {
+    const reducedBefore = await reduceRaceStateFromStorage(race, storage, {
+      includeGates: true,
+      includeFinishPhotocells: true,
+      includeLiveEvents: false,
+    });
+    pairedBefore = getPairedIdealAthleteIds(race, reducedBefore);
   }
 
   const tagBearers = await buildTagBearerLookup(storage, race.id);
@@ -206,7 +228,10 @@ export const pollRaceTimingOnce = async (
     }
   }
 
-  const r2 = opts.r2;
+  if (inserted > 0 || newRawLines.length > 0 || newSignalEvents.length > 0) {
+    invalidateDualChunkCache(storage, race.id);
+  }
+
   if (r2 && isRacePublic(race)) {
     if (opts.forcePublishAll) {
       await publishRaceSnapshots(race, storage, r2, {
@@ -217,7 +242,38 @@ export const pollRaceTimingOnce = async (
       newSignalEvents.length > 0 ||
       inserted > 0
     ) {
-      if (newRawLines.length > 0 || newSignalEvents.length > 0) {
+      if (race.competition === "ideal") {
+        const reducedAfter = await reduceRaceStateFromStorage(race, storage, {
+          includeGates: true,
+          includeFinishPhotocells: true,
+          includeLiveEvents: false,
+        });
+        const pairedAfter = getPairedIdealAthleteIds(race, reducedAfter);
+        const newlyPairedIds = [...pairedAfter].filter(
+          (id) => !(pairedBefore?.has(id) ?? false),
+        );
+        if (newlyPairedIds.length > 0) {
+          const payload = await collectPairedIdealChunkPayload(
+            race,
+            storage,
+            reducedAfter,
+            newlyPairedIds,
+          );
+          const appended =
+            payload.rawEmitLines.length > 0 || payload.events.length > 0
+              ? await appendLiveSignalChunk(race, payload, storage, r2)
+              : null;
+          await publishRaceSnapshots(race, storage, r2, {
+            only: appended ? ["meta", "times", "live"] : ["times"],
+            persistManifest: false,
+          });
+        } else {
+          await publishRaceSnapshots(race, storage, r2, {
+            only: ["times"],
+            persistManifest: false,
+          });
+        }
+      } else if (newRawLines.length > 0 || newSignalEvents.length > 0) {
         const appended = await appendLiveSignalChunk(
           race,
           { rawEmitLines: newRawLines, events: newSignalEvents },

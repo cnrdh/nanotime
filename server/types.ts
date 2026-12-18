@@ -13,6 +13,24 @@ export interface Athlete {
   tags: Set<string>;
 }
 
+export type CompetitionType = "standard" | "ideal";
+export type StartType = "mass" | "individual";
+
+export interface RaceRunConfig {
+  /** 1-based sequential run number (1, 2, ...). */
+  run: number;
+  /** Optional display label (e.g. "Run 1", "Runde 1"). */
+  label?: string;
+  /** Local wall-clock HH:MM[:SS] or ISO ZonedDateTime in race.active.timeZone. */
+  start: string;
+  /** Optional explicit window end (HH:MM[:SS] or ISO ZDT). */
+  end?: string;
+  /** Optional max window length in minutes from `start` (used when `end` is omitted, e.g. 14). */
+  durationMinutes?: number;
+  /** Optional per-run minimum elapsed seconds after `start` (overrides `timing.minElapsedSeconds`). */
+  minElapsedSeconds?: number;
+}
+
 export interface RaceTimingConfig {
   /**
    * Public display & tie-ranking time resolution as subsecond integer fraction (ticks/sec):
@@ -21,6 +39,10 @@ export interface RaceTimingConfig {
   resolution?: number;
   /** @deprecated Legacy millisecond resolution; converted automatically if `resolution` is unset. */
   resolutionMs?: number;
+  /** Minimum elapsed seconds after run/race start before a passing is valid (default: 2 for ideal, 0 for standard). */
+  minElapsedSeconds?: number;
+  /** Grouping bucket size in ms for Ideal-time races (default: 1000 = whole-second buckets [0..1>, [1..2>, ...). */
+  bucketResolutionMs?: number;
 }
 
 export interface RaceFisMetadata {
@@ -91,6 +113,9 @@ export interface Race {
     timeZone: string;
   };
   timing?: RaceTimingConfig;
+  competition?: CompetitionType;
+  startType?: StartType;
+  runs?: RaceRunConfig[];
   fis?: RaceFisMetadata;
   timers: Timer[];
   events?: RaceGroup[];

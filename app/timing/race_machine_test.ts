@@ -711,3 +711,379 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
     assert.equal(machine.getAthleteResult("ath-1")?.allSignals.length, 4);
   });
 });
+
+describe("RaceStateMachine Ideal-time grouping, diagnostics & resetAndRefresh", () => {
+  const makeIdealRace = (): Race =>
+    ({
+      id: "race-ideal-machine-test",
+      name: "Klubbmesterskap Machine Test",
+      competition: "ideal",
+      startType: "mass",
+      public: true,
+      timing: {
+        resolution: 1000,
+        minElapsedSeconds: 2,
+        bucketResolutionMs: 1000,
+      },
+      runs: [
+        { run: 1, label: "Run 1", start: "18:15:00", end: "18:29:00", durationMinutes: 14 },
+        { run: 2, label: "Run 2", start: "18:35:00", end: "18:49:00", durationMinutes: 14 },
+      ],
+      active: {
+        from: "2026-04-20T18:00:00+02:00[Europe/Oslo]" as unknown as Temporal.ZonedDateTime,
+        until: "2026-04-20T21:00:00+02:00[Europe/Oslo]" as unknown as Temporal.ZonedDateTime,
+        timeZone: "Europe/Oslo",
+      },
+      timers: [
+        { id: "870100044", serial: 870100044, name: "Mål", role: "finish" },
+      ] as unknown as Race["timers"],
+      groups: [
+        {
+          name: "1 km",
+          timers: [{ id: "pass-1", name: "Mål", role: "pass", ids: ["870100044"] }],
+        },
+      ] as Race["groups"],
+      classes: [],
+      courses: [],
+      orgs: [],
+      starts: [],
+      updated: "2026-04-20T19:00:00Z",
+    }) as unknown as Race;
+
+  const makeIdealStarters = (): Starter[] => [
+    {
+      id: "i-1",
+      bib: 223,
+      gn: "Henry Antonius",
+      fn: "Brokstad",
+      gender: "",
+      cat: "Idealtid",
+      group: "1 km idealtid",
+      club: "Kvaløysletta Skilag",
+      tags: ["23"],
+      startplanned: "18:15:00",
+    },
+    {
+      id: "i-2",
+      bib: 233,
+      gn: "Kasper Lia",
+      fn: "Jenssen",
+      gender: "",
+      cat: "Idealtid",
+      group: "1 km idealtid",
+      club: "Kvaløysletta Skilag",
+      tags: ["33"],
+      startplanned: "18:15:00",
+    },
+    {
+      id: "i-3",
+      bib: 258,
+      gn: "William Bratteng",
+      fn: "Holdahl",
+      gender: "",
+      cat: "Idealtid",
+      group: "1 km idealtid",
+      club: "Tromsø SK",
+      tags: ["58"],
+      startplanned: "18:15:00",
+    },
+    {
+      id: "i-4",
+      bib: 252,
+      gn: "Ville Aksel",
+      fn: "Gulle",
+      gender: "",
+      cat: "Idealtid",
+      group: "1 km idealtid",
+      club: "Kvaløysletta Skilag",
+      tags: ["52"],
+      startplanned: "18:15:00",
+    },
+    {
+      id: "i-5",
+      bib: 246,
+      gn: "Sivert",
+      fn: "Nordkild",
+      gender: "",
+      cat: "Idealtid",
+      group: "1 km idealtid",
+      club: "Kvaløysletta Skilag",
+      tags: ["46"],
+      startplanned: "18:15:00",
+    },
+  ];
+
+  it("applies getIdealGroups post-rank filtering, computes getIdealDiagnostics, and formats Run 1 / Run 2 deterministically", () => {
+    const race = makeIdealRace();
+    const starters = makeIdealStarters();
+    const machine = new RaceStateMachine(race, starters);
+
+    // Intentionally ingest Run 2 pass for i-1 BEFORE Run 1 pass to verify deterministic Run 1 / Run 2 order,
+    // plus an out-of-window pass, a duplicate in-window pass, and an unpaired Round 1 pass (tag 46).
+    machine.applySignalEvents([
+      // OOW pre-race
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-oow",
+        ns: zdtNs("2026-04-20T16:33:27.000+02:00[Europe/Oslo]"),
+        src: "emit",
+        device: "870100044",
+        tag: "23",
+      },
+      // i-1 Run 2 arrived first
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-1-r2",
+        ns: zdtNs("2026-04-20T18:41:30.973+02:00[Europe/Oslo]"),
+        src: "emit",
+        device: "870100044",
+        tag: "23",
+      },
+      // i-1 Run 1 arrived second
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-1-r1",
+        ns: zdtNs("2026-04-20T18:21:30.783+02:00[Europe/Oslo]"),
+        src: "emit",
+        device: "870100044",
+        tag: "23",
+      },
+      // i-1 duplicate in Run 1 (must be ignored)
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-1-r1-dup",
+        ns: zdtNs("2026-04-20T18:25:00.000+02:00[Europe/Oslo]"),
+        src: "emit",
+        device: "870100044",
+        tag: "23",
+      },
+      // i-2: diff 420ms -> <1 s (rank 1)
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-2-r1",
+        ns: zdtNs("2026-04-20T18:19:51.442+02:00[Europe/Oslo]"),
+        src: "emit",
+        device: "870100044",
+        tag: "33",
+      },
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-2-r2",
+        ns: zdtNs("2026-04-20T18:39:51.022+02:00[Europe/Oslo]"),
+        src: "emit",
+        device: "870100044",
+        tag: "33",
+      },
+      // i-3: diff 1237ms -> <2 s (rank 2)
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-3-r1",
+        ns: zdtNs("2026-04-20T18:23:33.138+02:00[Europe/Oslo]"),
+        src: "emit",
+        device: "870100044",
+        tag: "58",
+      },
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-3-r2",
+        ns: zdtNs("2026-04-20T18:43:31.901+02:00[Europe/Oslo]"),
+        src: "emit",
+        device: "870100044",
+        tag: "58",
+      },
+      // i-4: diff 4142ms -> <5 s (empty <3 s, <4 s skipped -> rank 3)
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-4-r1",
+        ns: zdtNs("2026-04-20T18:20:29.711+02:00[Europe/Oslo]"),
+        src: "emit",
+        device: "870100044",
+        tag: "52",
+      },
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-4-r2",
+        ns: zdtNs("2026-04-20T18:40:33.853+02:00[Europe/Oslo]"),
+        src: "emit",
+        device: "870100044",
+        tag: "52",
+      },
+      // i-5 (tag 46): Run 1 only -> excluded from Ideal leaderboard, present in diagnostics
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-5-r1",
+        ns: zdtNs("2026-04-20T18:18:39.465+02:00[Europe/Oslo]"),
+        src: "emit",
+        device: "870100044",
+        tag: "46",
+      },
+    ]);
+
+    // Unfiltered groups
+    const allGroups = machine.getIdealGroups();
+    assert.equal(allGroups.length, 3);
+    assert.deepEqual(
+      allGroups.map((g) => ({
+        label: g.label,
+        rank: g.rank,
+        totalCount: g.totalCount,
+        visible: g.entries.length,
+      })),
+      [
+        { label: "<1 s", rank: 1, totalCount: 2, visible: 2 },
+        { label: "<2 s", rank: 2, totalCount: 1, visible: 1 },
+        { label: "<5 s", rank: 3, totalCount: 1, visible: 1 },
+      ],
+    );
+
+    // Deterministic Run 1 / Run 2 formatting even though Run 2 arrived before Run 1 for i-1
+    const firstEntry = allGroups[0].entries[0];
+    assert.equal(firstEntry.athlete.bib, 223);
+    assert.equal(firstEntry.finishFormatted, "18:21:30 / 18:41:30");
+    assert.equal(firstEntry.runsFormatted, "06:30.783 / 06:30.973");
+
+    // Post-rank filtering by query (bib/name/club) keeps true overall rank & totalCount
+    const byName = machine.getIdealGroups("gulle");
+    assert.equal(byName.length, 1);
+    assert.equal(byName[0].rank, 3);
+    assert.equal(byName[0].label, "<5 s");
+    assert.equal(byName[0].totalCount, 1);
+    assert.equal(byName[0].entries[0].rank, 3);
+    assert.equal(byName[0].entries[0].athlete.bib, 252);
+
+    const byClub = machine.getIdealGroups({ query: "tromsø" });
+    assert.equal(byClub.length, 1);
+    assert.equal(byClub[0].rank, 2);
+    assert.equal(byClub[0].entries[0].athlete.id, "i-3");
+
+    const byTagTopN = machine.getIdealGroups({ query: "33", topN: 1 });
+    assert.equal(byTagTopN.length, 1);
+    assert.equal(byTagTopN[0].rank, 1);
+    assert.equal(byTagTopN[0].totalCount, 2);
+    assert.equal(byTagTopN[0].entries.length, 1);
+    assert.equal(byTagTopN[0].entries[0].athlete.bib, 233);
+
+    const byTop3 = machine.getIdealGroups({ topN: 3 });
+    assert.equal(byTop3.length, 2);
+    assert.equal(byTop3[0].entries.length, 2);
+    assert.equal(byTop3[1].entries.length, 1);
+
+    // Operator diagnostics
+    const diag = machine.getIdealDiagnostics();
+    assert.equal(diag.run1Count, 5);
+    assert.equal(diag.run2Count, 4);
+    assert.equal(diag.pairedCount, 4);
+    assert.equal(diag.outOfWindowCount, 1);
+    assert.equal(diag.duplicateInWindowCount, 1);
+    assert.equal(diag.unpairedRun1.length, 1);
+    assert.equal(diag.unpairedRun1[0].bib, 246);
+    assert.equal(diag.unpairedRun1[0].tag, "46");
+    assert.equal(diag.unpairedRun1[0].run1Used, "03:39.465");
+    assert.equal(diag.unpairedRun1[0].run1Clock, "18:18:39");
+    assert.equal(diag.unpairedRun2.length, 0);
+
+    // Live feed only contains paired finishers (4 finishers * 2 passes = 8), excluding tag 46
+    assert.equal(machine.events.length, 8);
+    assert.equal(machine.events.some((e) => e.athlete.id === "i-5"), false);
+  });
+
+  it("resetAndRefresh clears seen chunks/events and reloads from seq 0 (e.g. upgrading to operator chunks)", async () => {
+    const race = makeIdealRace();
+    const starters = makeIdealStarters().slice(0, 2); // i-1 (tag 23) and i-2 (tag 33)
+    const machine = new RaceStateMachine(race, starters);
+
+    const publicChunk = [
+      JSON.stringify({
+        v: 1,
+        op: "pass",
+        id: "ev-1-r1",
+        ns: zdtNs("2026-04-20T18:21:30.783+02:00[Europe/Oslo]").toString(),
+        src: "emit",
+        device: "870100044",
+        tag: "23",
+      }),
+      JSON.stringify({
+        v: 1,
+        op: "pass",
+        id: "ev-1-r2",
+        ns: zdtNs("2026-04-20T18:41:30.973+02:00[Europe/Oslo]").toString(),
+        src: "emit",
+        device: "870100044",
+        tag: "23",
+      }),
+    ].join("\n") + "\n";
+
+    // Operator chunk includes unpaired Round 1 passing for tag 33 (plus i-1's passes)
+    const operatorChunk = publicChunk +
+      JSON.stringify({
+        v: 1,
+        op: "pass",
+        id: "ev-2-r1",
+        ns: zdtNs("2026-04-20T18:19:51.442+02:00[Europe/Oslo]").toString(),
+        src: "emit",
+        device: "870100044",
+        tag: "33",
+      }) + "\n";
+
+    let mode: "public" | "operator" = "public";
+    const requestedAfter: number[] = [];
+
+    const fetchers = {
+      fetchChunkManifest: async (_raceId: string, afterSeq: number) => {
+        requestedAfter.push(afterSeq);
+        if (afterSeq >= 1) {
+          return { raceId: race.id, status: "completed" as const, chunks: [] };
+        }
+        return {
+          raceId: race.id,
+          status: "completed" as const,
+          chunks: [
+            {
+              seq: 1,
+              name: mode === "public" ? "000001-pub.ndjson" : "000001-op.ndjson",
+              lines: mode === "public" ? 2 : 3,
+              fromNs: "0",
+              untilNs: "1",
+            },
+          ],
+        };
+      },
+      fetchSignalChunk: async (_raceId: string, name: string) =>
+        name.includes("-op") ? operatorChunk : publicChunk,
+    };
+
+    // 1. Initial public sync
+    const initialAdded = await machine.refreshFromServer({ fetchers });
+    assert.equal(initialAdded, 2);
+    assert.equal(machine.lastChunkSeq, 1);
+    assert.equal(machine.getIdealDiagnostics().run1Count, 1);
+    assert.equal(machine.getIdealDiagnostics().unpairedRun1.length, 0);
+
+    // 2. Switch to operator mode and call resetAndRefresh()
+    const prevRebuild = machine.rebuildGeneration;
+    mode = "operator";
+    const resetAdded = await machine.resetAndRefresh(fetchers);
+    assert.equal(resetAdded, 3);
+    assert.equal(machine.lastChunkSeq, 1);
+    assert.ok(machine.rebuildGeneration > prevRebuild);
+    assert.deepEqual(requestedAfter, [0, 0]);
+
+    const opDiag = machine.getIdealDiagnostics();
+    assert.equal(opDiag.run1Count, 2);
+    assert.equal(opDiag.run2Count, 1);
+    assert.equal(opDiag.pairedCount, 1);
+    assert.equal(opDiag.unpairedRun1.length, 1);
+    assert.equal(opDiag.unpairedRun1[0].tag, "33");
+  });
+});

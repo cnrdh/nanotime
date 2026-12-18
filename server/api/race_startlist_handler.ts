@@ -10,6 +10,7 @@ import {
   normalizeTagList,
   parseBibValue,
   parseStartlistText,
+  raceStarterImportDefaults,
   reconcileIncomingStarters,
   splitStarterName,
   type StarterInput,
@@ -23,7 +24,11 @@ import {
   getRaceLifecycleStatus,
 } from "../storage/signal_chunks.ts";
 import type { StorageBackend } from "../storage/types.ts";
-import { reduceRaceState } from "../timing/reduce_race.ts";
+import { getPairedIdealAthleteIds } from "../timing/ideal.ts";
+import {
+  reduceRaceState,
+  reduceRaceStateFromStorage,
+} from "../timing/reduce_race.ts";
 import {
   serializeTimeSignal,
   SIGNAL_EVENT_VERSION,
@@ -40,6 +45,7 @@ import {
   readJsonBodyBounded,
   readSessionUser,
 } from "./auth.ts";
+import { invalidateDualChunkCache } from "./signal_chunks_handler.ts";
 
 const MAX_POST_BODY_BYTES = 524_288;
 const MAX_PATCH_BODY_BYTES = 32_768;
@@ -199,11 +205,13 @@ export const createAddRaceAthletesHandler = (
     }
 
     const normalized: NormalizedStarterFields[] = [];
+    const defaults = raceStarterImportDefaults(race);
     const multi = extracted.starters.length > 1;
     for (let i = 0; i < extracted.starters.length; i++) {
       const res = normalizeStarterInput(
         extracted.starters[i],
         multi ? i : undefined,
+        defaults,
       );
       if ("error" in res) {
         return c.json({ error: res.error }, 400);
@@ -520,9 +528,25 @@ export const createPatchRaceAthleteHandler = (
       }
     }
 
+    let pairedBefore: Set<string> | null = null;
+    if (
+      r2 &&
+      isRacePublic(race) &&
+      race.competition === "ideal" &&
+      (hasTags || hasPrimaryTag || hasTag2)
+    ) {
+      const reducedBefore = await reduceRaceStateFromStorage(race, storage, {
+        includeGates: true,
+        includeFinishPhotocells: true,
+        includeLiveEvents: false,
+      });
+      pairedBefore = getPairedIdealAthleteIds(race, reducedBefore);
+    }
+
     await storage.saveRaceAthlete(raceId, updated);
 
     let tagEvent: TimeSignalTag | undefined;
+    let rebuildIdealSignalChunks = false;
     if (hasTags || hasPrimaryTag || hasTag2) {
       const effectiveSet = new Set(effectiveTags);
       const newSet = new Set(newTags);
@@ -546,21 +570,48 @@ export const createPatchRaceAthleteHandler = (
           ...(removed.length > 0 ? { remove: removed } : {}),
         };
         await storage.saveRaceEvent(raceId, tagEvent);
+        invalidateDualChunkCache(storage, raceId);
         if (r2 && isRacePublic(race)) {
-          await appendLiveSignalChunk(
-            race,
-            { events: [tagEvent] },
-            storage,
-            r2,
-          );
+          if (race.competition === "ideal") {
+            const reducedAfter = await reduceRaceStateFromStorage(
+              race,
+              storage,
+              {
+                includeGates: true,
+                includeFinishPhotocells: true,
+                includeLiveEvents: false,
+              },
+            );
+            const pairedAfter = getPairedIdealAthleteIds(race, reducedAfter);
+            const beforeSet = pairedBefore ?? new Set<string>();
+            const pairedChanged =
+              beforeSet.size !== pairedAfter.size ||
+              [...beforeSet].some((id) => !pairedAfter.has(id));
+            if (
+              pairedChanged ||
+              beforeSet.has(athleteId) ||
+              pairedAfter.has(athleteId)
+            ) {
+              rebuildIdealSignalChunks = true;
+            }
+          } else {
+            await appendLiveSignalChunk(
+              race,
+              { events: [tagEvent] },
+              storage,
+              r2,
+            );
+          }
         }
       }
     }
 
     if (r2 && isRacePublic(race)) {
       await publishRaceSnapshots(race, storage, r2, {
-        only: ["meta", "startlist", "times", "live"],
-        persistManifest: false,
+        only: rebuildIdealSignalChunks
+          ? ["signal", "meta", "startlist", "times", "live"]
+          : ["meta", "startlist", "times", "live"],
+        persistManifest: rebuildIdealSignalChunks,
       });
     }
 
