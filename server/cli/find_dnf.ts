@@ -534,7 +534,7 @@ const bigintReviver = (_key: string, value: unknown): unknown => {
   return value;
 };
 
-const hydrateRemoteD1Storage = async (
+export const hydrateRemoteD1Storage = async (
   d1Name: string,
   raceId?: string,
 ): Promise<{ storage: InMemoryStorage; races: Race[] }> => {
