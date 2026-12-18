@@ -16,6 +16,7 @@ import { byCat, byGroup } from "../helpers/t0api.ts";
 import { raceAthleteHref } from "../helpers/links.ts";
 import { t } from "../helpers/language.ts";
 import { canEditRace } from "../helpers/race_auth.ts";
+import { starterTags } from "../helpers/starter_tags.ts";
 import {
   chipCheck,
   compareClassByAge,
@@ -24,6 +25,17 @@ import {
 } from "./filter_bar.ts";
 
 type StartlistGroupBy = "cat" | "club";
+
+const tagBadge = (a: Starter, _lang: string) => {
+  const tags = starterTags(a);
+  if (tags.length === 0) return null;
+  return html`
+    <span
+      class="t0-tag-badge mono"
+      title="Tag${tags.length > 1 ? "s" : ""}: ${tags.join(", ")}"
+    >${t0Icon("tag")}<span>${tags.join(", ")}</span></span>
+  `;
+};
 
 const clubKey = (a: Starter, lang: string): string =>
   a.club?.trim() || t("common.noClub", lang);
@@ -60,6 +72,9 @@ export class T0Startlist extends LitElement {
 
   @state()
   accessor #selectedClub = "";
+
+  @state()
+  accessor #noTagOnly = false;
 
   @state()
   accessor #editingStarterId: string | null = null;
@@ -216,10 +231,13 @@ export class T0Startlist extends LitElement {
       if (this.#selectedClub && clubKey(a, lang) !== this.#selectedClub) {
         return false;
       }
+      if (this.#noTagOnly && starterTags(a).length > 0) return false;
       if (!q) return true;
       const hay = `${a.bib ?? ""} ${a.gn ?? ""} ${a.fn ?? ""} ${a.club ?? ""} ${
         a.team ?? ""
-      } ${a.cat ?? ""} ${a.group ?? ""} ${a.status ?? ""}`.toLowerCase();
+      } ${a.cat ?? ""} ${a.group ?? ""} ${a.status ?? ""} ${
+        starterTags(a).join(" ")
+      }`.toLowerCase();
       return hay.includes(q);
     };
 
@@ -259,9 +277,12 @@ export class T0Startlist extends LitElement {
     }
     if (this.#selectedGroup) activeFilters.push(this.#selectedGroup);
     if (this.#selectedCat) activeFilters.push(this.#selectedCat);
-    if (this.#selectedClub) activeFilters.push(this.#selectedClub);
-
     const nb = lang === "nb";
+    if (this.#selectedClub) activeFilters.push(this.#selectedClub);
+    if (this.#noTagOnly) activeFilters.push(nb ? "Uten tag" : "Without tag");
+    const withoutTagCount = allAthletes.filter((a) =>
+      starterTags(a).length === 0
+    ).length;
 
     return html`
       ${allAthletes.length === 0 && canEdit
@@ -448,6 +469,28 @@ export class T0Startlist extends LitElement {
                         html`<option value="${club}">${club}</option>`
                       )}
                     </select>
+                  </span>
+                `
+                : null}
+
+              <!-- Without-tag pill -->
+              ${withoutTagCount > 0 || this.#noTagOnly
+                ? html`
+                  <span class="t0-facet-group" role="group">
+                    <button
+                      type="button"
+                      class="t0-chip"
+                      aria-pressed="${this.#noTagOnly}"
+                      title="${nb ? "Deltakere uten tag" : "Athletes without a tag"}"
+                      @click="${() => {
+                        this.#noTagOnly = !this.#noTagOnly;
+                      }}"
+                    >
+                      ${t0Icon("tag-off")}
+                      <span>${nb ? "Uten tag" : "Without tag"}</span>
+                      <span class="t0-facet-count mono">${withoutTagCount}</span>
+                      ${chipCheck(this.#noTagOnly)}
+                    </button>
                   </span>
                 `
                 : null}
@@ -795,6 +838,7 @@ const startlistRow = (
         ${bibBadge}
         ${cat ? html`<span>${cat}</span>` : null}
         ${group ? html`<span>${group}</span>` : null}
+        ${tagBadge(starter, lang)}
       </span>
     `
     : html`
@@ -802,7 +846,7 @@ const startlistRow = (
         class="text-xs sm:text-sm text-muted-foreground"
         style="display: grid; grid-template-columns: ${bib !== undefined
           ? "auto minmax(0, 1fr)"
-          : "minmax(0, 1fr)"}; align-items: center; gap: 0.4rem; min-width: 0;"
+          : "minmax(0, 1fr)"}${starterTags(starter).length > 0 ? " auto" : ""}; align-items: center; gap: 0.4rem; min-width: 0;"
       >
         ${bibBadge}
         <span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis;">
@@ -812,6 +856,7 @@ const startlistRow = (
             ? countryName(country, lang)
             : null}
         </span>
+        ${tagBadge(starter, lang)}
       </span>
     `;
 
@@ -919,7 +964,9 @@ const startlistCompactRow = (
           ${flagIcon(country)}
         `
         : null
-    }${clubText || (country ? countryName(country, lang) : "")}`;
+    }${clubText || (country ? countryName(country, lang) : "")}${
+      tagBadge(starter, lang)
+    }`;
 
   return html`
     <tr

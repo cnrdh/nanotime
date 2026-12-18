@@ -27,6 +27,8 @@ export type IconName =
   | "settings"
   | "stopwatch"
   | "table"
+  | "tag"
+  | "tag-off"
   | "trophy"
   | "user"
   | "users"
