@@ -75,7 +75,7 @@ export interface SuggestChipsResult {
 }
 
 export const formatSuggestChipsHelp = (): string =>
-  `nt chips — Suggest the likely chip for athletes with no chip reads
+  `nt tag find-from-startgate — Suggest the likely chip for athletes with no chip reads
 
 Matches tags that are not registered to any athlete against athletes whose
 registered chip was never read, using when the tag crosses the start station
@@ -83,7 +83,7 @@ relative to the athlete's planned start (calibrated against athletes whose
 registered chip WAS read), then corroborates with the rest of the tag's reads.
 
 Usage:
-  nt chips [race-id] [options]
+  nt tag find-from-startgate <race-id> [options]
 
 Options:
   --race, --race-id <id>          Race to inspect
@@ -103,9 +103,9 @@ Confidence:
   low     Start read within the window but ambiguous (another athlete or tag is nearly as likely)
 
 Examples:
-  nt chips 01m9zqa0b2t4059d5ynjw670w1
-  nt chips 01m9zqa0b2t4059d5ynjw670w1 --bib 112
-  nt chips 01m9zqa0b2t4059d5ynjw670w1 --apply
+  nt tag find-from-startgate 01m9zqa0b2t4059d5ynjw670w1
+  nt tag find-from-startgate 01m9zqa0b2t4059d5ynjw670w1 --bib 112
+  nt tag find-from-startgate 01m9zqa0b2t4059d5ynjw670w1 --apply
 `;
 
 const parseConfidence = (raw: string): ChipConfidence => {
@@ -471,7 +471,7 @@ export const formatSuggestChipsTable = (
     widths.map((w) => "-".repeat(w)).join("-+-"),
     ...rows.map(line),
     "",
-    "Link with: nt chips <race-id> --apply   (or add the tag in the athlete's Tag editor)",
+    "Link with: nt tag find-from-startgate <race-id> --apply   (or add the tag in the athlete's Tag editor)",
   ].join("\n");
 };
 
@@ -500,7 +500,7 @@ export const runSuggestChipsCli = async (
     log(formatSuggestChipsHelp());
     return { exitCode: 0, result: null, applied: 0 };
   }
-  if (!config.raceId) throw new Error("Missing race id. Usage: nt chips <race-id>");
+  if (!config.raceId) throw new Error("Missing race id. Usage: nt tag find-from-startgate <race-id>");
   if (config.apply && config.env === "production" && !deps?.storage) {
     throw new Error(
       "--apply writes to local SQLite only. For production, link the chip in the web UI (Tag editor) or review with --env=production without --apply.",
@@ -552,9 +552,9 @@ export const runSuggestChipsCli = async (
           id: genId(),
           ns: BigInt(Date.now()) * 1_000_000n,
           src: "operator",
-          by: "nt chips",
+          by: "nt tag find-from-startgate",
           note:
-            `nt chips: start read ${s.deltaSec >= 0 ? "+" : ""}${s.deltaSec}s vs planned, ${s.reads} reads (${s.confidence})`,
+            `nt tag find-from-startgate: start read ${s.deltaSec >= 0 ? "+" : ""}${s.deltaSec}s vs planned, ${s.reads} reads (${s.confidence})`,
           op: "tag",
           athleteId: s.athleteId,
           add: [s.tag],

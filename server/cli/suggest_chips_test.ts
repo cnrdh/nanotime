@@ -67,7 +67,7 @@ const reads = (
     ]),
   );
 
-describe("nt chips suggestChips", () => {
+describe("nt tag find-from-startgate", () => {
   it("links unregistered tags to athletes without reads via start timing", () => {
     const r = reads([
       ["100", [["1", nsAt(athletes[0], 0.4)], ["3", nsAt(athletes[0], 1500)]]],
