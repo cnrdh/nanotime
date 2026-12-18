@@ -27,6 +27,7 @@ Commands (all default to --env=local; pass --env=production for Cloudflare D1/R2
   nt wrangler <args...>                 Run Wrangler with repo-local XDG_CONFIG_HOME (.wrangler/xdg)
   nt flag [--env=production] [opts]     Get or set athlete flags (DNS/DNF/DSQ/LPD/FIN)
   nt dnf [race-id] [--env=production]   Find highly likely DNF athletes (started/splits, no finish)
+  nt tag find-from-startgate <race-id>  Suggest likely chips for athletes without reads (from start-gate timing)
   nt prune [--delete --env=production]  Preview & delete out-of-range signals/raw incidents
   nt r2 seed [--env=production]         Seed per-race snapshots to local dir/R2, or EU R2 in prod
   nt d1 export [opts]                   Export local SQLite to D1 SQL dump
@@ -49,6 +50,7 @@ Examples:
   nt wrangler login
   nt flag --race 01m9kc47jfktztms0x6rgpv8h7 --bib 25 --set DNS --env=production
   nt dnf 01m9kc47jfktztms0x6rgpv8h7 --env=production
+  nt tag find-from-startgate 01m9zqa0b2t4059d5ynjw670w1
   nt prune --delete --env=production
   nt r2 seed --env=production
 `;
@@ -161,6 +163,17 @@ const resolveRoute = (argv: string[]): Route | null => {
         cwd: repoRoot,
         rest: [sub, ...tail].filter((x): x is string => x !== undefined),
       };
+    case "tag":
+      if (sub === "find-from-startgate") {
+        return {
+          script: resolve(cliDir, "suggest_chips.ts"),
+          cwd: repoRoot,
+          rest: tail,
+        };
+      }
+      throw new Error(
+        `Unknown tag subcommand: ${sub ?? "(none)"}. Try: nt tag find-from-startgate <race-id> --help`,
+      );
     case "prune":
       return {
         script: resolve(cliDir, "prune.ts"),
