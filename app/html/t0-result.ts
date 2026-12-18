@@ -22,6 +22,7 @@ import type {
   ClientIdealGroupEntry,
   ClientRunEntry,
 } from "../timing/race_machine.ts";
+import { type GeoFilter, geoPredicate } from "../helpers/geo_filter.ts";
 import type { IdealResultSummary } from "t0/server/storage/types.ts";
 import {
   formatIdealFinishPair,
@@ -45,6 +46,7 @@ import {
   chipCheck,
   compareClassByAge,
   compareDistance,
+  raceGeoSelect,
   raceSearchBox,
 } from "./filter_bar.ts";
 
@@ -114,6 +116,13 @@ export class T0Result extends LitElement {
   }
   set #query(query: string) {
     this.race?.updateFilters?.({ query });
+  }
+
+  get #geo(): GeoFilter {
+    return this.race?.filters?.geo ?? {};
+  }
+  set #geo(geo: GeoFilter) {
+    this.race?.updateFilters?.({ geo });
   }
 
   get #filtersOpen(): boolean {
@@ -535,6 +544,15 @@ export class T0Result extends LitElement {
         },
       })}
 
+      ${raceGeoSelect({
+        athletes: this.race?.athletes ?? [],
+        geo: this.#geo,
+        lang,
+        onChange: (geo) => {
+          this.#geo = geo;
+        },
+      })}
+
       ${this.#filtersOpen
         ? html`
           <div class="t0-facet-bar">
@@ -788,7 +806,9 @@ export class T0Result extends LitElement {
           `;
         }
         const q = this.#query.trim().toLowerCase();
+        const geoOk = geoPredicate(this.#geo);
         const matchesQuery = (a: ResultRow) => {
+          if (!geoOk(a)) return false;
           if (!q) return true;
           const hay = `${a.bib ?? ""} ${a.gn ?? ""} ${a.fn ?? ""} ${
             a.club ?? ""
@@ -1004,7 +1024,9 @@ export class T0Result extends LitElement {
     });
 
     const q = this.#query.trim().toLowerCase();
-    let filtered = ranked;
+    let filtered = ranked.filter(({ athlete }) =>
+      geoPredicate(this.#geo)(athlete)
+    );
     if (q) {
       filtered = filtered.filter(({ athlete }) => {
         const hay = [
@@ -1077,6 +1099,15 @@ export class T0Result extends LitElement {
         },
         onToggleFilters: () => {
           this.#filtersOpen = !this.#filtersOpen;
+        },
+      })}
+
+      ${raceGeoSelect({
+        athletes: this.race?.athletes ?? [],
+        geo: this.#geo,
+        lang,
+        onChange: (geo) => {
+          this.#geo = geo;
         },
       })}
 

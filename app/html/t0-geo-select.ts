@@ -214,6 +214,17 @@ export class T0GeoSelect extends LitElement {
     const rows = this.#open ? this.#visible() : [];
     const activeCount = GEO_DIMENSIONS.filter((d) => this.value[d]).length;
     const listId = `${this.#uid}-list`;
+    const byDim = this.#open
+      ? buildGeoOptions(
+        this.athletes,
+        this.value,
+        buildGeoOrgIndex(this.orgs),
+        this.lang,
+      )
+      : null;
+    const scopes = (["all", ...GEO_DIMENSIONS] as Scope[]).filter((s) =>
+      s === "all" || (byDim?.[s].length ?? 0) > 0 || Boolean(this.value[s])
+    );
     const matchCount = hasGeoFilter(this.value)
       ? applyGeoFilter(this.athletes, this.value, buildGeoOrgIndex(this.orgs))
         .length
@@ -302,7 +313,7 @@ export class T0GeoSelect extends LitElement {
               </label>
 
               <div class="t0-geo-scopes" role="tablist">
-                ${(["all", ...GEO_DIMENSIONS] as Scope[]).map((s) =>
+                ${scopes.map((s) =>
                   html`
                     <button
                       type="button"

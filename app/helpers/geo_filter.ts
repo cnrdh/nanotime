@@ -108,6 +108,15 @@ const matches = (
 export const hasGeoFilter = (filter: GeoFilter): boolean =>
   GEO_DIMENSIONS.some((d) => Boolean(filter[d]));
 
+/** Row predicate for pages that filter lists inline (always true for an empty filter). */
+export const geoPredicate = (
+  filter: GeoFilter | undefined,
+  index: GeoOrgIndex = new Map(),
+): (athlete: Starter) => boolean =>
+  filter && hasGeoFilter(filter)
+    ? (athlete) => matches(athlete, filter, index)
+    : () => true;
+
 export const applyGeoFilter = <T extends Starter>(
   athletes: readonly T[],
   filter: GeoFilter,
