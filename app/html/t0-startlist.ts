@@ -77,9 +77,6 @@ export class T0Startlist extends LitElement {
   accessor #noTagOnly = false;
 
   @state()
-  accessor #editingStarterId: string | null = null;
-
-  @state()
   accessor #editorModalTab: "add" | "import" | null = null;
 
   @query("dialog.t0-startlist-dialog")
@@ -115,16 +112,6 @@ export class T0Startlist extends LitElement {
     if (e.target === this.#editorDialog) {
       this.#closeEditorModal();
     }
-  };
-
-  #toggleEditStarter = (starter: Starter) => {
-    const next = this.#editingStarterId === starter.id ? null : starter.id;
-    if (next) void this.#ensureEditorLoaded();
-    this.#editingStarterId = next;
-  };
-
-  #closeEditStarter = () => {
-    this.#editingStarterId = null;
   };
 
   get #genderFilter(): "" | "f" | "m" {
@@ -638,15 +625,6 @@ export class T0Startlist extends LitElement {
                           this.#groupBy,
                           this.race?.active?.timeZone ?? "Europe/Oslo",
                           this.race?.id,
-                          canEdit
-                            ? {
-                              race,
-                              isEditing: this.#editingStarterId === m.id,
-                              onEdit: this.#toggleEditStarter,
-                              onEditDone: this.#closeEditStarter,
-                              onEditCancel: this.#closeEditStarter,
-                            }
-                            : undefined,
                         )
                       )}
                     </tbody>
@@ -663,15 +641,6 @@ export class T0Startlist extends LitElement {
                       this.#groupBy,
                       this.race?.active?.timeZone ?? "Europe/Oslo",
                       this.race?.id,
-                      canEdit
-                        ? {
-                          race,
-                          isEditing: this.#editingStarterId === m.id,
-                          onEdit: this.#toggleEditStarter,
-                          onEditDone: this.#closeEditStarter,
-                          onEditCancel: this.#closeEditStarter,
-                        }
-                        : undefined,
                     )
                   )}
                 </div>
@@ -800,14 +769,6 @@ const formatGateDiff = (
   }
 };
 
-interface StartlistOperatorRowOpts {
-  race: T0RaceContext;
-  isEditing: boolean;
-  onEdit: (starter: Starter) => void;
-  onEditDone: () => void;
-  onEditCancel: () => void;
-}
-
 const startlistRow = (
   starter: Starter,
   _i: number,
@@ -815,7 +776,6 @@ const startlistRow = (
   groupBy: StartlistGroupBy,
   timeZone = "Europe/Oslo",
   raceId?: string,
-  op?: StartlistOperatorRowOpts,
 ) => {
   const { bib, gn, fn, club, team, country, cat, group, startplanned, start } =
     starter;
@@ -883,7 +843,7 @@ const startlistRow = (
         </span>
         ${subtitle}
       </div>
-      <div class="${op ? "t0-op-row-right" : ""}">
+      <div>
         <div
           class="mono"
           title="${startTip}"
@@ -899,46 +859,11 @@ const startlistRow = (
             }<span class="text-sm sm:text-base">${hh_mm_ss}</span>`
             : null}
         </div>
-        ${op
-          ? html`
-            <span class="t0-op-row-actions">
-              <button
-                type="button"
-                class="t0-op-btn-secondary"
-                aria-expanded="${op.isEditing}"
-                @click="${(e: Event) => {
-                  e.stopPropagation();
-                  op.onEdit(starter);
-                }}"
-              >
-                ${op.isEditing ? (lang === "nb" ? "Lukk" : "Close") : (lang === "nb" ? "Rediger" : "Edit")}
-              </button>
-            </span>
-          `
-          : null}
       </div>
     </div>
   `;
 
-  if (!op) return card;
-
-  return html`
-    <div class="t0-op-card-wrap">
-      ${card}
-      ${op.isEditing
-        ? html`
-          <t0-startlist-editor
-            mode="edit"
-            .starter="${starter}"
-            .race="${op.race}"
-            .lang="${lang}"
-            @t0-edit-done="${op.onEditDone}"
-            @t0-edit-cancel="${op.onEditCancel}"
-          ></t0-startlist-editor>
-        `
-        : null}
-    </div>
-  `;
+  return card;
 };
 
 const startlistCompactRow = (
@@ -1007,41 +932,6 @@ const startlistCompactRow = (
           `
           : ""}
       </td>
-      ${op
-        ? html`
-          <td class="t0-col-nowrap" style="text-align: right;">
-            <span class="t0-op-row-actions">
-              <button
-                type="button"
-                class="t0-op-btn-secondary"
-                aria-expanded="${op.isEditing}"
-                @click="${(e: Event) => {
-                  e.stopPropagation();
-                  op.onEdit(starter);
-                }}"
-              >
-                ${op.isEditing ? (lang === "nb" ? "Lukk" : "Close") : (lang === "nb" ? "Rediger" : "Edit")}
-              </button>
-            </span>
-          </td>
-        `
-        : null}
     </tr>
-    ${op?.isEditing
-      ? html`
-        <tr class="t0-op-inline-edit-row">
-          <td colspan="5">
-            <t0-startlist-editor
-              mode="edit"
-              .starter="${starter}"
-              .race="${op.race}"
-              .lang="${lang}"
-              @t0-edit-done="${op.onEditDone}"
-              @t0-edit-cancel="${op.onEditCancel}"
-            ></t0-startlist-editor>
-          </td>
-        </tr>
-      `
-      : null}
   `;
 };
