@@ -88,7 +88,7 @@ Usage:
 Options:
   --race, --race-id <id>          Race to inspect
   --env <env>                     local (default) | production
-  --window <sec>                  Max seconds from expected start read (default: 10)
+  --window <sec>                  Max seconds from PLANNED start for the start read (default: 3, the NSF start tolerance)
   --bib <n[,n...]>                Only consider these bibs (repeatable)
   --min-confidence <lvl>          high | medium | low (default: low for listing, high for --apply)
   --apply                         Link suggested chips (op:"tag", local SQLite only) and recompute results
@@ -99,7 +99,7 @@ Options:
 
 Confidence:
   high    Start read within ~1.5 s of the expected time, no close competitor, and a finish read
-  medium  Start read within half the window, or no finish read yet
+  medium  Start read within the window, but no finish read yet or only a few reads
   low     Start read within the window but ambiguous (another athlete or tag is nearly as likely)
 
 Examples:
@@ -121,7 +121,7 @@ export const parseSuggestChipsArgs = (argv: string[]): SuggestChipsConfig & {
   let env: CliEnv | undefined;
   let d1 = DEFAULT_D1;
   let sqlitePath = DEFAULT_SQLITE;
-  let windowSec = 10;
+  let windowSec = 3;
   let minConfidence: ChipConfidence | undefined;
   const bibs: number[] = [];
   let apply = false;
@@ -260,7 +260,7 @@ export const suggestChips = (input: {
   bibs?: readonly number[];
 }): SuggestChipsResult => {
   const { race, athletes, reads } = input;
-  const windowSec = input.windowSec ?? 10;
+  const windowSec = input.windowSec ?? 3;
 
   const startTimers = new Set<string>();
   const finishTimers = new Set<string>();
@@ -336,7 +336,7 @@ export const suggestChips = (input: {
       const n = nearest(tag, p, typicalOffsetSec);
       if (!n) continue;
       const score = Math.abs(n.deltaSec - typicalOffsetSec);
-      if (score <= windowSec) {
+      if (Math.abs(n.deltaSec) <= windowSec) {
         pairs.push({ athlete: a, tag, deltaSec: n.deltaSec, score, read: n.read });
       }
     }
@@ -384,7 +384,7 @@ export const suggestChips = (input: {
     let confidence: ChipConfidence;
     if (rivalAthlete || rivalTag) confidence = "low";
     else if (p.score <= 1.5 && finish && tagReads.length >= 3) confidence = "high";
-    else if (p.score <= windowSec / 2) confidence = "medium";
+    else if (Math.abs(p.deltaSec) <= windowSec) confidence = "medium";
     else confidence = "low";
 
     suggestions.push({

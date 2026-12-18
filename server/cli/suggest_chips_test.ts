@@ -125,6 +125,23 @@ describe("nt tag find-from-startgate", () => {
       suggestChips({ race, athletes, reads: far }).suggestions.length,
       0,
     );
+
+    // Default window is the NSF +/-3 s start tolerance; --window widens it.
+    const late = reads([["900", [["1", nsAt(athletes[2], 5)]]]]);
+    assert.equal(
+      suggestChips({ race, athletes, reads: late }).suggestions.length,
+      0,
+    );
+    assert.equal(
+      suggestChips({ race, athletes, reads: late, windowSec: 8 }).suggestions
+        .length,
+      1,
+    );
+    const inside = reads([["900", [["1", nsAt(athletes[2], 2.9)]]]]);
+    assert.equal(
+      suggestChips({ race, athletes, reads: inside }).suggestions[0]?.tag,
+      "900",
+    );
   });
 
   it("parses args and links chips with --apply (local storage)", async () => {
