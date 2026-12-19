@@ -1,7 +1,11 @@
 import "../helpers/temporal_polyfill.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { InMemoryStorage } from "../storage/memory.ts";
+import { SqliteStorage } from "../storage/sqlite.ts";
 import { computePlannedStartNs } from "../timing/engine.ts";
 import type { Race, Starter } from "../types.ts";
 import {
@@ -186,5 +190,79 @@ describe("nt tag find-from-startgate", () => {
     const events = await storage.listRaceEvents(race.id);
     const tagEv = events.find((e) => e.op === "tag");
     assert.ok(tagEv && "add" in tagEv && tagEv.add?.includes("900"));
+
+    const cursor = await storage.getRaceSignalCursor(race.id);
+    const results = await storage.listRaceResults(race.id);
+    const again = await runSuggestChipsCli(
+      { ...cfg, bibs: [], apply: true, minConfidence: "high" },
+      { storage, log: (s) => lines.push(s) },
+    );
+    assert.equal(again.applied, 0, "a repeated apply must not append another tag event");
+    assert.deepEqual(again.result?.suggestions, []);
+    assert.deepEqual(await storage.listRaceEvents(race.id), events);
+    assert.equal(await storage.getRaceSignalCursor(race.id), cursor);
+    assert.deepEqual(await storage.listRaceResults(race.id), results);
+    assert.equal(lines.at(-1), "No new chip links; results unchanged.");
+  });
+
+  it("replays persisted tag edits after restart, including removals, other owners and voids", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nanotime-chip-links-"));
+    const path = join(dir, "test.db");
+    let storage = new SqliteStorage(path);
+    try {
+      await storage.saveRace(race);
+      for (const a of athletes) await storage.saveRaceAthlete(race.id, a);
+      await storage.saveRaceTagSignal({
+        raceId: race.id, timer: "1", tag: "900", seq: 1n,
+        ns: nsAt(athletes[2], 0.6), id: "start:900", code: 0,
+      });
+      const ns = Temporal.Now.instant().epochNanoseconds;
+      await storage.saveRaceEvent(race.id, {
+        v: 0, id: "initial-link", ns, src: "operator", op: "tag", athleteId: "a3", add: ["900"],
+      });
+      await storage.close();
+      storage = new SqliteStorage(path);
+      const cfg = parseSuggestChipsArgs([race.id, "--bib", "3", "--min-confidence", "medium"]);
+      const run = () => runSuggestChipsCli(cfg, { storage, log: () => {} });
+      assert.deepEqual((await run()).result?.suggestions, []);
+      assert.deepEqual((await storage.getRaceAthlete(race.id, "a3"))?.tags, ["300"], "baseline remains unchanged");
+
+      await storage.saveRaceEvent(race.id, {
+        v: 0, id: "remove-link", ns: ns + 1n, src: "operator", op: "tag", athleteId: "a3", remove: ["900"],
+      });
+      assert.equal((await run()).result?.suggestions[0]?.tag, "900", "intentional removal makes the tag available again");
+
+      await storage.saveRaceEvent(race.id, {
+        v: 0, id: "other-owner", ns: ns + 2n, src: "operator", op: "tag", athleteId: "a4", add: ["900"],
+      });
+      assert.deepEqual((await run()).result?.suggestions, [], "a tag assigned elsewhere must not be suggested");
+
+      await storage.saveRaceEvent(race.id, {
+        v: 0, id: "void-owner", ns: ns + 3n, src: "operator", op: "void", target: "other-owner",
+      });
+      assert.equal((await run()).result?.suggestions[0]?.tag, "900", "voided assignments no longer claim the tag");
+    } finally {
+      await storage.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+
+describe("global start proximity collisions", () => {
+  it("--bib never hides a nearby athlete who already has chip reads", () => {
+    const nearby = [ath("t1", 1, "10:00:00", []), ath("t2", 2, "10:00:01", ["200"])];
+    const r = reads([["900", [["1", nsAt(nearby[0], 0.5)]]], ["200", [["2", nsAt(nearby[1], 300)]]]]);
+    const out = suggestChips({ race, athletes: nearby, reads: r, bibs: [1] });
+    assert.equal(out.suggestions[0].confidence, "low");
+    assert.equal(out.suggestions[0].alternative, "bib 2");
+    assert.equal(out.suggestions[0].nearbyAthletes[0].existingReads, 1);
+    assert.equal(out.suggestions[0].nearbyAthletes[0].eligibleForSuggestion, false);
+    assert.deepEqual(out.suggestions, suggestChips({ race, athletes: nearby, reads: r }).suggestions.filter(s => s.bib === 1));
+  });
+  it("widening the search never makes a 39-second start discrepancy medium confidence", () => {
+    const solo = ath("solo", 532, "10:01:00", ["100"]);
+    const r = reads([["900", [["1", nsAt(solo, -39.22)], ["2", nsAt(solo, 600)], ["3", nsAt(solo, 1561.7)]]]]);
+    assert.equal(suggestChips({ race, athletes: [solo], reads: r, windowSec: 60 }).suggestions[0].confidence, "low");
   });
 });

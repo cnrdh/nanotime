@@ -51,7 +51,7 @@ export const createTimesHandler = (
       ? await Promise.all([
         reduceRaceStateFromStorage(race, storage, {
           athletes: allAthletes,
-          includeGates: false,
+          includeGates: true,
           includeLiveEvents: false,
         }),
         storage.listRaceResults(raceid),

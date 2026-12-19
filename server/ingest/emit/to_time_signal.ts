@@ -1,3 +1,4 @@
+import { parseEmitElapsedNs } from "./elapsed.ts";
 import { localDateTimeToEpochNs } from "../../helpers/fast_time.ts";
 import type { GateSignal, TimeSignal } from "../../kv/time_signal.ts";
 import type { EmitMessage, EmitPortMessage, EmitTagMessage } from "./types.ts";
@@ -121,6 +122,8 @@ export const tagSignalFromEmit = (
   if (hasExplicitCode && typeof C === "number" && Number.isInteger(C)) {
     signal.code = C;
   }
+  const elapsedNs = parseEmitElapsedNs((emit as Partial<EmitTagMessage>).T);
+  if (elapsedNs !== undefined) signal.elapsedNs = elapsedNs;
   return signal;
 };
 

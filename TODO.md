@@ -1,5 +1,39 @@
 # Nanotime @todo
 
+- bug in getting all; 16546, then fetch all got 11000… Clubs from NIF API, here
+  Troms:
+
+- https://restapi.nif.no/api/v1/OrgSearchByActivityAndCounty?activityId=130&countyRegionId=1552692
+
+> sanity filtering: 279 Bardufoss og Omegn Idrettsforening 9.8 km 00:00.4
+
+> debug with 10k messages work… but
+
+> Live was not updated for all… opened new tab or refresh was needed? :/
+
+> Show unknown chips in result as chipnumber (if passed start/goal and pass
+> sanity check)
+
+> when green clock on started and no tag is assigned => provisional like (Name)
+> ?
+
+> possible to assign tag to multiple bibs, must have uniq check (db?) in UI
+> would suffice
+
+> for tags passing start && 1 station+ => after reducing tags to taggroup with
+> near-identical times => show (TAG# in results otherwise rans may be wrong)
+
+> save on unfocus,not just close acc
+
+> emit db on poll cmd for each msg
+
+> freeze down official timings as hh mm ss f, either as duration or integer
+> props? => needed anyway to present times to other tools than Nanotime =>
+> protects against algo drift making it impossible to prove the actual past
+> results…
+
+> therefore: merkle trees
+
 ```
 ● Explored 1 file (architecture_review.md)
 ● Ran 1 command, checked 1 task (git -C /home/che/@cnrdh/nanotime log -n 10 --oneline · task-5613) (ctrl+o to expand)
@@ -124,8 +158,8 @@
 - [x] **Compact binary signal codec** (`server/timing/signal_binary.ts` — `NTE0`
       chunked columnar TypedArray event frames (`NT<X><V>` family: `NTE0`
       events, `NTS0` spectator), zero delta-encoding on `ns`, 2-bit `idMode`:
-      `none`/`seq`/`ulid`/`uuid`, sparse JSON tail for rare ops, `at` dropped
-      on wire & kept in DB `race_events.at`).
+      `none`/`seq`/`ulid`/`uuid`, sparse JSON tail for rare ops, `at` dropped on
+      wire & kept in DB `race_events.at`).
 - [x] **Chunk & wire integration** (`server/storage/signal_chunks.ts`,
       `r2_snapshots.ts`, `signal_chunks_handler.ts`, `race_machine.ts`,
       `t0api.ts`, `t0-race.ts`, `t0-live.ts`, `remote_cf.ts`, `seed_r2.ts`):
@@ -134,7 +168,8 @@
       `raw/emit/*.txt` cold archive.
 - [ ] Optional future follow-up: `NTS0` derived spectator stream (`12 B/pass`
       `BigInt64Array` `ns` + `Uint16Array` `bib`) for 10,000+ starter marathons,
-      and direct zero-copy `SignalFrameView` consumption inside `reduceRaceState`.
+      and direct zero-copy `SignalFrameView` consumption inside
+      `reduceRaceState`.
 
 ## Hardware & Training Timing Ideas
 

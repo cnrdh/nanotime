@@ -1,3 +1,4 @@
+import { durationToNs, raceResolution } from "../../app/helpers/duration.ts";
 import type { RaceResultRecord } from "../storage/types.ts";
 import type { Race, Starter } from "../types.ts";
 
@@ -567,24 +568,36 @@ export interface EqVerifyReport {
   rows: EqVerifyComparisonRow[];
 }
 
+const resolutionStepNs = (resolutionMs: number): bigint => {
+  if (!Number.isFinite(resolutionMs) || resolutionMs < 0.000001) {
+    throw new RangeError("resolutionMs must be finite and at least one nanosecond (0.000001 ms)");
+  }
+  return BigInt(Math.round(resolutionMs * 1_000_000));
+};
+
+const millisecondsToNs = (ms: number | null): bigint | null =>
+  ms === null || !Number.isFinite(ms) ? null : BigInt(Math.round(ms * 1_000_000));
+
+const truncateElapsedNs = (ns: bigint | null, stepNs: bigint): bigint | null =>
+  ns === null ? null : (ns / stepNs) * stepNs;
+
+const millisecondsFromNs = (ns: bigint | null): number | null =>
+  ns === null ? null : Number(ns) / 1_000_000;
+
 export const applyTimeResolutionMs = (
   ms: number | null,
   resolutionMs: number,
-): number | null => {
-  if (ms === null || !Number.isFinite(ms)) return null;
-  if (!Number.isFinite(resolutionMs) || resolutionMs <= 1) return ms;
-  return Math.floor(ms / resolutionMs) * resolutionMs;
-};
+): number | null => millisecondsFromNs(
+  truncateElapsedNs(millisecondsToNs(ms), resolutionStepNs(resolutionMs)),
+);
 
-const getNanotimeElapsedMs = (result: RaceResultRecord): number | null => {
+const getNanotimeElapsedNs = (result: RaceResultRecord): bigint | null => {
   if (result.usedNs !== null && result.usedNs !== undefined) {
-    return Number(result.usedNs) / 1_000_000;
+    return result.usedNs;
   }
   if (result.usedDurationIso) {
     try {
-      return Temporal.Duration.from(result.usedDurationIso).total({
-        unit: "milliseconds",
-      });
+      return durationToNs(result.usedDurationIso);
     } catch {
       return null;
     }
@@ -623,7 +636,7 @@ export const compareNanotimeVsEq = ({
   athletes,
   nanotimeResults,
   eqResults,
-  toleranceMs = 1000,
+  toleranceMs = 0,
   resolutionMs,
 }: {
   race: Pick<Race, "id" | "name" | "timing">;
@@ -636,13 +649,8 @@ export const compareNanotimeVsEq = ({
   if (!Number.isFinite(toleranceMs) || toleranceMs < 0) {
     throw new RangeError("toleranceMs must be a non-negative finite number");
   }
-  const raceDerivedMs = race.timing?.resolution
-    ? Math.max(1, Math.round(1000 / race.timing.resolution))
-    : race.timing?.resolutionMs;
-  const effectiveResolutionMs = resolutionMs ?? raceDerivedMs ?? 1;
-  if (!Number.isFinite(effectiveResolutionMs) || effectiveResolutionMs <= 0) {
-    throw new RangeError("resolutionMs must be a positive finite number");
-  }
+  const effectiveResolutionMs = resolutionMs ?? 1000 / raceResolution(race);
+  const stepNs = resolutionStepNs(effectiveResolutionMs);
 
   const athleteById = new Map<string, Starter>();
   for (const a of athletes ?? []) {
@@ -696,10 +704,8 @@ export const compareNanotimeVsEq = ({
       ? [starter.gn, starter.fn].filter(Boolean).join(" ").trim() || undefined
       : undefined;
     const eq = claimEqRow(bib, nt.athleteId);
-    const nanotimeElapsedMs = applyTimeResolutionMs(
-      getNanotimeElapsedMs(nt),
-      effectiveResolutionMs,
-    );
+    const nanotimeElapsedNs = truncateElapsedNs(getNanotimeElapsedNs(nt), stepNs);
+    const nanotimeElapsedMs = millisecondsFromNs(nanotimeElapsedNs);
 
     if (!eq) {
       rows.push({
@@ -719,12 +725,10 @@ export const compareNanotimeVsEq = ({
       continue;
     }
 
-    const eqElapsedMs = applyTimeResolutionMs(
-      eq.elapsedMs,
-      effectiveResolutionMs,
-    );
-    const diffMs = nanotimeElapsedMs !== null && eqElapsedMs !== null
-      ? nanotimeElapsedMs - eqElapsedMs
+    const eqElapsedNs = truncateElapsedNs(millisecondsToNs(eq.elapsedMs), stepNs);
+    const eqElapsedMs = millisecondsFromNs(eqElapsedNs);
+    const diffMs = nanotimeElapsedNs !== null && eqElapsedNs !== null
+      ? millisecondsFromNs(nanotimeElapsedNs - eqElapsedNs)
       : null;
     const absDiffMs = diffMs !== null ? Math.abs(diffMs) : null;
     const statusMatch = nt.status === eq.status;

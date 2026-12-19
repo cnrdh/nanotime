@@ -1,5 +1,7 @@
 {
   "common": {
+    "withTag": "Med brikke",
+    "tagRead": "Brikke registrert i tidtakinga",
     "close": "Lukk",
     "clear": "Tøm",
     "clearSearch": "Tøm søk",
@@ -14,6 +16,8 @@
     "women": "Kvinner",
     "men": "Menn",
     "openGender": "Open",
+    "finishers": "I mål",
+    "started": "Starta",
     "paired": "Para",
     "runs": "Rundar",
     "class": "Klasse",
@@ -235,5 +239,22 @@
     "noAccessBody": "Du kan berre opprette renn for arrangørar der du har operatørrettar. Sjekk kontodetaljane dine eller be ein administrator om tilgang.",
     "viewAccount": "Vis konto",
     "errorGeneric": "Kunne ikkje opprette renn. Sjekk felta og prøv igjen."
+  },
+  "tagGuess": {
+    "shortLabel": "Antatt",
+    "timingSettings": "Tidtaking",
+    "setting": "Kople brikker ut frå startport",
+    "settingHelp": "På som standard. Koplar eintydige brikketreff støtta av løypepasseringar, både direkte og ved replay. Berre individuell start med éin start per utøvar, uansett talet på rundar i løypa. Operatørar kan sjå forslag sjølv når brytaren er av. Slå av for å fjerne ustadfesta koplingar.",
+    "provisional": "Førebels brikkekopling",
+    "suggested": "Føreslått brikke",
+    "suggestions": "{count} brikkeforslag",
+    "reviewHint": "Ustadfesta brikke · opne deltakaren for å vurdere",
+    "startDiff": "Brikke − startport:",
+    "readerOffset": "Typisk avvik ved lesar:",
+    "courseSupported": "Støtta av løypepasseringar",
+    "needsReview": "Må vurderast; blir ikkje kopla automatisk",
+    "confirm": "Stadfest",
+    "reject": "Avvis",
+    "guessed": "Antatt brikke"
   }
 }

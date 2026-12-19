@@ -379,6 +379,13 @@ export class SqliteStorage implements StorageBackend {
         PRIMARY KEY (unit_id, year, month, day, id)
       );
 
+CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
+  scope TEXT NOT NULL,
+  serial INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (scope, serial)
+);
+
       CREATE TABLE IF NOT EXISTS poll_checkpoints (
         serial INTEGER PRIMARY KEY,
         next_request TEXT NOT NULL,
@@ -396,6 +403,7 @@ export class SqliteStorage implements StorageBackend {
         ns INTEGER NOT NULL,
         id TEXT,
         code INTEGER,
+        elapsed_ns INTEGER,
         PRIMARY KEY (race_id, tag, timer, seq)
       );
 
@@ -452,6 +460,10 @@ export class SqliteStorage implements StorageBackend {
       CREATE INDEX IF NOT EXISTS idx_race_events_race_ns
         ON race_events (race_id, ns);
     `);
+    const tagCols = this.#db.prepare("PRAGMA table_info(race_tag_signals)").all() as { name: string }[];
+    if (!tagCols.some(c => c.name === "elapsed_ns")) {
+      this.#db.exec("ALTER TABLE race_tag_signals ADD COLUMN elapsed_ns INTEGER;");
+    }
     const chunkCols = new Set(
       (this.#db.prepare("PRAGMA table_info(race_signal_chunks)").all() as { name: string }[])
         .map((c) => c.name),
@@ -728,7 +740,12 @@ export class SqliteStorage implements StorageBackend {
     );
   }
 
-  getPollCheckpoint(serial: number): Promise<PollCheckpoint | null> {
+  getPollCheckpoint(serial: number, scope?: string): Promise<PollCheckpoint | null> {
+    if (scope !== undefined) {
+      const row = this.#db.prepare("SELECT data FROM scoped_poll_checkpoints WHERE scope = ? AND serial = ?")
+        .get(scope, serial) as { data: string } | undefined;
+      return Promise.resolve(row ? JSON.parse(row.data) : null);
+    }
     const row = this.#db
       .prepare(
         `SELECT serial, next_request, next_set, last_incident_id,
@@ -761,7 +778,13 @@ export class SqliteStorage implements StorageBackend {
     return Promise.resolve(cp);
   }
 
-  savePollCheckpoint(checkpoint: PollCheckpoint): Promise<void> {
+  savePollCheckpoint(checkpoint: PollCheckpoint, scope?: string): Promise<void> {
+    if (scope !== undefined) {
+      this.#db.prepare(`INSERT INTO scoped_poll_checkpoints (scope, serial, data) VALUES (?, ?, ?)
+        ON CONFLICT(scope, serial) DO UPDATE SET data = excluded.data`)
+        .run(scope, checkpoint.serial, JSON.stringify(checkpoint));
+      return Promise.resolve();
+    }
     this.#db
       .prepare(
         `INSERT INTO poll_checkpoints (
@@ -793,8 +816,8 @@ export class SqliteStorage implements StorageBackend {
       const res = this.#db
         .prepare(
           `INSERT OR IGNORE INTO race_tag_signals (
-            race_id, tag, timer, seq, ns, id, code
-          ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            race_id, tag, timer, seq, ns, id, code, elapsed_ns
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           signal.raceId,
@@ -804,6 +827,7 @@ export class SqliteStorage implements StorageBackend {
           BigInt(signal.ns),
           signal.id ?? null,
           signal.code ?? null,
+          signal.elapsedNs ?? null,
         );
       const didInsert = Number(res.changes) > 0;
       if (didInsert) {
@@ -819,7 +843,7 @@ export class SqliteStorage implements StorageBackend {
       tag !== undefined
         ? this.#db
           .prepare(
-            `SELECT race_id, tag, timer, seq, ns, id, code
+            `SELECT race_id, tag, timer, seq, ns, id, code, elapsed_ns
              FROM race_tag_signals
              WHERE race_id = ? AND tag = ?
              ORDER BY tag ASC, timer ASC, seq ASC`,
@@ -827,7 +851,7 @@ export class SqliteStorage implements StorageBackend {
           .all(raceId, tag)
         : this.#db
           .prepare(
-            `SELECT race_id, tag, timer, seq, ns, id, code
+            `SELECT race_id, tag, timer, seq, ns, id, code, elapsed_ns
              FROM race_tag_signals
              WHERE race_id = ?
              ORDER BY tag ASC, timer ASC, seq ASC`,
@@ -841,6 +865,7 @@ export class SqliteStorage implements StorageBackend {
       ns: bigint;
       id: string | null;
       code: bigint | null;
+      elapsed_ns: bigint | null;
     }>;
 
     return Promise.resolve(
@@ -854,6 +879,7 @@ export class SqliteStorage implements StorageBackend {
         };
         if (r.id !== null) sig.id = r.id;
         if (r.code !== null) sig.code = Number(r.code);
+        if (r.elapsed_ns != null) sig.elapsedNs = BigInt(r.elapsed_ns);
         return sig;
       }),
     );

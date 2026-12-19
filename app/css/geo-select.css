@@ -1,8 +1,7 @@
 /* Geo / affiliation selector (pure CSS Grid only) */
 
 t0-geo-select {
-  display: block;
-  width: 100%;
+  display: inline-block;
   min-width: 0;
 }
 
@@ -20,23 +19,6 @@ t0-geo-select {
   align-items: center;
   justify-content: start;
   gap: 0.5rem;
-  overflow-x: auto;
-}
-
-.t0-geo-trigger {
-  display: inline-grid;
-  grid-auto-flow: column;
-  align-items: center;
-  gap: 0.45rem;
-  height: 2.35rem;
-  padding: 0 0.75rem;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
-  font: inherit;
-  font-size: 0.86rem;
-  cursor: pointer;
 }
 
 .t0-geo-trigger:hover,
@@ -70,7 +52,7 @@ t0-geo-select {
   grid-auto-flow: column;
   align-items: center;
   gap: 0.4rem;
-  height: 2.35rem;
+  min-height: 1.75rem;
   padding: 0 0.3rem 0 0.7rem;
   border-radius: 999px;
   border: 1px solid var(--ring);
@@ -120,6 +102,12 @@ t0-geo-select {
 }
 
 .t0-geo-panel {
+  position: fixed;
+  z-index: 50;
+  width: min(23rem, calc(100vw - 2rem));
+  max-height: min(32rem, 65vh);
+  overflow-y: auto;
+  line-height: 1.3;
   display: grid;
   gap: 0.6rem;
   padding: 0.65rem;
@@ -247,3 +235,12 @@ t0-geo-select {
     display: none;
   }
 }
+
+.t0-geo-selections {
+  display: grid;
+  gap: 0.35rem;
+  justify-items: start;
+}
+.t0-geo-selections:empty { display: none; }
+.t0-geo-chip-val { overflow-wrap: anywhere; white-space: normal; }
+.t0-geo-chip { max-width: 100%; grid-template-columns: auto minmax(0, 1fr) auto; }

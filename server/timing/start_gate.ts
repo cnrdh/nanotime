@@ -38,7 +38,7 @@ export type StartGateMatchResult =
   }
   | {
     status: "ignored_signal";
-    reason: "not_start_gate" | "port_status_mismatch";
+    reason: "not_start_gate" | "port_status_mismatch" | "receiver_policy";
   }
   | {
     status: "unconfigured_station";
@@ -175,6 +175,10 @@ export const matchStartGateSignal = async ({
   alreadyStartedIds,
   options,
 }: MatchStartGateSignalParams): Promise<StartGateMatchResult> => {
+  // Reviewed races derive starts from the complete signal log. Never freeze a
+  // new first-arriving receiver into the starter or append a legacy assignment.
+  const currentRace = await storage.getRace(race.id) ?? race;
+  if (currentRace.timing?.startGate) return { status: "ignored_signal", reason: "receiver_policy" };
   if (
     signal.matchedAthleteId !== undefined &&
     signal.matchedAthleteId !== null &&
@@ -201,6 +205,7 @@ export const matchStartGateSignal = async ({
         race,
         athlete: healedAthlete,
         signals: athleteSignals,
+        startSignalSource: "gate",
       });
       await storage.saveRaceResult(recomputed);
     }
@@ -330,6 +335,7 @@ export const matchStartGateSignal = async ({
     race,
     athlete: updatedStarter,
     signals: athleteSignals,
+    startSignalSource: "gate",
   });
 
   const cleanGateId = canonicalEmitId(signal.id) || signal.seq.toString();

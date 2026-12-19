@@ -2,10 +2,10 @@ import { countryName } from "./country.ts";
 import type { Starter } from "t0/server/types.ts";
 
 /**
- * Geo / affiliation filtering for Live and Results.
+ * Geo / affiliation filtering for race lists.
  *
  * Pure helpers (no DOM, no Lit) so they can be unit tested and shared by
- * `<t0-geo-select>`. Nothing in the existing app imports this module yet.
+ * `<t0-geo-select>` and the race list predicates.
  */
 
 export const GEO_DIMENSIONS = [
@@ -17,6 +17,9 @@ export const GEO_DIMENSIONS = [
 ] as const;
 
 export type GeoDimension = (typeof GEO_DIMENSIONS)[number];
+
+/** Explicit missing-value selection; an empty string still means no filter. */
+export const GEO_UNKNOWN = "__unknown__";
 
 /** Selected value per dimension (raw value, e.g. `NOR`, `Troms`, `Tromsø IL`). */
 export type GeoFilter = Partial<Record<GeoDimension, string>>;
@@ -55,19 +58,43 @@ export const normalizeGeo = (s: string): string =>
     .replace(/\s+/g, " ")
     .trim();
 
+// Normalize common Norwegian club abbreviations without fuzzy name matching.
+const clubAlias = (name: string): string => {
+  const words = normalizeGeo(name).replace(/[.,]/g, "")
+    .replace(/\bidrettslag(?:et)?\b/g, "il")
+    .replace(/\bidrettsforening(?:en)?\b/g, "if")
+    .replace(/\bskiklubb(?:en)?\b/g, "sk")
+    .split(" ");
+  if (["il", "if", "sk"].includes(words[0])) words.push(words.shift()!);
+  return `alias:${words.join(" ")}`;
+};
+
 /** Maps normalized club (org) name -> county / municipality. */
 export const buildGeoOrgIndex = (orgs: readonly GeoOrg[]): GeoOrgIndex => {
   const index = new Map<string, GeoPlace>();
+  const aliases = new Map<string, GeoPlace | null>();
   for (const org of orgs) {
     const key = normalizeGeo(org.name);
     if (!key) continue;
-    index.set(key, {
+    const place = {
       county: (org.adm1 ?? "").trim(),
       municipality: (org.adm2 ?? "").trim(),
-    });
+    };
+    index.set(key, place);
+    const alias = clubAlias(org.name), previous = aliases.get(alias);
+    aliases.set(alias, previous === null || (previous &&
+      (previous.county !== place.county || previous.municipality !== place.municipality)) ? null : place);
   }
+  for (const [key, place] of aliases) if (place) index.set(key, place);
   return index;
 };
+
+let clubPlaces: Promise<GeoOrgIndex> | undefined;
+/** Local club geography loads separately from the initial application bundle. */
+export const loadClubPlaceIndex = (): Promise<GeoOrgIndex> => clubPlaces ??=
+  import("../data/club_places.json", { with: { type: "json" } }).then(({ default: rows }) =>
+    buildGeoOrgIndex(rows.map(([name, adm1, adm2]) => ({ name, adm1, adm2 })))
+  );
 
 /** Raw geo value of an athlete for one dimension ("" when unknown). */
 export const geoValue = (
@@ -84,7 +111,8 @@ export const geoValue = (
       return (athlete.team ?? "").trim();
     case "county":
     case "municipality": {
-      const place = index.get(normalizeGeo(athlete.club ?? ""));
+      const name = athlete.club ?? "";
+      const place = index.get(normalizeGeo(name)) ?? index.get(clubAlias(name));
       return place?.[dimension] ?? "";
     }
   }
@@ -100,7 +128,8 @@ const matches = (
     if (dim === skip) continue;
     const wanted = filter[dim];
     if (!wanted) continue;
-    if (geoValue(athlete, dim, index) !== wanted) return false;
+    const actual = geoValue(athlete, dim, index);
+    if (wanted === GEO_UNKNOWN ? actual !== "" : actual !== wanted) return false;
   }
   return true;
 };
@@ -130,7 +159,20 @@ const optionLabel = (
   dimension: GeoDimension,
   value: string,
   lang: string,
-): string => dimension === "country" ? countryName(value, lang) : value;
+): string => {
+  if (value === GEO_UNKNOWN) {
+    const norwegian = lang === "nb" || lang === "nn" || lang === "no";
+    const labels: Record<GeoDimension, string> = norwegian
+      ? { country: "Uten land", county: "Uten fylke", municipality: "Uten kommune", club: "Uten klubb", team: "Uten lag" }
+      : { country: "No country", county: "No county", municipality: "No municipality", club: "No club", team: "No team" };
+    return labels[dimension];
+  }
+  return dimension === "country" ? countryName(value, lang) : value;
+};
+
+/** Human-readable active selections, including explicit missing values. */
+export const geoFilterLabels = (filter: GeoFilter, lang = "nb"): string[] =>
+  GEO_DIMENSIONS.filter(d => Boolean(filter[d])).map(d => optionLabel(d, filter[d]!, lang));
 
 /**
  * Faceted options: counts for a dimension respect the selections in all
@@ -148,8 +190,7 @@ export const buildGeoOptions = (
     const counts = new Map<string, number>();
     for (const a of athletes) {
       if (!matches(a, filter, index, dim)) continue;
-      const v = geoValue(a, dim, index);
-      if (!v) continue;
+      const v = geoValue(a, dim, index) || GEO_UNKNOWN;
       counts.set(v, (counts.get(v) ?? 0) + 1);
     }
     out[dim] = [...counts.entries()]

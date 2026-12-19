@@ -524,17 +524,18 @@ export class DenoKvStorage implements StorageBackend {
     return out;
   }
 
-  async getPollCheckpoint(serial: number): Promise<PollCheckpoint | null> {
+  async getPollCheckpoint(serial: number, scope?: string): Promise<PollCheckpoint | null> {
     const entry = await this.#kv.get<PollCheckpoint>([
       k0_poll_checkpoint,
+      ...(scope !== undefined ? [scope] : []),
       serial,
     ]);
     return entry.value ? cloneWithBigInt(entry.value) : null;
   }
 
-  async savePollCheckpoint(checkpoint: PollCheckpoint): Promise<void> {
+  async savePollCheckpoint(checkpoint: PollCheckpoint, scope?: string): Promise<void> {
     await this.#kv.set(
-      [k0_poll_checkpoint, checkpoint.serial],
+      [k0_poll_checkpoint, ...(scope !== undefined ? [scope] : []), checkpoint.serial],
       cloneWithBigInt(checkpoint),
     );
   }
@@ -553,7 +554,7 @@ export class DenoKvStorage implements StorageBackend {
     ];
     const res = await this.#kv.atomic()
       .check({ key, versionstamp: null })
-      .set(key, BigInt(signal.ns))
+      .set(key, signal.elapsedNs === undefined ? BigInt(signal.ns) : { ns: BigInt(signal.ns), elapsedNs: BigInt(signal.elapsedNs) })
       .sum([k0_race_signal_seq, signal.raceId], 1n)
       .commit();
     return { inserted: res.ok };
@@ -567,7 +568,7 @@ export class DenoKvStorage implements StorageBackend {
       ? [k0_race_tag_timer, raceId, tag]
       : [k0_race_tag_timer, raceId];
     const out: TimeSignal[] = [];
-    for await (const entry of this.#kv.list<bigint>({ prefix })) {
+    for await (const entry of this.#kv.list<bigint | { ns: bigint; elapsedNs: bigint }>({ prefix })) {
       const tagPart = String(entry.key[2]);
       const timerPart = String(entry.key[3]);
       const seqPart = entry.key[4] as number | bigint;
@@ -575,7 +576,8 @@ export class DenoKvStorage implements StorageBackend {
         raceId,
         timer: timerPart,
         tag: tagPart,
-        ns: BigInt(entry.value),
+        ns: BigInt(typeof entry.value === "bigint" ? entry.value : entry.value.ns),
+        ...(typeof entry.value === "object" ? { elapsedNs: BigInt(entry.value.elapsedNs) } : {}),
         seq: BigInt(seqPart),
       });
     }

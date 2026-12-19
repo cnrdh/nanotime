@@ -1,34 +1,72 @@
-import { html, nothing, svg } from "lit";
+import { html, nothing, svg, type TemplateResult } from "lit";
 import { t } from "../helpers/language.ts";
 import { t0Icon } from "./icon.ts";
 import "./t0-geo-select.ts";
-import type { GeoFilter, GeoOrg } from "../helpers/geo_filter.ts";
+import type { GeoFilter, GeoOrg, GeoOrgIndex } from "../helpers/geo_filter.ts";
 import type { Starter } from "t0/server/types.ts";
+import type { T0RaceContext } from "./context.ts";
+import { hasFinishResult } from "../helpers/active.ts";
 
-/** Shared geo / affiliation selector row for Live and Results. */
+/** Shared geo / affiliation selectors for race lists. */
 export const raceGeoSelect = ({
   athletes,
   geo,
   orgs,
+  index,
   lang = "nb",
   onChange,
 }: {
   athletes: readonly Starter[];
   geo: GeoFilter | undefined;
   orgs?: readonly GeoOrg[];
+  index?: GeoOrgIndex;
   lang?: string;
   onChange: (next: GeoFilter) => void;
 }) =>
   html`
-    <t0-geo-select
-      style="margin-top: 0.5rem;"
-      .athletes="${athletes}"
-      .orgs="${orgs ?? []}"
-      .value="${geo ?? {}}"
-      .lang="${lang}"
-      @t0-geo-change="${(e: CustomEvent<GeoFilter>) => onChange(e.detail)}"
-    ></t0-geo-select>
+    <span class="t0-facet-group">
+      ${(["place", "club"] as const).map(mode => html`
+        <t0-geo-select
+          .mode="${mode}"
+          .athletes="${athletes}"
+          .orgs="${orgs ?? []}"
+          .index="${index}"
+          .value="${geo ?? {}}"
+          .lang="${lang}"
+          @t0-geo-change="${(e: CustomEvent<GeoFilter>) => onChange(e.detail)}"
+        ></t0-geo-select>
+      `)}
+    </span>
   `;
+
+/** Compact counts for the current athlete selection, independent of the selected split. */
+export const raceCounts = (
+  race: T0RaceContext | undefined,
+  lang: string,
+  athletes: readonly Starter[] = race?.athletes ?? [],
+  finishersOverride?: number,
+) => {
+  const results = race?.machine?.getResults();
+  const finishers = race?.machine && !race.machine.hydrated ? null : finishersOverride ?? athletes.filter(a => {
+    const result = results?.get(a.id);
+    return hasFinishResult(result
+      ? { ...a, used: result.used, resultStatus: result.status }
+      : a);
+  }).length;
+  return html`
+    <span class="t0-race-counts">
+      <span class="t0-facet-icon" title="${t("info.starters", lang)}" aria-label="${t("info.starters", lang)}: ${athletes.length}">
+        ${t0Icon("users")}
+        <span class="t0-facet-count mono" data-count="starters">${athletes.length}</span>
+      </span>
+      <span aria-hidden="true" class="text-muted-foreground">/</span>
+      <span class="t0-facet-icon" title="${t("common.finishers", lang)}" aria-label="${t("common.finishers", lang)}: ${finishers ?? "—"}">
+        ${t0Icon("trophy")}
+        <span class="t0-facet-count mono" data-count="finishers">${finishers ?? "—"}</span>
+      </span>
+    </span>
+  `;
+};
 
 export const filterBarsIcon = () =>
   svg`
@@ -125,6 +163,7 @@ export const raceSearchBox = ({
   placeholder,
   activeFilters,
   filtersOpen,
+  counts,
   lang = "nb",
   onInput,
   onClear,
@@ -134,6 +173,7 @@ export const raceSearchBox = ({
   placeholder: string;
   activeFilters: string[];
   filtersOpen: boolean;
+  counts?: TemplateResult;
   lang?: string;
   onInput: (val: string) => void;
   onClear: () => void;
@@ -164,11 +204,14 @@ export const raceSearchBox = ({
           </button>
         `
         : html`<span></span>`}
-      ${filterIconButton({
-        activeFilters,
-        filtersOpen,
-        lang,
-        onToggle: onToggleFilters,
-      })}
+      <span class="t0-search-actions">
+        ${counts ?? nothing}
+        ${filterIconButton({
+          activeFilters,
+          filtersOpen,
+          lang,
+          onToggle: onToggleFilters,
+        })}
+      </span>
     </div>
   `;

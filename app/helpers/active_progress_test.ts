@@ -1,7 +1,7 @@
 import "../../server/helpers/temporal_polyfill.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isAthleteStarted, sectionProgress } from "./active.ts";
+import { hasFinishResult, isAthleteStarted, sectionProgress } from "./active.ts";
 
 const race = {
   id: "r",
@@ -30,6 +30,20 @@ const row = (
 });
 
 describe("sectionProgress", () => {
+  it("counts real finishes, including manual completions, rather than split times or withdrawn racers", () => {
+    const rows = [
+      row("timed", "10:00:00", { used: "PT25M", resultStatus: "FIN" }),
+      row("manual", "10:00:00", { status: "FIN" }),
+      row("completed", "10:00:00", { resultStatus: "COM" }),
+      row("legacy", "10:00:00", { used: "PT25M" }),
+      row("split", "10:00:00", { used: "PT5M", resultStatus: "STARTED" }),
+      ...["DNS", "DNF", "DSQ", "LPD"].map(status =>
+        row(status, "10:00:00", { status, used: "PT25M", resultStatus: "FIN" })
+      ),
+    ];
+    assert.deepEqual(rows.map(r => hasFinishResult(r as never)), [true, true, true, true, false, false, false, false, false]);
+    assert.equal(sectionProgress(rows as never, race, now).finished, 4);
+  });
   it("counts finished / started and ignores future starters and DNS", () => {
     const rows = [
       row("done", "10:00:00", {

@@ -1,5 +1,7 @@
 {
   "common": {
+    "withTag": "With tag",
+    "tagRead": "Tag recorded by timing system",
     "close": "Close",
     "clear": "Clear",
     "clearSearch": "Clear search",
@@ -14,6 +16,8 @@
     "women": "Women",
     "men": "Men",
     "openGender": "Open",
+    "finishers": "Finishers",
+    "started": "Started",
     "paired": "Paired",
     "runs": "Runs",
     "class": "Class",
@@ -95,6 +99,11 @@
     "isonen": "iSonen"
   },
   "athlete": {
+    "personSection": "Athlete",
+    "timingSection": "Times & chips",
+    "percentileNote": "Performance percentile among {count} finishers: 100 is fastest; tied times share a percentile.",
+    "standingsSection": "Placings",
+    "raceTime": "Race time",
     "details": "Details",
     "classWithName": "Class ({cat})",
     "classRank": "Class rank",
@@ -123,6 +132,37 @@
     "speedUnit": "km/h",
     "debugAllPasses": "Debug: All passes ({count})",
     "noRecordedPasses": "No recorded passes"
+  },
+  "segment": {
+    "title": "Segment performance",
+    "scale": "Performance percentile · higher means faster",
+    "compare": "Compare with",
+    "class": "Class",
+    "gender": "Same gender",
+    "group": "Distance group",
+    "sameCourse": "same course",
+    "choose": "Select a segment to see its time, speed, pace and rank.",
+    "percentile": "Percentile",
+    "time": "Segment time",
+    "rank": "Segment rank",
+    "sample": "{count} racers with a recorded segment",
+    "start": "Start",
+    "missing": "No valid time between these two checkpoints.",
+    "notRanked": "This result is not included in the comparison.",
+    "insufficient": "At least two comparable recorded segments are needed for a percentile.",
+    "distance": "Segment distance",
+    "speed": "Speed",
+    "pace": "Pace",
+    "checkpoint": "At checkpoint",
+    "clock": "Passing clock",
+    "elapsed": "Race time",
+    "covered": "Distance covered",
+    "entireDistance": "Entire distance",
+    "averageSpeed": "Average speed",
+    "averagePace": "Average pace",
+    "moreDetails": "More details",
+    "methodTitle": "How is this calculated?",
+    "method": "Each segment is compared with the same segment on the same course. 100 is fastest, 0 slowest; tied performances share a percentile (all tied = 50). Times are tied at the race’s display precision. Only positive durations with both endpoints count; DNS and DSQ are excluded. Completed segments from unfinished racers are included. Comparisons update as timing data arrives and reflect recorded data, including any incorrect chip links."
   },
   "ideal": {
     "colRank": "#",
@@ -236,5 +276,22 @@
     "noAccessBody": "You can only create races for organizations where you have operator rights. Check your account details or ask an administrator for access.",
     "viewAccount": "View account",
     "errorGeneric": "Could not create race. Please check the fields and try again."
+  },
+  "tagGuess": {
+    "shortLabel": "Guessed",
+    "timingSettings": "Timing",
+    "setting": "Infer tags from start gate",
+    "settingHelp": "On by default. Applies unique tag matches supported by course readings, in live timing and replay. Individual races with one start per athlete, regardless of course laps. Operators can review suggestions even when disabled. Turning off removes unconfirmed links.",
+    "provisional": "Provisional tag link",
+    "suggested": "Suggested tag",
+    "suggestions": "{count} tag suggestions",
+    "reviewHint": "Unconfirmed tag · open athlete to review",
+    "startDiff": "Tag − start gate:",
+    "readerOffset": "Typical reader offset:",
+    "courseSupported": "Supported by course readings",
+    "needsReview": "Needs review; not applied automatically",
+    "confirm": "Confirm",
+    "reject": "Reject",
+    "guessed": "Tag guessed"
   }
 }

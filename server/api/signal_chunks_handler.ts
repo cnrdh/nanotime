@@ -1,3 +1,5 @@
+import { isStartGateTagGuessingEnabled } from "../timing/tag_guess.ts";
+import { recomputeRaceResults } from "../timing/engine.ts";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { genId } from "../helpers/id.ts";
@@ -138,7 +140,9 @@ const getCachedRaceDualChunks = async (
 /**
  * GET /api/race/:id/chunks?after=<seq>
  * Returns the race's lifecycle status ("upcoming" | "live" | "completed") and
- * any immutable signal chunk descriptors with `seq > after`.
+ * any persisted immutable signal chunk descriptors with `seq > after`.
+ * Unseeded local races return their rebuilt manifest in full: existing chunk
+ * sequences can change content, and clients deduplicate by content-hashed name.
  */
 export const createSignalChunksHandler = (
   storage: StorageBackend,
@@ -191,9 +195,14 @@ export const createSignalChunksHandler = (
     } else {
       chunks = await storage.listRaceSignalChunks(raceId, afterSeq);
 
-      // Local dev fallback when race_signal_chunks hasn't been seeded yet
-      if (chunks.length === 0 && afterSeq === 0) {
-        const allStored = await storage.listRaceSignalChunks(raceId, 0);
+      // Local CLI polling writes signals without persisted immutable chunks.
+      // Serve rebuilt manifests on incremental polls too. Filtering by sequence
+      // would miss a growing tail chunk and late records inserted earlier in
+      // the snapshot; clients already skip unchanged content-hashed names.
+      if (chunks.length === 0) {
+        const allStored = afterSeq === 0
+          ? chunks
+          : await storage.listRaceSignalChunks(raceId, 0);
         if (allStored.length === 0) {
           const built = await getCachedRaceDualChunks(
             race,
@@ -229,6 +238,7 @@ export const createSignalChunksHandler = (
       raceId,
       status,
       chunks,
+      competitionConfig: { competition: race.competition ?? "standard", startType: race.startType, runs: race.runs, sprint: race.sprint },
     });
   };
 };
@@ -644,8 +654,27 @@ export const createAppendSignalEventHandler = (
             message: "tag event requires non-empty add or remove tags",
           });
         }
+        let guess: import("../types.ts").TagGuess | undefined;
+        if (body.guessTag !== undefined) {
+          if (typeof body.guessTag !== "string" || add.length + remove.length !== 1 || (add[0] ?? remove[0]) !== body.guessTag) {
+            throw new HTTPException(400, { message: "guessTag must be the single string tag being reviewed" });
+          }
+          const existing = (await storage.listRaceEvents(raceId)).find(e => e.id === id);
+          if (existing) {
+            if (existing.op !== "tag" || existing.athleteId !== athleteId || existing.guess?.tag !== body.guessTag ||
+                JSON.stringify(existing.add ?? []) !== JSON.stringify(add) || JSON.stringify(existing.remove ?? []) !== JSON.stringify(remove)) {
+              throw new HTTPException(409, { message: "Event ID already used for another decision" });
+            }
+            event = existing; // A retry returns the original decision and timestamp.
+            break;
+          }
+          const current = await reduceRaceStateFromStorage(race, storage, { includeLiveEvents: false });
+          guess = current.athletesById.get(athleteId)?.tagGuesses?.find(g => g.tag === body.guessTag);
+          if (!guess) throw new HTTPException(409, { message: "Tag suggestion changed; reload before reviewing it" });
+        }
         event = {
           ...base,
+          ...(guess ? { guess } : {}),
           op: "tag",
           athleteId,
           ...(add.length ? { add } : {}),
@@ -684,9 +713,14 @@ export const createAppendSignalEventHandler = (
     }
 
     const { inserted } = await storage.saveRaceEvent(raceId, event);
-    if (inserted) {
-      invalidateDualChunkCache(storage, raceId);
+    const undoesGuess = event.op === "void" && (await storage.listRaceEvents(raceId))
+      .some(e => e.id === event.target && e.op === "tag" && e.guess);
+    // Also heal the result projection if a prior request saved its event but failed
+    // before recomputing. Retrying the same immutable decision is harmless.
+    if ((event.op === "tag" && event.guess) || undoesGuess || isStartGateTagGuessingEnabled(race)) {
+      await recomputeRaceResults(race, storage);
     }
+    if (inserted) invalidateDualChunkCache(storage, raceId);
     let chunk = null;
     if (inserted && r2 && isRacePublic(race)) {
       if (race.competition !== "ideal") {

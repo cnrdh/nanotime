@@ -1,3 +1,7 @@
+import "./t0-sprint-editor.ts";
+import type { SprintConfig } from "t0/server/timing/sprint_types.ts";
+import { t } from "../helpers/language.ts";
+import { supportsStartGateTagGuessing } from "t0/server/timing/tag_guess.ts";
 import { html, LitElement, type PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { consume } from "@lit/context";
@@ -47,6 +51,8 @@ interface RunDraft {
 }
 
 interface TimingFetchSummary {
+  complete?: boolean;
+  pendingSerials?: number[];
   serials: number[];
   pages: number;
   fetched: number;
@@ -317,7 +323,7 @@ const copy = (lang: string) => {
       coursesHint: "Løyper, runder, mellomtider (km) og tilknyttede stasjoner.",
       addCourse: "Legg til løype",
       courseName: "Løypenavn",
-      rounds: "Runder",
+      rounds: "Runder i løypa",
       splitsHeading: "Mellomtider og mål",
       addSplit: "Legg til punkt",
       splitName: "Punktnavn",
@@ -326,18 +332,19 @@ const copy = (lang: string) => {
       splitStations: "Emit-stasjoner",
       resolutionTitle: "Tidsoppløsning",
       resolution: "Oppløsning",
-      competitionTitle: "Konkurranse og runder",
-      competitionHint: "Konkurranseform, starttype, runder og idealtid-vindu.",
+      competitionTitle: "Konkurranse og starter",
+      competitionHint: "Konkurranseform, starttype, starter per utøver og idealtid-vindu.",
       competitionTypeLabel: "Konkurranseform",
       compStandard: "Standard",
       compIdeal: "Idealtid",
       startTypeLabel: "Starttype",
       startIndividual: "Enkeltstart",
       startMass: "Massestart",
-      multiRunLabel: "Flere runder",
-      runsHeading: "Runder",
-      addRun: "Legg til runde",
-      runBadge: "Runde",
+      multiRunLabel: "Mer enn én start",
+      multiRunHelp: "Hver utøver starter mer enn én gang, for eksempel i flere heat. Flere runder i løypa er fortsatt én start.",
+      runsHeading: "Starter",
+      addRun: "Legg til start",
+      runBadge: "Start",
       runLabel: "Navn",
       runStart: "Starttid",
       runDuration: "Vindu (min)",
@@ -345,9 +352,9 @@ const copy = (lang: string) => {
       runMinElapsed: "Min sek",
       minElapsedSecondsLabel: "Min. passeringstid (sek)",
       bucketResolutionLabel: "Kategori-oppløsning (ms)",
-      errIdealMinRuns: "Idealtid krever minst 2 runder.",
-      errRunStart: "Hver runde må ha en gyldig starttid (TT:MM:SS).",
-      errRunEnd: "Ugyldig sluttid på runde.",
+      errIdealMinRuns: "Idealtid krever minst 2 starter.",
+      errRunStart: "Hver start må ha en gyldig starttid (TT:MM:SS).",
+      errRunEnd: "Ugyldig sluttid for start.",
       errRunDuration: "Varighet (min) må være større enn 0.",
       errMinElapsed: "Minimumstid (sek) må være >= 0.",
       errBucketRes: "Kategori-oppløsning (ms) må være et heltall >= 1.",
@@ -423,7 +430,7 @@ const copy = (lang: string) => {
       coursesHint: "Courses, lap counts, split distances (km), and linked stations.",
       addCourse: "Add course",
       courseName: "Course name",
-      rounds: "Rounds",
+      rounds: "Laps",
       splitsHeading: "Splits & finish",
       addSplit: "Add split",
       splitName: "Split name",
@@ -432,18 +439,19 @@ const copy = (lang: string) => {
       splitStations: "Emit stations",
       resolutionTitle: "Timing resolution",
       resolution: "Resolution",
-      competitionTitle: "Competition & runs",
-      competitionHint: "Competition format, start type, runs, and ideal-time windows.",
+      competitionTitle: "Competition & starts",
+      competitionHint: "Competition format, start type, starts per athlete, and ideal-time windows.",
       competitionTypeLabel: "Competition format",
       compStandard: "Standard",
       compIdeal: "Ideal time",
       startTypeLabel: "Start type",
       startIndividual: "Individual",
       startMass: "Mass start",
-      multiRunLabel: "Multiple runs",
-      runsHeading: "Runs",
-      addRun: "Add run",
-      runBadge: "Run",
+      multiRunLabel: "More than one start",
+      multiRunHelp: "Each athlete starts more than once, for example in separate heats. Multiple laps of the course still count as one start.",
+      runsHeading: "Starts",
+      addRun: "Add start",
+      runBadge: "Start",
       runLabel: "Label",
       runStart: "Start",
       runDuration: "Window (min)",
@@ -451,9 +459,9 @@ const copy = (lang: string) => {
       runMinElapsed: "Min sec",
       minElapsedSecondsLabel: "Min elapsed (sec)",
       bucketResolutionLabel: "Bucket size (ms)",
-      errIdealMinRuns: "Ideal-time races require at least 2 runs.",
-      errRunStart: "Each run requires a valid start time (HH:MM:SS).",
-      errRunEnd: "Invalid run end time.",
+      errIdealMinRuns: "Ideal-time races require at least 2 starts.",
+      errRunStart: "Each start requires a valid start time (HH:MM:SS).",
+      errRunEnd: "Invalid end time for start.",
       errRunDuration: "Duration (min) must be greater than 0.",
       errMinElapsed: "Min elapsed seconds must be >= 0.",
       errBucketRes: "Bucket resolution (ms) must be an integer >= 1.",
@@ -523,7 +531,13 @@ export class T0RaceSetup extends LitElement {
   accessor #resolution = 10;
 
   @state()
+  accessor #guessTags = true;
+
+  @state()
   accessor #competition: CompetitionType = "standard";
+
+  @state()
+  accessor #sprint: SprintConfig = { classes: [] };
 
   @state()
   accessor #startType: StartType = "individual";
@@ -708,7 +722,9 @@ export class T0RaceSetup extends LitElement {
     this.#untilDate = untilParts.date || fromParts.date;
     this.#untilTime = untilParts.time || "23:59:00";
     this.#resolution = raceResolution(race);
-    this.#competition = race.competition === "ideal" ? "ideal" : "standard";
+    this.#guessTags = race.timing?.guessTagsFromStartGate !== false;
+    this.#competition = race.competition ?? "standard";
+    this.#sprint = structuredClone(race.sprint ?? { classes: [] });
     this.#startType = race.startType === "mass" ? "mass" : "individual";
     this.#minElapsedSeconds = race.timing?.minElapsedSeconds !== undefined
       ? String(race.timing.minElapsedSeconds)
@@ -806,7 +822,7 @@ export class T0RaceSetup extends LitElement {
       next.push({
         uid: this.#nextUid("run"),
         run: idx + 1,
-        label: `Run ${idx + 1}`,
+        label: `Start ${idx + 1}`,
         start,
         end: "",
         durationMinutes: this.#competition === "ideal" ? "14" : "",
@@ -819,6 +835,10 @@ export class T0RaceSetup extends LitElement {
   #setCompetition(next: CompetitionType) {
     if (this.#competition === next) return;
     this.#competition = next;
+    if (next === "sprint") {
+      this.#runs = [];
+      this.#startType = "individual";
+    }
     if (next === "ideal") {
       this.#startType = "mass";
       this.#resolution = 1000;
@@ -1577,6 +1597,7 @@ export class T0RaceSetup extends LitElement {
 
         const timingPayload: Record<string, unknown> = {
           resolution: this.#resolution,
+          guessTagsFromStartGate: this.#guessTags,
           minElapsedSeconds: minElapsedVal !== undefined ? minElapsedVal : null,
           bucketResolutionMs: bucketResVal !== undefined ? bucketResVal : null,
         };
@@ -1585,6 +1606,7 @@ export class T0RaceSetup extends LitElement {
           "competition",
           {
             competition: this.#competition,
+            sprint: this.#competition === "sprint" ? this.#sprint : null,
             startType: this.#startType,
             runs: runsOut.length > 0 ? runsOut : null,
             timing: timingPayload,
@@ -1603,6 +1625,7 @@ export class T0RaceSetup extends LitElement {
             ? { bucketResolutionMs: this.race.timing.bucketResolutionMs }
             : {}),
           resolution: this.#resolution,
+          guessTagsFromStartGate: this.#guessTags,
         };
         const saved = await this.#patchRaceSlice(
           "resolution",
@@ -1627,47 +1650,55 @@ export class T0RaceSetup extends LitElement {
 
     const lang = this.context?.lang ?? "nb";
     const msg = copy(lang);
+    const raceId = this.race.id;
     this.#fetchingTiming = true;
     this.#fetchError = "";
 
     try {
-      const res = await fetch(
-        `/api/race/${encodeURIComponent(this.race.id)}/sync`,
-        {
-          method: "POST",
-          credentials: "same-origin",
-        },
-      );
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        polledAt?: string;
-        summary?: TimingFetchSummary;
-        error?: string;
-        message?: string;
-      };
-      if (!res.ok || !data.ok || !data.summary) {
-        this.#fetchError = data.error || data.message || msg.fetchFailed;
-        return;
-      }
-
-      const tz = this.#timeZone || this.race.active?.timeZone || "Europe/Oslo";
-      let clock = "";
-      if (data.polledAt) {
-        try {
-          clock = Temporal.Instant.from(data.polledAt)
-            .toZonedDateTimeISO(tz)
-            .toPlainTime()
-            .toString({ smallestUnit: "second" });
-        } catch {
-          clock = "";
+      do {
+        const res = await fetch(
+          `/api/race/${encodeURIComponent(raceId)}/sync`,
+          {
+            method: "POST",
+            credentials: "same-origin",
+          },
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          polledAt?: string;
+          summary?: TimingFetchSummary;
+          error?: string;
+          message?: string;
+        };
+        if (!res.ok || !data.ok || !data.summary) {
+          this.#fetchError = data.error || data.message || msg.fetchFailed;
+          return;
         }
-      }
-      this.#lastFetchAt = clock || new Date().toTimeString().slice(0, 8);
-      this.#lastFetchSummary = data.summary;
 
-      if (this.race.machine) {
-        await this.race.machine.refreshFromServer();
-      }
+        if (!this.isConnected || this.race.id !== raceId) return;
+
+        const tz = this.#timeZone || this.race.active?.timeZone || "Europe/Oslo";
+        let clock = "";
+        if (data.polledAt) {
+          try {
+            clock = Temporal.Instant.from(data.polledAt)
+              .toZonedDateTimeISO(tz)
+              .toPlainTime()
+              .toString({ smallestUnit: "second" });
+          } catch {
+            clock = "";
+          }
+        }
+        this.#lastFetchAt = clock || new Date().toTimeString().slice(0, 8);
+        this.#lastFetchSummary = data.summary;
+        this.#fetchError = data.summary.errors.join(" · ");
+
+        if (this.race.machine) {
+          await this.race.machine.refreshFromServer();
+        }
+      } while (this.isConnected && this.race.id === raceId &&
+        this.#lastFetchSummary?.complete === false && !this.#fetchError &&
+        this.#lastFetchSummary.pages > 0);
     } catch {
       this.#fetchError = msg.fetchFailed;
     } finally {
@@ -1834,6 +1865,7 @@ export class T0RaceSetup extends LitElement {
     msg: ReturnType<typeof copy>,
   ): string {
     switch (comp) {
+      case "sprint": return "Sprint";
       case "ideal":
         return msg.compIdeal;
       case "standard":
@@ -1923,6 +1955,7 @@ export class T0RaceSetup extends LitElement {
   }
 
   override render() {
+    const canGuessTags = supportsStartGateTagGuessing({ startType: this.#startType, competition: this.#competition, runs: this.#runs.map(r => ({ run: r.run, start: r.start })) });
     if (!this.race?.id) return null;
     const lang = this.context?.lang ?? "nb";
     const isNo = lang === "nb" || lang === "nn" || lang === "no";
@@ -2042,6 +2075,10 @@ export class T0RaceSetup extends LitElement {
       fetchSummary = `${this.#stations.length} st`;
     }
 
+    if (this.#lastFetchSummary?.complete === false) {
+      fetchSummary += ` · ${isNo ? "Mer historikk gjenstår" : "More history pending"}`;
+    }
+
     const courseLabels = this.#courses
       .map((c) => {
         const name = c.name.trim() || msg.courseName;
@@ -2062,8 +2099,8 @@ export class T0RaceSetup extends LitElement {
 
     const runCount = Math.max(1, this.#runs.length);
     const runWord = runCount === 1
-      ? (isNo ? "runde" : "run")
-      : (isNo ? "runder" : "runs");
+      ? "start"
+      : (isNo ? "starter" : "starts");
     const runStarts = this.#runs
       .map((r) => r.start.trim().slice(0, 5))
       .filter(Boolean)
@@ -2447,7 +2484,7 @@ export class T0RaceSetup extends LitElement {
 
         ${showTiming
           ? html`
-          <!-- Competition & runs -->
+          <!-- Competition & starts -->
           ${this.#renderTaskCard({
             task: "competition",
             icon: "trophy",
@@ -2468,6 +2505,8 @@ export class T0RaceSetup extends LitElement {
                       >
                         ${msg.compStandard}
                       </button>
+                      <button type="button" class="t0-setup-seg-btn" aria-pressed="${this.#competition === "sprint"}"
+                        @click="${() => this.#setCompetition("sprint")}">Sprint</button>
                       <button
                         type="button"
                         class="t0-setup-seg-btn"
@@ -2494,6 +2533,7 @@ export class T0RaceSetup extends LitElement {
                         type="button"
                         class="t0-setup-seg-btn"
                         aria-pressed="${this.#startType === "mass"}"
+                        ?disabled="${this.#competition === "sprint"}"
                         @click="${() => this.#setStartType("mass")}"
                       >
                         ${msg.startMass}
@@ -2502,24 +2542,33 @@ export class T0RaceSetup extends LitElement {
                   </div>
                 </div>
 
-                ${this.#competition !== "ideal"
+                ${this.#competition === "standard"
                   ? html`
                     <div class="t0-setup-toggle-row">
-                      <span class="t0-label">${msg.multiRunLabel}</span>
+                      <label class="t0-label" for="t0-multiple-starts">${msg.multiRunLabel}</label>
                       <button
                         type="button"
                         role="switch"
                         class="t0-switch"
                         aria-checked="${this.#runs.length >= 2}"
+                        id="t0-multiple-starts"
                         aria-label="${msg.multiRunLabel}"
+                        aria-describedby="t0-multiple-starts-help"
                         @click="${() => this.#toggleMultiRun()}"
                       >
                         <span class="t0-switch-thumb" aria-hidden="true"></span>
                       </button>
                     </div>
+                    <p id="t0-multiple-starts-help" class="text-xs text-muted-foreground">${msg.multiRunHelp}</p>
                   `
                   : null}
 
+                ${this.#competition === "sprint" ? html`
+                  <t0-sprint-editor .config=${this.#sprint} .athletes=${this.race.athletes ?? []}
+                    .lang=${this.context?.lang ?? "nb"}
+                    @sprint-change=${(event: CustomEvent<SprintConfig>) => {
+                      this.#sprint = event.detail; this.#markDirty("competition");
+                    }}></t0-sprint-editor>` : null}
                 ${this.#competition === "ideal"
                   ? html`
                     <div class="t0-setup-grid-2">
@@ -2613,7 +2662,7 @@ export class T0RaceSetup extends LitElement {
                                   id="t0-run-label-${rIdx}"
                                   type="text"
                                   class="t0-setup-input"
-                                  placeholder="Run ${r.run}"
+                                  placeholder="${msg.runBadge} ${r.run}"
                                   .value="${r.label}"
                                   @input="${(e: InputEvent) =>
                                     this.#updateRun(r.uid, {
@@ -2968,14 +3017,6 @@ export class T0RaceSetup extends LitElement {
                   `
                   : null}
 
-                ${this.#lastFetchSummary && this.#lastFetchSummary.errors.length > 0
-                  ? html`
-                    <p class="t0-form-error" role="alert">
-                      ${this.#lastFetchSummary.errors.join(" · ")}
-                    </p>
-                  `
-                  : null}
-
                 ${this.#fetchError
                   ? html`<p class="t0-form-error" role="alert">${this.#fetchError}</p>`
                   : null}
@@ -3288,7 +3329,7 @@ export class T0RaceSetup extends LitElement {
           ${this.#renderTaskCard({
             task: "resolution",
             icon: "clock",
-            title: msg.resolutionTitle,
+            title: t("tagGuess.timingSettings", lang),
             summary: resolutionLabel(this.#resolution),
             body: () => html`
               <form class="t0-setup-form" @submit="${this.#onFormSubmit("resolution")}" novalidate>
@@ -3318,6 +3359,19 @@ export class T0RaceSetup extends LitElement {
                   </select>
                 </div>
 
+                <div class="t0-setup-toggle-row">
+                  <label class="t0-label" for="t0-guess-tags">${t("tagGuess.setting", lang)}</label>
+                  <button id="t0-guess-tags" type="button" role="switch" class="t0-switch"
+                    aria-checked="${this.#guessTags && canGuessTags}" aria-describedby="t0-guess-tags-help"
+                    ?disabled="${this.#submitting || !canGuessTags}"
+                    @click="${async () => {
+                      const prev = this.#guessTags;
+                      this.#guessTags = !prev;
+                      this.#markDirty("resolution");
+                      if (!await this.#saveTask("resolution")) this.#guessTags = prev;
+                    }}"><span class="t0-switch-thumb" aria-hidden="true"></span></button>
+                </div>
+                <p id="t0-guess-tags-help" class="text-xs text-muted-foreground">${t("tagGuess.settingHelp", lang)}</p>
                 ${this.#renderTaskError()}
               </form>
             `,

@@ -1,3 +1,4 @@
+import { isStartGateTagGuessingEnabled } from "./tag_guess.ts";
 import {
   formatIsoDurationNs,
   formatZdtIsoNs,
@@ -32,8 +33,8 @@ import {
   toRaceZonedDateTime,
 } from "./ideal.ts";
 import type { LiveEventBus, LivePassEvent } from "./live_bus.ts";
-import { reduceRaceStateFromStorage } from "./reduce_race.ts";
-import { canonicalEmitId, fallbackNsFromRawEmit } from "./signal_event.ts";
+import { reduceRaceStateFromStorage, timeSignalToPassEvent } from "./reduce_race.ts";
+import { canonicalEmitId, fallbackNsFromRawEmit, type SignalSource } from "./signal_event.ts";
 
 export { type CalendarDateParts, raceCalendarDates };
 
@@ -66,15 +67,31 @@ export const computePlannedStartNs = (
 export const resolveStartNs = (
   race: Race,
   athlete: Starter,
-): { startNs: bigint | null; startSource: "gate" | "planned" | "none" } => {
-  if (athlete.start !== undefined && athlete.start !== null) {
-    return { startNs: BigInt(athlete.start), startSource: "gate" };
-  }
+  source?: SignalSource,
+): {
+  /** Official elapsed-time origin; may differ from the measured start. */
+  startNs: bigint | null;
+  startSource: "gate" | "planned" | "none";
+  /** Actual departure (or planned fallback), used to reject pre-start reads. */
+  passStartNs: bigint | null;
+} => {
   const plannedNs = computePlannedStartNs(race, athlete);
-  if (plannedNs !== null) {
-    return { startNs: plannedNs, startSource: "planned" };
+  if (athlete.start !== undefined && athlete.start !== null) {
+    const actualNs = BigInt(athlete.start);
+    // Interval-start rule 315.2.4: over three seconds late, the full delay
+    // counts. Require gate provenance, keep the measured start intact, and
+    // leave operator overrides and legacy starts of unknown origin unchanged.
+    if (source === "gate" && race.startType !== "mass" && race.competition !== "ideal" &&
+      plannedNs !== null &&
+      actualNs - plannedNs > 3_000_000_000n) {
+      return { startNs: plannedNs, startSource: "planned", passStartNs: actualNs };
+    }
+    return { startNs: actualNs, startSource: "gate", passStartNs: actualNs };
   }
-  return { startNs: null, startSource: "none" };
+  if (plannedNs !== null) {
+    return { startNs: plannedNs, startSource: "planned", passStartNs: plannedNs };
+  }
+  return { startNs: null, startSource: "none", passStartNs: null };
 };
 
 const normalizeTimerId = (raw: string): string => {
@@ -120,7 +137,7 @@ const findMatchingTimer = (race: Race, timerId: string): Timer | undefined => {
   });
 };
 
-const buildFinishTimerIdSet = (
+export const buildFinishTimerIdSet = (
   race: Race,
   group: Group | undefined,
 ): Set<string> => {
@@ -339,17 +356,20 @@ export const computeAthleteResult = ({
   athlete,
   signals,
   nowIso,
+  startSignalSource,
 }: {
   race: Race;
   athlete: Starter;
   signals: TimeSignal[];
   nowIso?: string;
+  /** Gate provenance enables the late-start rule; operator/unknown starts retain their time. */
+  startSignalSource?: SignalSource;
 }): RaceResultRecord => {
   const sorted = [...signals].sort((a, b) =>
     a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0
   );
 
-  const { startNs, startSource } = resolveStartNs(race, athlete);
+  const { startNs, startSource, passStartNs } = resolveStartNs(race, athlete, startSignalSource);
 
   if (race.competition === "ideal") {
     return computeIdealAthleteResult({
@@ -380,10 +400,12 @@ export const computeAthleteResult = ({
         }
       }
 
+      const runPassStartNs = k === 0 && passStartNs !== null && passStartNs > runStartNs
+        ? passStartNs : runStartNs;
       const windowSignals = sorted.filter((s) =>
         (w.minElapsedNs > 0n
-          ? s.ns - runStartNs >= w.minElapsedNs
-          : s.ns > runStartNs) &&
+          ? s.ns - runPassStartNs >= w.minElapsedNs
+          : s.ns > runPassStartNs) &&
         s.ns <= w.endNs
       );
 
@@ -497,18 +519,18 @@ export const computeAthleteResult = ({
   let afterStart: TimeSignal[];
   if (w1) {
     afterStart = sorted.filter((s) => {
-      if (startNs !== null) {
+      if (passStartNs !== null) {
         const afterMin = w1.minElapsedNs > 0n
-          ? s.ns - startNs >= w1.minElapsedNs
-          : s.ns > startNs;
+          ? s.ns - passStartNs >= w1.minElapsedNs
+          : s.ns > passStartNs;
         if (!afterMin) return false;
       }
       if (w1.hasExplicitEnd && s.ns > w1.endNs) return false;
       return true;
     });
   } else {
-    afterStart = startNs !== null
-      ? sorted.filter((s) => s.ns > startNs)
+    afterStart = passStartNs !== null
+      ? sorted.filter((s) => s.ns > passStartNs)
       : sorted;
   }
 
@@ -568,8 +590,8 @@ export const buildLivePassEvent = ({
   signal: TimeSignal;
   timer?: Timer;
 }): LivePassEvent | null => {
-  const { startNs } = resolveStartNs(race, athlete);
-  if (startNs !== null && signal.ns <= startNs) {
+  const { startNs, passStartNs } = resolveStartNs(race, athlete);
+  if (passStartNs !== null && signal.ns <= passStartNs) {
     return null;
   }
 
@@ -683,13 +705,17 @@ export const processIncidentIntoSignals = async ({
   storage,
   bus,
   tagBearers,
+  deferRecompute = false,
 }: {
   race: Race;
   incident: Pick<EmitIncident, "OriginalMessage"> | EmitIncidentRecord;
   storage: StorageBackend;
   bus?: LiveEventBus;
   tagBearers?: TagBearerLookup;
+  /** Batch callers recompute once after ingesting a page/sweep. */
+  deferRecompute?: boolean;
 }): Promise<ProcessIncidentOutcome> => {
+  race = await storage.getRace(race.id) ?? race;
   const originalMessage = "OriginalMessage" in incident
     ? incident.OriginalMessage
     : incident.originalMessage;
@@ -734,11 +760,25 @@ export const processIncidentIntoSignals = async ({
     const results: RaceResultRecord[] = [];
     const liveEvents: LivePassEvent[] = [];
 
+    const bearers = inserted && !race.timing?.startGate && !isStartGateTagGuessingEnabled(race)
+      ? tagBearers ?? await buildTagBearerLookup(storage, race.id)
+      : undefined;
+    const matchedAthletes = bearers ? getAthletesForTag(bearers, tagSignal.tag) : [];
+    const hasLateStart = matchedAthletes.some((athlete) =>
+      athlete.start != null && resolveStartNs(race, athlete, "gate").startSource === "planned"
+    );
+    if (race.competition === "sprint" || race.timing?.startGate || isStartGateTagGuessingEnabled(race) || hasLateStart) {
+      // The shared reducer owns start provenance and photocell allocation.
+      // A cached late start may be an operator override: replay its source.
+      const results = inserted && !deferRecompute ? await recomputeRaceResults(race, storage) : [];
+      const eventId = timeSignalToPassEvent(tagSignal).id;
+      const liveEvents = inserted && !deferRecompute && bus
+        ? (await listLivePassEventsFromStorage(race, storage)).filter(e => e.eventId === eventId || e.eventId.startsWith(`${eventId}:`))
+        : [];
+      for (const event of liveEvents) bus?.publish(event);
+      return { kind: "tag", inserted, signal: tagSignal, results, liveEvents };
+    }
     if (inserted) {
-      const bearers = tagBearers ??
-        (await buildTagBearerLookup(storage, race.id));
-      const matchedAthletes = getAthletesForTag(bearers, tagSignal.tag);
-
       for (const athlete of matchedAthletes) {
         const athleteSignals: TimeSignal[] = [];
         for (const tag of new Set(athlete.tags ?? [])) {
@@ -804,6 +844,7 @@ export const processIncidentIntoSignals = async ({
     raceId: race.id,
   };
   const { inserted } = await storage.saveRaceGateSignal(gateSignal);
+  if (inserted && (race.competition === "sprint" || race.timing?.startGate || isStartGateTagGuessingEnabled(race)) && !deferRecompute) await recomputeRaceResults(race, storage);
   return {
     kind: "gate",
     inserted,
@@ -816,12 +857,13 @@ export const recomputeRaceResults = async (
   storage: StorageBackend,
   athleteId?: string,
 ): Promise<RaceResultRecord[]> => {
+  race = await storage.getRace(race.id) ?? race;
   const athletes = await storage.listRaceAthletes(race.id);
   if (athletes.length === 0) return [];
 
   const reduced = await reduceRaceStateFromStorage(race, storage, {
     athletes,
-    includeGates: false,
+    includeGates: true,
     includeLiveEvents: false,
   });
 
@@ -990,13 +1032,13 @@ export const listDebugEventsFromStorage = async (
             });
           } else {
             for (const athlete of athletes) {
-              const { startNs } = resolveStartNs(race, athlete);
+              const { startNs, passStartNs } = resolveStartNs(race, athlete);
               let phase = "pass";
               let used: string | null = null;
               let deltaMs: number | null = null;
               if (sig && startNs !== null) {
                 deltaMs = Number(sig.ns - startNs) / 1_000_000;
-                if (sig.ns <= startNs) {
+                if (passStartNs !== null && sig.ns <= passStartNs) {
                   phase = "pre-start";
                 } else {
                   phase = station.role === "finish" ? "finish" : "pass";

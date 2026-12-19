@@ -1,3 +1,4 @@
+import { DEFAULT_EMIT_OVERLAP_MS, raceEmitPollScope } from "./time_cursor.ts";
 import { isRacePublic } from "../../api/auth.ts";
 import { invalidateDualChunkCache } from "../../api/signal_chunks_handler.ts";
 import {
@@ -13,6 +14,7 @@ import {
   buildTagBearerLookup,
   emitTimerSerials,
   processIncidentIntoSignals,
+  recomputeRaceResults,
 } from "../../timing/engine.ts";
 import { getPairedIdealAthleteIds } from "../../timing/ideal.ts";
 import { reduceRaceStateFromStorage } from "../../timing/reduce_race.ts";
@@ -33,6 +35,8 @@ export interface PollRaceSummary {
   fetched: number;
   inserted: number;
   errors: string[];
+  complete: boolean;
+  pendingSerials: number[];
 }
 
 export interface PollRaceOptions {
@@ -41,6 +45,7 @@ export interface PollRaceOptions {
   transport?: EmitTransport;
   maxPages?: number;
   timeoutMs?: number;
+  replay?: boolean;
 }
 
 export const findTodaysActiveRaces = async (
@@ -94,11 +99,12 @@ export const pollRaceTimingOnce = async (
       pages: 0,
       fetched: 0,
       inserted: 0,
-      errors: [],
+      errors: [], complete: true, pendingSerials: [],
     };
   }
 
   const r2 = opts.r2;
+  let forcePublishAll = Boolean(opts.forcePublishAll);
   let pairedBefore: Set<string> | null = null;
   if (
     r2 &&
@@ -151,17 +157,46 @@ export const pollRaceTimingOnce = async (
 
   const emitTransport = opts.transport ?? defaultEmitTransport(opts.timeoutMs);
   const maxPages = opts.maxPages ?? 10;
+  if (!raceMinDate) throw new Error("Cannot poll without a valid race start date");
+  const checkpointScope = raceEmitPollScope(race.id, raceMinDate, raceMaxDate);
+  const pendingSerials: number[] = [];
+  // A publication failure must not strand signals behind an acknowledged cursor.
+  const publishing = Boolean(r2 && isRacePublic(race));
+  if (publishing) for (const serial of serials) {
+    const cp = await storage.getPollCheckpoint(serial, checkpointScope);
+    if (cp?.publicationPending) forcePublishAll = true;
+    await storage.savePollCheckpoint({ ...(cp ?? {
+      serial, nextRequest: `https://api.emit.se/v1/incidents/${serial}?MinDate=${raceMinDate}`,
+      updatedAt: Temporal.Now.instant().toString(),
+    }), publicationPending: true }, checkpointScope);
+  }
+  const pollStorage = new Proxy(storage, { get(target, prop) {
+    if (prop === "savePollCheckpoint") return (cp, scope) => storage.savePollCheckpoint(
+      publishing ? { ...cp, publicationPending: true } : cp, scope);
+    const value = Reflect.get(target, prop, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+  await recomputeRaceResults(race, storage);
+  let needsRecompute = false;
 
   const settled = await Promise.allSettled(
     serials.map((serial) =>
       pollEmitIncidents({
         serial,
-        storage,
+        storage: pollStorage,
         transport: emitTransport,
+        checkpointScope, saveCheckpoint: true, resumeFromCheckpoint: !opts.replay,
+        timeOverlapMs: DEFAULT_EMIT_OVERLAP_MS,
         from: raceMinDate,
         ...(raceMaxDate ? { maxDate: raceMaxDate } : {}),
         once: true,
         maxPages,
+        onPage: () => enqueueSignalWork(async () => {
+          if (needsRecompute) {
+            await recomputeRaceResults(race, storage);
+            needsRecompute = false;
+          }
+        }),
         onError: (err) => {
           errors.push(err instanceof Error ? err.message : String(err));
         },
@@ -171,10 +206,11 @@ export const pollRaceTimingOnce = async (
               race,
               incident,
               storage,
-              tagBearers,
+              tagBearers, deferRecompute: true,
             });
+            needsRecompute ||= outcome.inserted;
             if (
-              incidentInserted &&
+              (incidentInserted || outcome.inserted) &&
               outcome.kind !== "ignored" &&
               incident.OriginalMessage?.trim()
             ) {
@@ -216,6 +252,7 @@ export const pollRaceTimingOnce = async (
 
   for (const outcome of settled) {
     if (outcome.status === "fulfilled") {
+      if (outcome.value.stoppedReason !== "once_complete") pendingSerials.push(outcome.value.serial);
       pages += outcome.value.successfulPages;
       fetched += outcome.value.incidentsSeen;
       inserted += outcome.value.incidentsInserted;
@@ -233,7 +270,7 @@ export const pollRaceTimingOnce = async (
   }
 
   if (r2 && isRacePublic(race)) {
-    if (opts.forcePublishAll) {
+    if (forcePublishAll) {
       await publishRaceSnapshots(race, storage, r2, {
         only: ["signal", "meta", "startlist", "times", "live"],
       });
@@ -293,10 +330,19 @@ export const pollRaceTimingOnce = async (
     }
   }
 
+  if (publishing && errors.length === 0) for (const serial of serials) {
+    const cp = await storage.getPollCheckpoint(serial, checkpointScope);
+    if (cp) {
+      delete cp.publicationPending;
+      await storage.savePollCheckpoint(cp, checkpointScope);
+    }
+  }
   return {
     raceId: race.id,
     name: race.name,
     serials,
+    complete: pendingSerials.length === 0 && errors.length === 0,
+    pendingSerials,
     pages,
     fetched,
     inserted,

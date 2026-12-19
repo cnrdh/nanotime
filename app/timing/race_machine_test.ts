@@ -218,7 +218,7 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
     assert.equal(ath2?.used, "PT15M");
     assert.equal(ath2?.allSignals[0].raw, "raw/emit/000001-legacyabcdef.txt#L20");
 
-    // Emit start-mat chip signal (`op: "start", src: "emit", tag`) + operator override precedence (`op: "start", src: "operator", by`)
+    // The physical gate keeps precedence over a later start-mat read; an operator override still wins.
     const chipStartNs = zdtNs("2026-12-12T11:08:02.000+01:00[Europe/Oslo]");
     machine.applySignalEvents([
       {
@@ -231,6 +231,10 @@ describe("RaceStateMachine C2 unified results & event replay", () => {
         tag: "4000002",
       },
     ]);
+    assert.equal(machine.getAthleteResult("ath-2")?.used, "PT15M");
+    assert.equal(machine.getAthlete("ath-2")?.start, BigInt(gateV0Ns));
+    // Without the physical pulse, the chip start remains a valid fallback.
+    machine.applySignalEvents([{ v: 0, op: "void", id: "void-gate", target: "emit:876300011:10", ns: chipStartNs, src: "operator" }]);
     assert.equal(machine.getAthleteResult("ath-2")?.used, "PT14M58.25S");
 
     const opStartNs = zdtNs("2026-12-12T11:08:05.250+01:00[Europe/Oslo]");

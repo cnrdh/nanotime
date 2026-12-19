@@ -6,6 +6,7 @@ import { genId } from "../helpers/id.ts";
 import { SqliteStorage } from "../storage/sqlite.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import { computePlannedStartNs, recomputeRaceResults } from "../timing/engine.ts";
+import { reduceRaceState } from "../timing/reduce_race.ts";
 import type { TimeSignalTag } from "../timing/signal_event.ts";
 import type { Race, Starter } from "../types.ts";
 import { hydrateRemoteD1Storage } from "./find_dnf.ts";
@@ -33,7 +34,7 @@ export interface SuggestChipsConfig {
   /** Max |start read - (planned start + typical offset)| in seconds. */
   windowSec: number;
   minConfidence: ChipConfidence;
-  /** Only look at these bibs (otherwise: every athlete without any chip reads). */
+  /** Only display/apply these bibs; collision checks still use the whole race. */
   bibs: number[];
   apply: boolean;
   json: boolean;
@@ -63,6 +64,7 @@ export interface ChipSuggestion {
   confidence: ChipConfidence;
   /** Runner-up athlete for the same tag (when close), for manual review. */
   alternative: string | null;
+  nearbyAthletes: { athleteId: string; bib: number | null; name: string; deltaSec: number; score: number; existingReads: number; eligibleForSuggestion: boolean; closeScore: boolean }[];
   reasons: string[];
 }
 
@@ -89,7 +91,7 @@ Options:
   --race, --race-id <id>          Race to inspect
   --env <env>                     local (default) | production
   --window <sec>                  Max seconds from PLANNED start for the start read (default: 3, the NSF start tolerance)
-  --bib <n[,n...]>                Only consider these bibs (repeatable)
+  --bib <n[,n...]>                Only show/apply these bibs; collision checks remain global
   --min-confidence <lvl>          high | medium | low (default: low for listing, high for --apply)
   --apply                         Link suggested chips (op:"tag", local SQLite only) and recompute results
   --json                          Output NDJSON (one suggestion per line)
@@ -99,8 +101,8 @@ Options:
 
 Confidence:
   high    Start read within ~1.5 s of the expected time, no close competitor, and a finish read
-  medium  Start read within the window, but no finish read yet or only a few reads
-  low     Start read within the window but ambiguous (another athlete or tag is nearly as likely)
+  medium  Start read within 3 seconds, but no finish read yet or only a few reads
+  low     Ambiguous match or start discrepancy beyond 3 seconds; widening --window never raises confidence
 
 Examples:
   nt tag find-from-startgate 01m9zqa0b2t4059d5ynjw670w1
@@ -305,7 +307,7 @@ export const suggestChips = (input: {
     if (p === undefined) continue;
     for (const tag of ownedTags(a)) {
       const n = nearest(tag, p);
-      if (n && Math.abs(n.deltaSec) <= windowSec) offsets.push(n.deltaSec);
+      if (n && Math.abs(n.deltaSec) <= 3) offsets.push(n.deltaSec);
     }
   }
   const typicalOffsetSec = offsets.length ? median(offsets) : 0;
@@ -315,7 +317,6 @@ export const suggestChips = (input: {
     ? new Set(input.bibs)
     : null;
   const needy = athletes.filter((a) => {
-    if (wanted && (a.bib === undefined || !wanted.has(a.bib))) return false;
     if (!planned.has(a.id)) return false;
     return ownedTags(a).every((t) => (reads.get(t)?.length ?? 0) === 0);
   });
@@ -330,7 +331,7 @@ export const suggestChips = (input: {
     read: TagRead;
   }
   const pairs: Pair[] = [];
-  for (const a of needy) {
+  for (const a of athletes.filter(a => planned.has(a.id))) {
     const p = planned.get(a.id) as bigint;
     for (const tag of orphanTags) {
       const n = nearest(tag, p, typicalOffsetSec);
@@ -347,7 +348,9 @@ export const suggestChips = (input: {
   const usedTags = new Set<string>();
   const usedAthletes = new Set<string>();
   const suggestions: ChipSuggestion[] = [];
+  const needyIds = new Set(needy.map(a => a.id));
   for (const p of pairs) {
+    if (!needyIds.has(p.athlete.id)) continue;
     if (usedTags.has(p.tag) || usedAthletes.has(p.athlete.id)) continue;
     usedTags.add(p.tag);
     usedAthletes.add(p.athlete.id);
@@ -360,7 +363,7 @@ export const suggestChips = (input: {
       .at(-1) ?? null;
     const plannedNs = planned.get(p.athlete.id) as bigint;
 
-    // Competitors: another unassigned athlete for this tag, or another tag for this athlete.
+    // Competitors include athletes whose registered chips already have reads.
     const rivalAthlete = pairs.find((q) =>
       q.tag === p.tag && q.athlete.id !== p.athlete.id &&
       q.score - p.score < 2
@@ -383,8 +386,8 @@ export const suggestChips = (input: {
 
     let confidence: ChipConfidence;
     if (rivalAthlete || rivalTag) confidence = "low";
-    else if (p.score <= 1.5 && finish && tagReads.length >= 3) confidence = "high";
-    else if (Math.abs(p.deltaSec) <= windowSec) confidence = "medium";
+    else if (Math.abs(p.deltaSec) <= 3 && p.score <= 1.5 && finish && tagReads.length >= 3) confidence = "high";
+    else if (Math.abs(p.deltaSec) <= 3) confidence = "medium";
     else confidence = "low";
 
     suggestions.push({
@@ -409,6 +412,12 @@ export const suggestChips = (input: {
         : rivalTag
         ? `tag ${rivalTag.tag}`
         : null,
+      nearbyAthletes: pairs.filter(q => q.tag === p.tag && q.athlete.id !== p.athlete.id).map(q => ({
+        athleteId: q.athlete.id, bib: q.athlete.bib ?? null, name: `${q.athlete.gn} ${q.athlete.fn}`.trim(),
+        deltaSec: Number(q.deltaSec.toFixed(3)), score: Number(q.score.toFixed(3)),
+        existingReads: ownedTags(q.athlete).reduce((sum, tag) => sum + (reads.get(tag)?.length ?? 0), 0),
+        eligibleForSuggestion: needyIds.has(q.athlete.id), closeScore: q.score - p.score < 2,
+      })),
       reasons,
     });
   }
@@ -424,7 +433,7 @@ export const suggestChips = (input: {
     calibratedFrom: offsets.length,
     athletesWithoutReads: needy.length,
     unattributedTags: orphanTags.length,
-    suggestions,
+    suggestions: suggestions.filter(s => !wanted || (s.bib !== undefined && wanted.has(s.bib))),
   };
 };
 
@@ -470,6 +479,10 @@ export const formatSuggestChipsTable = (
     line(header),
     widths.map((w) => "-".repeat(w)).join("-+-"),
     ...rows.map(line),
+    ...shown.filter(s => s.nearbyAthletes.length).map(s =>
+      `Bib ${s.bib ?? s.athleteId}, tag ${s.tag}: nearby = ` + s.nearbyAthletes.map(a =>
+        `bib ${a.bib ?? a.athleteId} (${a.deltaSec >= 0 ? "+" : ""}${a.deltaSec.toFixed(2)}s; ${a.eligibleForSuggestion ? "eligible" : `already has ${a.existingReads} chip reads`}; ${a.closeScore ? "competing score" : "outside ALSO FITS score threshold"})`
+      ).join(", ")),
     "",
     "Link with: nt tag find-from-startgate <race-id> --apply   (or add the tag in the athlete's Tag editor)",
   ].join("\n");
@@ -525,8 +538,20 @@ export const runSuggestChipsCli = async (
 
   try {
     if (!race) throw new Error(`Race "${config.raceId}" not found`);
-    const athletes = await storage.listRaceAthletes(race.id);
-    const reads = await loadReads(storage, race.id);
+    const [initialStarters, events, reads] = await Promise.all([
+      storage.listRaceAthletes(race.id),
+      storage.listRaceEvents(race.id),
+      loadReads(storage, race.id),
+    ]);
+    // --apply and the UI tag editor append events; the imported startlist stays
+    // unchanged. Replay the same assignments/removals/voids the UI sees before
+    // deciding which athletes have no reads and which tags are unclaimed.
+    const { athletes } = reduceRaceState({
+      race,
+      initialStarters,
+      events,
+      includeLiveEvents: false,
+    });
     const result = suggestChips({
       race,
       athletes,
@@ -559,15 +584,19 @@ export const runSuggestChipsCli = async (
           athleteId: s.athleteId,
           add: [s.tag],
         };
-        await storage.saveRaceEvent(race.id, ev);
-        applied++;
+        const { inserted } = await storage.saveRaceEvent(race.id, ev);
+        if (inserted) applied++;
       }
-      if (applied > 0) await recomputeRaceResults(race, storage);
-      log(`Linked ${applied} chip(s) and recomputed results.`);
+      if (applied > 0) {
+        await recomputeRaceResults(race, storage);
+        log(`Linked ${applied} chip(s) and recomputed results.`);
+      } else {
+        log("No new chip links; results unchanged.");
+      }
     }
     return { exitCode: 0, result, applied };
   } finally {
-    sqlite?.close();
+    await sqlite?.close();
   }
 };
 

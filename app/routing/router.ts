@@ -1,6 +1,7 @@
-import type { RouteSpec } from "./routes.ts";
+import { routes, type RouteSpec } from "./routes.ts";
 
-const _routes: RouteSpec[] = [];
+// Ready before n0-app upgrades existing elements and starts initial prefetches.
+const _routes: RouteSpec[] = [...routes];
 
 export const componentFactory = (
   name: string,

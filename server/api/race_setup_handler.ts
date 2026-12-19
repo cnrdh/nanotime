@@ -1,3 +1,6 @@
+import { parseSprintConfig, validateSprintRace, updateSprintHeatStart, updateSprintQualification } from "../timing/sprint_config.ts";
+import { isStartGateTagGuessingEnabled } from "../timing/tag_guess.ts";
+import { recomputeRaceResults } from "../timing/engine.ts";
 import type { Context } from "hono";
 import {
   deleteRaceSnapshots,
@@ -221,6 +224,13 @@ export const parseTimingUpdate = (
     throw new ValidationError("timing must be an object or null");
   }
   const next: RaceTimingConfig = {};
+  // Settings patches must retain the reviewed receiver policy.
+  if (currentTiming?.startGate) next.startGate = currentTiming.startGate;
+  if (currentTiming?.guessTagsFromStartGate !== undefined) next.guessTagsFromStartGate = currentTiming.guessTagsFromStartGate;
+  if ("guessTagsFromStartGate" in raw) {
+    if (typeof raw.guessTagsFromStartGate !== "boolean") throw new ValidationError("timing.guessTagsFromStartGate must be a boolean");
+    next.guessTagsFromStartGate = raw.guessTagsFromStartGate;
+  }
   if (currentTiming?.resolution !== undefined) {
     next.resolution = currentTiming.resolution;
   }
@@ -288,15 +298,17 @@ export const parseCompetitionUpdate = (
     return undefined;
   }
   if (typeof raw !== "string") {
-    throw new ValidationError('competition must be "standard" or "ideal"');
+    throw new ValidationError('competition must be "standard", "ideal" or "sprint"');
   }
   switch (raw.trim()) {
+    case "sprint":
+      return "sprint";
     case "standard":
       return "standard";
     case "ideal":
       return "ideal";
     default:
-      throw new ValidationError('competition must be "standard" or "ideal"');
+      throw new ValidationError('competition must be "standard", "ideal" or "sprint"');
   }
 };
 
@@ -1168,6 +1180,22 @@ export const createRaceSetupHandler = (
         }
       }
 
+      try {
+        if ("sprint" in body && body.sprint !== undefined) {
+          if (body.sprint === null) delete updated.sprint;
+          else updated.sprint = parseSprintConfig(body.sprint, updated, await storage.listRaceAthletes(updated.id));
+        }
+        if ("sprintHeatStart" in body) {
+          if ("sprint" in body || "competition" in body || "runs" in body || "startType" in body) throw new Error("Change heat start separately from the race format");
+          updated.sprint = updateSprintHeatStart(updated, body.sprintHeatStart);
+        }
+        if ("sprintQualification" in body) {
+          if ("sprint" in body || "sprintHeatStart" in body || "competition" in body || "runs" in body || "startType" in body) throw new Error("Change qualification separately from the race format and start time");
+          updated.sprint = updateSprintQualification(updated, body.sprintQualification);
+        }
+        validateSprintRace(updated);
+      } catch (err) { throw new ValidationError(err instanceof Error ? err.message : String(err)); }
+
       if (
         updated.competition === "ideal" &&
         (!updated.runs || updated.runs.length < 2)
@@ -1228,6 +1256,9 @@ export const createRaceSetupHandler = (
     await storage.saveRace(updated);
 
     const signalAffectingChanged =
+      ("sprintHeatStart" in body) ||
+      ("sprintQualification" in body) ||
+      ("sprint" in body && body.sprint !== undefined) ||
       ("competition" in body && body.competition !== undefined) ||
       ("startType" in body && body.startType !== undefined) ||
       ("runs" in body && body.runs !== undefined) ||
@@ -1237,6 +1268,9 @@ export const createRaceSetupHandler = (
       ("public" in body && body.public !== undefined);
 
     if (signalAffectingChanged) {
+      if (race.competition === "sprint" || updated.competition === "sprint" || isStartGateTagGuessingEnabled(race) || isStartGateTagGuessingEnabled(updated)) {
+        await recomputeRaceResults(updated, storage);
+      }
       invalidateDualChunkCache(storage, updated.id);
     }
 

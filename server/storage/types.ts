@@ -25,6 +25,10 @@ export interface PollCheckpoint {
   lastIncidentId?: number;
   lastIncidentNumber?: number;
   updatedAt: string;
+  /** Latest completely processed Emit server timestamp, independent of station clocks. */
+  latestServerTimeStamp?: string;
+  /** Public snapshots must be repaired before acknowledging this ingest cursor. */
+  publicationPending?: boolean;
 }
 
 export interface RacePassRecord {
@@ -120,8 +124,8 @@ export interface StorageBackend {
   }): Promise<EmitIncidentRecord[]>;
 
   // Checkpoints
-  getPollCheckpoint(serial: number): Promise<PollCheckpoint | null>;
-  savePollCheckpoint(checkpoint: PollCheckpoint): Promise<void>;
+  getPollCheckpoint(serial: number, scope?: string): Promise<PollCheckpoint | null>;
+  savePollCheckpoint(checkpoint: PollCheckpoint, scope?: string): Promise<void>;
 
   // Signals (Idempotent)
   saveRaceTagSignal(

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { parseSprintConfig, validateSprintRace } from "../timing/sprint_config.ts";
 import "../helpers/temporal_polyfill.ts";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -92,9 +93,10 @@ export const RACE_CONFIG_JSON_SCHEMA: JsonSchemaNode = {
     },
     competition: {
       type: ["string", "null"],
-      enum: ["standard", "ideal", null],
+      enum: ["standard", "ideal", "sprint", null],
       description: 'Competition format: "standard" (fastest time) | "ideal" (Ideal-time)',
     },
+    sprint: { type: ["object", "null"], description: "Sprint classes, prologue cutoffs, heat rosters and recorded gun times" },
     startType: {
       type: ["string", "null"],
       enum: ["mass", "individual", null],
@@ -1058,6 +1060,9 @@ export const runRaceConfig = async (
     if (updatedRace.runs !== undefined) {
       updatedRace.runs = parseRunsUpdate(updatedRace.runs, updatedRace.active);
     }
+    if (updatedRace.sprint) updatedRace.sprint = parseSprintConfig(updatedRace.sprint, updatedRace,
+      storage && localHasRace ? await storage.listRaceAthletes(updatedRace.id) : undefined);
+    validateSprintRace(updatedRace);
     const nextRes = updatedRace.timing?.resolution;
     const changed = JSON.stringify(beforePlain) !== JSON.stringify(mergedPlain);
 

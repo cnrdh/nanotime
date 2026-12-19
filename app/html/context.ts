@@ -1,5 +1,5 @@
 import { createContext } from "@lit/context";
-import type { GeoFilter } from "../helpers/geo_filter.ts";
+import type { GeoFilter, GeoOrgIndex } from "../helpers/geo_filter.ts";
 import type { Race, Starter } from "t0/server/types.ts";
 import type { RaceStateMachine } from "../timing/race_machine.ts";
 
@@ -51,6 +51,7 @@ export interface RaceFilterState {
 
 export interface T0RaceContext extends Partial<Race> {
   athletes?: Starter[];
+  geoIndex?: GeoOrgIndex;
   athleteById?: Map<string, Starter>;
   filters?: RaceFilterState;
   updateFilters?: (patch: Partial<RaceFilterState>) => void;

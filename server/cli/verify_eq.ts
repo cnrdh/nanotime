@@ -123,8 +123,8 @@ Options:
   --storage <kind>        Storage backend: sqlite | memory | deno-kv | both (default: sqlite, env: T0_STORAGE)
   --kv-path <path>        Deno KV database path (env: T0_KV_PATH)
   --sqlite-path <path>    SQLite database path (env: T0_SQLITE_PATH)
-  --tolerance-ms <ms>     Allowed timing difference in ms (default: 1000, env: T0_VERIFY_TOLERANCE_MS)
-  --resolution-ms <ms>    Truncate both Nanotime & EQ times to this resolution in ms (default: race.timing.resolutionMs or 1, env: T0_VERIFY_RESOLUTION_MS)
+  --tolerance-ms <ms>     Extra allowed difference after truncation (default: 0, env: T0_VERIFY_TOLERANCE_MS)
+  --resolution-ms <ms>    Override race display precision in ms (default: race precision, normally 100 ms; env: T0_VERIFY_RESOLUTION_MS)
   --all                   Show all rows (default shows only mismatches and missing rows, env: T0_VERIFY_ALL)
   --json                  Output NDJSON (one comparison row per line, env: T0_VERIFY_JSON)
   --strict                Exit non-zero if mismatched or missing rows exist (env: T0_VERIFY_STRICT)
@@ -136,7 +136,6 @@ export const parseVerifyCliArgs = (
   env: Record<string, string | undefined> = readEnvDefault(),
 ): VerifyCliConfig => {
   const hasExplicitTolerance = Boolean(env.T0_VERIFY_TOLERANCE_MS?.trim());
-  let explicitToleranceFlag = hasExplicitTolerance;
   const config: VerifyCliConfig = {
     raceId: env.T0_RACE_ID?.trim() || undefined,
     eqEventId: env.T0_EQ_EVENT_ID?.trim()
@@ -150,7 +149,7 @@ export const parseVerifyCliArgs = (
     sqlitePath: env.T0_SQLITE_PATH?.trim() || undefined,
     toleranceMs: hasExplicitTolerance
       ? parseNumberStrict(env.T0_VERIFY_TOLERANCE_MS!, "T0_VERIFY_TOLERANCE_MS")
-      : 1000,
+      : 0,
     resolutionMs: env.T0_VERIFY_RESOLUTION_MS?.trim()
       ? parseNumberStrict(
         env.T0_VERIFY_RESOLUTION_MS,
@@ -230,7 +229,6 @@ export const parseVerifyCliArgs = (
       case "--tolerance-ms": {
         const { val, nextIdx } = takeValue(i, inlineVal, flag);
         config.toleranceMs = parseNumberStrict(val, flag);
-        explicitToleranceFlag = true;
         i = nextIdx;
         break;
       }
@@ -277,10 +275,6 @@ export const parseVerifyCliArgs = (
       default:
         throw new Error(`Unknown CLI argument: "${token}"`);
     }
-  }
-
-  if (config.resolutionMs !== undefined && !explicitToleranceFlag) {
-    config.toleranceMs = 0;
   }
 
   return config;
@@ -348,7 +342,7 @@ export const runVerifyCli = async (
     const [reduced, storedResults] = await Promise.all([
       reduceRaceStateFromStorage(race, storage, {
         athletes,
-        includeGates: false,
+        includeGates: true,
         includeLiveEvents: false,
       }),
       storage.listRaceResults(race.id),

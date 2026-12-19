@@ -953,3 +953,51 @@ describe("Race Setup API & Client Integration", () => {
     assert.equal(createdJson.race.runs?.length, 2);
   });
 });
+
+it("Sprint API validates the roster and lets an operator change or clear one shared heat start", async () => {
+  const { race, storage, patchRace, cookies, app } = await createSetupHarness();
+  await storage.saveRace({ ...race, active: { from: "2026-12-19T09:00:00+01:00[Europe/Oslo]", until: "2026-12-19T23:59:00+01:00[Europe/Oslo]", timeZone: "Europe/Oslo" } });
+  const athletes: Starter[] = Array.from({ length: 6 }, (_, i) => ({ id: `sprint-${i}`, gn: "Skier", fn: String(i), bib: i + 1, tags: [`00AB${i}`], cat: "Menn junior", gender: "m", startplanned: "12:00:00" }));
+  await storage.saveRaceAthletes(race.id, athletes);
+  const config = { classes: [{ cat: "Menn junior", prologueEnd: "13:20:00", heats: [{ id: "q1", round: "quarterfinal", number: 1, plannedStart: "13:50:00", end: "13:56:00", entries: athletes.map((a, i) => ({ athleteId: a.id, bib: 701 + i })) }] }] };
+  const invalid = structuredClone(config); invalid.classes[0].heats[0].entries[0].athleteId = "missing";
+  assert.equal((await patchRace(race.id, { competition: "sprint", sprint: invalid }, { cookie: cookies.opA })).status, 400);
+  assert.equal((await patchRace(race.id, { competition: "sprint", startType: "individual", sprint: config }, { cookie: cookies.opA })).status, 200);
+  const request = { sprintHeatStart: { heatId: "q1", gun: "13:50:02.125", expectedGun: null } };
+  assert.equal((await patchRace(race.id, request)).status, 401);
+  assert.equal((await patchRace(race.id, request, { cookie: cookies.opB })).status, 403);
+  assert.equal((await patchRace(race.id, request, { cookie: cookies.opA })).status, 200);
+  assert.equal((await patchRace(race.id, request, { cookie: cookies.opA })).status, 200); // idempotent retry
+  assert.equal((await patchRace(race.id, { sprintHeatStart: { ...request.sprintHeatStart, gun: "13:50:05.000" } }, { cookie: cookies.opA })).status, 400); // stale conflicting edit
+  assert.equal((await storage.getRace(race.id))?.sprint?.classes[0].heats[0].gun, "13:50:02.125");
+  const response = await app.request(`https://nanotime.app/api/race/${race.id}/chunks?after=0`, { headers: { cookie: cookies.opA } });
+  const manifest = await response.json();
+  assert.equal(manifest.competitionConfig.sprint.classes[0].heats[0].gun, "13:50:02.125");
+  assert.equal((await patchRace(race.id, { sprintHeatStart: { heatId: "q1", gun: null, expectedGun: "13:50:02.125" } }, { cookie: cookies.opA })).status, 200);
+  assert.equal((await storage.getRace(race.id))?.sprint?.classes[0].heats[0].gun, undefined);
+  assert.equal((await storage.listRaceAthletes(race.id))[0].bib, 1);
+});
+
+
+it("Sprint qualification switches require an authorized operator, persist through manifests and reset to Auto", async () => {
+  const { race, storage, patchRace, cookies, app } = await createSetupHarness();
+  await storage.saveRace({ ...race, active: { from: "2026-12-19T09:00:00+01:00[Europe/Oslo]", until: "2026-12-19T23:59:00+01:00[Europe/Oslo]", timeZone: "Europe/Oslo" } });
+  const athletes: Starter[] = Array.from({ length: 6 }, (_, i) => ({ id: `sprint-${i}`, gn: "Skier", fn: String(i), bib: i + 1, tags: [`00AB${i}`], cat: "Menn junior", gender: "m", startplanned: "12:00:00" }));
+  await storage.saveRaceAthletes(race.id, athletes);
+  const config = { classes: [{ cat: "Menn junior", prologueEnd: "13:20:00", heats: [{ id: "q1", round: "quarterfinal", number: 1, plannedStart: "13:50:00", end: "13:56:00", entries: athletes.map((a, i) => ({ athleteId: a.id, bib: 701 + i })) }] }] };
+  assert.equal((await patchRace(race.id, { competition: "sprint", startType: "individual", sprint: config }, { cookie: cookies.opA })).status, 200);
+  const decision = { heatId: "q1", athleteId: "sprint-0", qualification: "Q", expectedQualification: null };
+  assert.equal((await patchRace(race.id, { sprintQualification: decision })).status, 401);
+  assert.equal((await patchRace(race.id, { sprintQualification: decision }, { cookie: cookies.opB })).status, 403);
+  assert.equal((await patchRace(race.id, { sprintQualification: decision }, { cookie: cookies.opA })).status, 200);
+  assert.equal((await patchRace(race.id, { sprintQualification: decision }, { cookie: cookies.opA })).status, 200);
+  assert.equal((await patchRace(race.id, { sprintQualification: { ...decision, qualification: false } }, { cookie: cookies.opA })).status, 400);
+  assert.equal((await patchRace(race.id, { sprintQualification: decision, sprint: config }, { cookie: cookies.opA })).status, 400);
+  assert.equal((await patchRace(race.id, { sprintQualification: { ...decision, athleteId: "missing" } }, { cookie: cookies.opA })).status, 400);
+  const response = await app.request(`https://nanotime.app/api/race/${race.id}/chunks?after=0`, { headers: { cookie: cookies.opA } });
+  const manifest = await response.json();
+  assert.equal(manifest.competitionConfig.sprint.classes[0].heats[0].entries[0].qualification, "Q");
+  assert.equal((await patchRace(race.id, { sprintQualification: { ...decision, qualification: null, expectedQualification: "Q" } }, { cookie: cookies.opA })).status, 200);
+  assert.deepEqual((await storage.getRace(race.id))?.sprint, config);
+  assert.equal((await storage.listRaceAthletes(race.id))[0].bib, 1);
+});

@@ -210,6 +210,7 @@ const normalizeTimeSignal = (
   };
   if (signal.id !== undefined) out.id = String(signal.id);
   if (signal.code !== undefined) out.code = Number(signal.code);
+  if (signal.elapsedNs !== undefined) out.elapsedNs = BigInt(signal.elapsedNs);
   return out;
 };
 
@@ -242,7 +243,7 @@ export class InMemoryStorage implements StorageBackend {
   #races = new Map<string, Record<string, unknown>>();
   #athletes = new Map<string, Map<string, Starter>>();
   #incidents = new Map<string, EmitIncidentRecord>();
-  #checkpoints = new Map<number, PollCheckpoint>();
+  #checkpoints = new Map<string, PollCheckpoint>();
   #tagSignals = new Map<string, TimeSignal>();
   #gateSignals = new Map<string, GateSignal>();
   #results = new Map<string, Map<string, RaceResultRecord>>();
@@ -408,13 +409,13 @@ export class InMemoryStorage implements StorageBackend {
     return Promise.resolve(out);
   }
 
-  getPollCheckpoint(serial: number): Promise<PollCheckpoint | null> {
-    const cp = this.#checkpoints.get(serial);
+  getPollCheckpoint(serial: number, scope?: string): Promise<PollCheckpoint | null> {
+    const cp = this.#checkpoints.get(JSON.stringify([scope ?? null, serial]));
     return Promise.resolve(cp ? cloneWithBigInt(cp) : null);
   }
 
-  savePollCheckpoint(checkpoint: PollCheckpoint): Promise<void> {
-    this.#checkpoints.set(checkpoint.serial, cloneWithBigInt(checkpoint));
+  savePollCheckpoint(checkpoint: PollCheckpoint, scope?: string): Promise<void> {
+    this.#checkpoints.set(JSON.stringify([scope ?? null, checkpoint.serial]), cloneWithBigInt(checkpoint));
     return Promise.resolve();
   }
 

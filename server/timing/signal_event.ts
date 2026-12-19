@@ -1,8 +1,9 @@
+import { formatEmitElapsedNs } from "../ingest/emit/elapsed.ts";
 import { formatEmitClockAndServerTs } from "../helpers/fast_time.ts";
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import { timeSignalFromEmit } from "../ingest/emit/to_time_signal.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
-import type { StarterStatusFlag } from "../types.ts";
+import type { StarterStatusFlag, TagGuess } from "../types.ts";
 
 export const SIGNAL_EVENT_VERSION = 0 as const;
 
@@ -41,6 +42,8 @@ export interface TimeSignalBase {
 
 export interface TimeSignalStart extends TimeSignalBase {
   op: "start";
+  /** Hardware chip counter since reset; never an official start or result. */
+  elapsedNs?: bigint;
   /** Athlete ID when explicitly attributed (e.g. `src: "operator"` or matched start). */
   athleteId?: string;
   /** Athlete bib (informational / fallback when entered by an operator). */
@@ -51,6 +54,8 @@ export interface TimeSignalStart extends TimeSignalBase {
 
 export interface TimeSignalPass extends TimeSignalBase {
   op: "pass";
+  /** Hardware chip counter since reset; independent of receiver timestamp. */
+  elapsedNs?: bigint;
   /** Logical station role or name when entered directly (`"finish"`, `"pass"`, etc.). */
   station?: string;
   /** Transponder/chip/BLE tag ID (when from a tag reader). */
@@ -88,6 +93,8 @@ export interface TimeSignalTag extends TimeSignalBase {
   athleteId: string;
   add?: string[];
   remove?: string[];
+  /** Evidence retained when an operator confirms or rejects a provisional link. */
+  guess?: TagGuess;
 }
 
 export interface TimeSignalFlag extends TimeSignalBase {
@@ -129,7 +136,7 @@ export type TimeSignalEvent =
 /** Wire / JSON representation stored in NDJSON chunks, R2, and DB JSON columns. */
 export type TimeSignalJson<T extends TimeSignalEvent = TimeSignalEvent> =
   T extends TimeSignalEvent
-    ? Omit<T, "ns"> & { ns: string }
+    ? Omit<T, "ns" | "elapsedNs"> & { ns: string; elapsedNs?: string }
     : never;
 
 export const serializeTimeSignal = <T extends TimeSignalEvent>(
@@ -138,6 +145,7 @@ export const serializeTimeSignal = <T extends TimeSignalEvent>(
   ({
     ...ev,
     ns: ev.ns.toString(),
+    ...("elapsedNs" in ev && ev.elapsedNs !== undefined ? { elapsedNs: ev.elapsedNs.toString() } : {}),
   }) as unknown as TimeSignalJson<T>;
 
 export const stringifyTimeSignal = (ev: TimeSignalEvent): string =>
@@ -152,6 +160,7 @@ export const parseTimeSignal = (
   return {
     ...rest,
     ns,
+    ...("elapsedNs" in raw && raw.elapsedNs != null ? { elapsedNs: BigInt(String(raw.elapsedNs)) } : {}),
   } as TimeSignalEvent;
 };
 
@@ -240,7 +249,8 @@ export const synthesizeEmitTagLine = (
   const { clock, serverTs } = formatClockAndServerTs(sig.ns, timeZone);
   const id = syntheticEmitBangId(sig.id, sig.seq);
   const code = sig.code ?? 0;
-  return `!${id}\tY${sig.timer}\tBM\tE${clock}\tN${sig.tag}\tC${code}\tM${sig.seq}\tz${serverTs}`;
+  const elapsed = sig.elapsedNs === undefined ? "" : `\tT${formatEmitElapsedNs(sig.elapsedNs)}`;
+  return `!${id}\tY${sig.timer}\tBM\tE${clock}\tN${sig.tag}\tC${code}\tM${sig.seq}${elapsed}\tz${serverTs}`;
 };
 
 export const synthesizeEmitGateLine = (
@@ -379,6 +389,7 @@ export const emitLineToSignalEvent = (
         src: "emit",
         device: sig.timer,
         tag: String(sig.tag),
+        ...(sig.elapsedNs !== undefined ? { elapsedNs: sig.elapsedNs } : {}),
         ...(rawField ? { raw: rawField } : {}),
       };
     }
@@ -390,6 +401,7 @@ export const emitLineToSignalEvent = (
       src: "emit",
       device: sig.timer,
       tag: String(sig.tag),
+      ...(sig.elapsedNs !== undefined ? { elapsedNs: sig.elapsedNs } : {}),
       ...(rawField ? { raw: rawField } : {}),
     };
   }

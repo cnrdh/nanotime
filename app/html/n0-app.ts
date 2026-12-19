@@ -9,10 +9,11 @@ import {
   getSavedLang,
   saveLang,
 } from "../helpers/navigator.ts";
-import { isRtlLanguage, loadLocale } from "../helpers/language.ts";
+import { isRtlLanguage, loadLocale, t } from "../helpers/language.ts";
 import { ensureTemporal } from "../helpers/temporal.ts";
 import { prefetchRaceData } from "../helpers/t0api.ts";
 import { componentForUrl, findRoute } from "../routing/router.ts";
+import { loadRouteComponent } from "../routing/load_route.ts";
 
 const notFound = ({ url }: { url: URL }) => {
   const el = document.createElement("t0-not-found");
@@ -68,6 +69,7 @@ export class N0App extends LitElement {
       await Promise.all([
         ensureTemporal(),
         loadLocale(this.lang),
+        loadRouteComponent(initialMatch?.element ?? "t0-not-found"),
       ]);
     } catch (err) {
       console.error("[n0-app] Failed to load startup dependencies:", err);
@@ -217,8 +219,19 @@ export class N0App extends LitElement {
     }
   };
 
-  createAndInjectComponentForUrl(url: URL, push = false) {
+  #navigationVersion = 0;
+
+  @state()
+  accessor #failedNavigation: { url: URL; push: boolean } | null = null;
+
+  async createAndInjectComponentForUrl(url: URL, push = false) {
+    const navigationVersion = ++this.#navigationVersion;
+    this.#failedNavigation = null;
     const match = findRoute(url);
+    // Fetch race data while its page modules load, also on client navigation.
+    if (match?.element === "t0-race" && match.params.id) {
+      prefetchRaceData(match.params.id, false);
+    }
     if (
       !this.context.auth?.loaded &&
       (match?.element === "t0-account" ||
@@ -227,24 +240,41 @@ export class N0App extends LitElement {
     ) {
       void this.#loadAuth();
     }
+    try {
+      await loadRouteComponent(match?.element ?? "t0-not-found");
+      await this.updateComplete;
+    } catch (err) {
+      if (navigationVersion === this.#navigationVersion && this.isConnected) {
+        console.error("[n0-app] Failed to load page:", err);
+        this.#failedNavigation = { url, push };
+      }
+      return;
+    }
+    // A slow import must not replace a newer navigation (including Back).
+    if (navigationVersion !== this.#navigationVersion || !this.isConnected) return;
     const component = componentForUrl(url) ?? notFound({ url });
     component.lang = this.lang;
-    this.inject(component);
     if (push) {
       history.pushState(null, "", url);
     } else {
       history.replaceState(null, "", url);
     }
-  }
-
-  async inject(component: HTMLElement) {
-    await this.updateComplete;
-    Array.from(this.children).map((child) => this.removeChild(child));
-    this.appendChild(component);
+    // Connected callbacks read the URL for filters and deep links.
+    this.replaceChildren(component);
   }
 
   override render() {
+    const failed = this.#failedNavigation;
     return html`
+      ${failed ? html`
+        <p role="alert">
+          ${t("home.networkError", this.lang)}
+          <button type="button" @click="${() =>
+            this.createAndInjectComponentForUrl(failed.url, failed.push)}">
+            ${t("common.retry", this.lang)}
+          </button>
+        </p>
+      ` : null}
       <slot></slot>
     `;
   }

@@ -102,7 +102,7 @@ export const buildRaceTimesNdjson = async (
   const [reduced, storedResults] = await Promise.all([
     reduceRaceStateFromStorage(race, storage, {
       athletes,
-      includeGates: false,
+      includeGates: true,
       includeLiveEvents: false,
     }),
     storage.listRaceResults(race.id),

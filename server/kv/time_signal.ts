@@ -13,6 +13,8 @@ export interface LegacyTagSignal {
   tag: string;
   ns: bigint;
   seq: bigint;
+  /** Chip elapsed counter, independent of the receiver clock. */
+  elapsedNs?: bigint;
   code?: number;
 }
 

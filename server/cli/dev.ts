@@ -18,6 +18,8 @@ Options:
   --server    Only start the Node API server (port 8000)
   --app       Only start the Vite frontend dev server (port 5173)
   --cf        Build app and run Cloudflare Workers dev (wrangler dev)
+  --preview   Serve the built app (port 4173) and API without watch mode.
+              Use npm run preview to build first. PREVIEW_PORT overrides 4173.
   -h, --help  Show this help
 `;
 
@@ -25,6 +27,7 @@ const args = process.argv.slice(2);
 let onlyServer = false;
 let onlyApp = false;
 let cfMode = false;
+let previewMode = false;
 
 for (const a of args) {
   if (a === "-h" || a === "--help") {
@@ -34,6 +37,8 @@ for (const a of args) {
     onlyServer = true;
   } else if (a === "--app") {
     onlyApp = true;
+  } else if (a === "--preview") {
+    previewMode = true;
   } else if (a === "--cf") {
     cfMode = true;
   } else {
@@ -42,18 +47,35 @@ for (const a of args) {
   }
 }
 
+if (cfMode && previewMode) {
+  console.error("--cf and --preview cannot be combined");
+  process.exit(1);
+}
+
 const children: ChildProcess[] = [];
 let shuttingDown = false;
 
 const shutdown = (code = 0) => {
   if (shuttingDown) return;
   shuttingDown = true;
-  for (const child of children) {
-    if (!child.killed) {
-      child.kill("SIGTERM");
+  const running = children.filter((child) =>
+    child.pid && child.exitCode === null && child.signalCode === null
+  );
+  const closed = running.map((child) => new Promise<void>((resolve) => {
+    child.once("close", () => resolve());
+    child.kill("SIGTERM");
+  }));
+  const timeout = setTimeout(() => {
+    for (const child of running) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }
-  }
-  setTimeout(() => process.exit(code), 150).unref();
+    process.exit(code);
+  }, 5000);
+  timeout.unref();
+  void Promise.all(closed).then(() => {
+    clearTimeout(timeout);
+    process.exit(code);
+  });
 };
 
 process.on("SIGINT", () => shutdown(0));
@@ -72,6 +94,10 @@ const start = (
     env,
   });
   children.push(child);
+  child.on("error", (err) => {
+    console.error(`[nt dev] Could not start ${label}: ${err.message}`);
+    shutdown(1);
+  });
   child.on("exit", (code, signal) => {
     if (!shuttingDown) {
       if (code && code !== 0) {
@@ -95,16 +121,30 @@ if (cfMode) {
 } else {
   const runServer = onlyServer || !onlyApp;
   const runApp = onlyApp || !onlyServer;
+  const apiPort = process.env.T0_PORT ?? process.env.PORT ?? "8000";
+  const env = previewMode
+    ? {
+      ...process.env,
+      NODE_ENV: "production",
+      T0_HOSTNAME: process.env.T0_HOSTNAME ?? process.env.HOST ?? "127.0.0.1",
+      VITE_API_PROXY: runServer
+        ? `http://127.0.0.1:${apiPort}`
+        : process.env.VITE_API_PROXY ?? `http://127.0.0.1:${apiPort}`,
+    }
+    : process.env;
 
   if (runServer) {
     start(
       process.execPath,
-      ["--env-file-if-exists=../.env", "--watch", "main.ts"],
+      ["--env-file-if-exists=../.env", ...(previewMode ? [] : ["--watch"]), "main.ts"],
       serverDir,
       "server",
+      env,
     );
   }
   if (runApp) {
-    start(viteBin, [], appDir, "app");
+    start(viteBin, previewMode
+      ? ["preview", "--host", "127.0.0.1", "--port", process.env.PREVIEW_PORT ?? "4173", "--strictPort"]
+      : [], appDir, "app", env);
   }
 }

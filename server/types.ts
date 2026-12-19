@@ -1,3 +1,4 @@
+import type { SprintConfig } from "./timing/sprint_types.ts";
 export interface Athlete {
   bib: number;
   gn: string;
@@ -13,7 +14,7 @@ export interface Athlete {
   tags: Set<string>;
 }
 
-export type CompetitionType = "standard" | "ideal";
+export type CompetitionType = "standard" | "ideal" | "sprint";
 export type StartType = "mass" | "individual";
 
 export interface RaceRunConfig {
@@ -31,7 +32,37 @@ export interface RaceRunConfig {
   minElapsedSeconds?: number;
 }
 
+export interface StartGatePolicy {
+  /** Ordered, exclusive allowlist. The first receiver with an eligible pulse wins. */
+  receiverPriority: string[];
+  /** Replay legacy gate-match assignments from raw pulses, without modifying them. */
+  replayAutomatic: true;
+}
+
+export interface TagGuess {
+  tag: string;
+  reason: "startgate";
+  /** Signed chip-read (or corroborated reset) minus physical gate time. BigInt ns internally. */
+  diffMs: number;
+  offsetMs: number;
+  gateEventId: string;
+  readEventId: string;
+  receiver: string;
+  /** Start evidence corroborated by course reads and no competing tag/bearer. */
+  supported: boolean;
+  applied: boolean;
+  /** Absent on the original start-reader inference. */
+  evidence?: "elapsed-counter";
+  /** Exact reconstructed reset; strings keep audit metadata JSON-safe. */
+  resetNs?: string;
+  supportEventIds?: string[];
+}
+
 export interface RaceTimingConfig {
+  /** On by default for individual races with one start per athlete (any number of course laps). Set false to disable provisional links in live processing and replay. */
+  guessTagsFromStartGate?: boolean;
+  /** Opt-in policy for reviewed receiver selection; no fixed clock correction. */
+  startGate?: StartGatePolicy;
   /**
    * Public display & tie-ranking time resolution as subsecond integer fraction (ticks/sec):
    * 1 (1s), 10 (0.1s, default), 100 (0.01s), 1000 (1ms), 1e6 (1µs), 1e9 (1ns).
@@ -114,7 +145,9 @@ export interface Race {
   };
   timing?: RaceTimingConfig;
   competition?: CompetitionType;
+  sprint?: SprintConfig;
   startType?: StartType;
+  /** Separate starts per athlete; independent of course laps (Group.rounds). */
   runs?: RaceRunConfig[];
   fis?: RaceFisMetadata;
   timers: Timer[];
@@ -153,6 +186,7 @@ export interface GroupTimerSpec {
 export interface Group {
   name: string;
   track?: number;
+  /** Laps around the course, not separate starts. */
   rounds?: number;
   timers?: GroupTimerSpec[];
 }
@@ -173,6 +207,14 @@ export type OrgMinimal = Pick<Org, "name" | "country">;
 export type StarterStatusFlag = "DNS" | "DNF" | "DSQ" | "LPD" | "FIN";
 
 export interface Starter {
+  /** Derived suggestions/provisional links; never part of the registered startlist. */
+  tagGuesses?: TagGuess[];
+  /** Unidentified racer admitted after CLI course/start review; all chips share one rank. */
+  unknownBib?: {
+    tags: string[];
+    source: "nt tag unknown-bibs" | "nt tag racing-chips";
+    startSource: "gate+chip" | "gate-inferred" | "chip" | "estimated" | "operator";
+  };
   id: string;
   type?: "athlete";
   bib?: number;

@@ -1,5 +1,7 @@
 {
   "common": {
+    "withTag": "Med brikke",
+    "tagRead": "Brikke registrert i tidtakingen",
     "close": "Lukk",
     "clear": "Tøm",
     "clearSearch": "Tøm søk",
@@ -14,6 +16,8 @@
     "women": "Kvinner",
     "men": "Menn",
     "openGender": "Åpen",
+    "finishers": "I mål",
+    "started": "Startet",
     "paired": "Paret",
     "runs": "Runder",
     "class": "Klasse",
@@ -95,6 +99,11 @@
     "isonen": "iSonen"
   },
   "athlete": {
+    "personSection": "Utøver",
+    "timingSection": "Tider og brikker",
+    "percentileNote": "Prestasjonspersentil blant {count} fullførende: 100 er raskest; like tider får samme persentil.",
+    "standingsSection": "Plasseringer",
+    "raceTime": "Løpstid",
     "details": "Detaljer",
     "classWithName": "Klasse ({cat})",
     "classRank": "Plassering klasse",
@@ -123,6 +132,37 @@
     "speedUnit": "km/t",
     "debugAllPasses": "Debug: Alle passeringer ({count})",
     "noRecordedPasses": "Ingen registrerte passeringer"
+  },
+  "segment": {
+    "title": "Prestasjon per strekk",
+    "scale": "Prestasjonspersentil · høyere betyr raskere",
+    "compare": "Sammenlign med",
+    "class": "Klasse",
+    "gender": "Samme kjønn",
+    "group": "Distansegruppe",
+    "sameCourse": "samme løype",
+    "choose": "Velg et strekk for å se tid, fart, tempo og plassering.",
+    "percentile": "Persentil",
+    "time": "Strekktid",
+    "rank": "Strekkplassering",
+    "sample": "{count} løpere med registrert strekktid",
+    "start": "Start",
+    "missing": "Ingen gyldig tid mellom disse to punktene.",
+    "notRanked": "Dette resultatet er ikke med i sammenligningen.",
+    "insufficient": "Minst to sammenlignbare strekktider trengs for å beregne persentil.",
+    "distance": "Strekklengde",
+    "speed": "Fart",
+    "pace": "Tempo",
+    "checkpoint": "Ved passering",
+    "clock": "Klokkeslett",
+    "elapsed": "Tid fra start",
+    "covered": "Tilbakelagt distanse",
+    "entireDistance": "Hele distansen",
+    "averageSpeed": "Snittfart",
+    "averagePace": "Snittempo",
+    "moreDetails": "Flere detaljer",
+    "methodTitle": "Hvordan beregnes dette?",
+    "method": "Hvert strekk sammenlignes med samme strekk i samme løype. 100 er raskest, 0 tregest; like prestasjoner får samme persentil (alle like = 50). Tider regnes som like ved løpets visningspresisjon. Bare positive tider med begge endepunkter teller; DNS og DSQ utelates. Fullførte strekk fra løpere som ikke har fullført løpet, tas med. Sammenligningen oppdateres med nye tidsdata og gjenspeiler registrerte data, også eventuelle feil brikkekoblinger."
   },
   "ideal": {
     "colRank": "#",
@@ -236,5 +276,22 @@
     "noAccessBody": "Du kan bare opprette renn for arrangører der du har operatørrettigheter. Sjekk kontodetaljene dine eller be en administrator om tilgang.",
     "viewAccount": "Vis konto",
     "errorGeneric": "Kunne ikke opprette renn. Sjekk feltene og prøv igjen."
+  },
+  "tagGuess": {
+    "shortLabel": "Antatt",
+    "timingSettings": "Tidtaking",
+    "setting": "Koble brikker ut fra startport",
+    "settingHelp": "På som standard. Kobler entydige brikketreff støttet av løypepasseringer, både direkte og ved replay. Kun individuell start med én start per utøver, uansett antall runder i løypa. Operatører kan se forslag selv når bryteren er av. Slå av for å fjerne ubekreftede koblinger.",
+    "provisional": "Foreløpig brikkekobling",
+    "suggested": "Foreslått brikke",
+    "suggestions": "{count} brikkeforslag",
+    "reviewHint": "Ubekreftet brikke · åpne deltakeren for å vurdere",
+    "startDiff": "Brikke − startport:",
+    "readerOffset": "Typisk avvik ved leser:",
+    "courseSupported": "Støttet av løypepasseringer",
+    "needsReview": "Må vurderes; kobles ikke automatisk",
+    "confirm": "Bekreft",
+    "reject": "Avvis",
+    "guessed": "Antatt brikke"
   }
 }

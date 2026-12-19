@@ -1,3 +1,4 @@
+import { tagBadge, sectionTagCount, type TagReadEvidence } from "./tag_badge.ts";
 import { html, LitElement, type PropertyValueMap } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { customElement, state } from "lit/decorators.js";
@@ -21,6 +22,7 @@ import {
   compareDistance,
   raceGeoSelect,
   raceSearchBox,
+  raceCounts,
 } from "./filter_bar.ts";
 import { type GeoFilter, geoPredicate } from "../helpers/geo_filter.ts";
 import { consume } from "@lit/context";
@@ -657,6 +659,7 @@ export class T0Live extends LitElement {
     const t0 = performance.now();
     this.#renderCount++;
     const { race } = this;
+    const timingByAthlete = (this.#machine ?? race?.machine)?.getResults();
     const lang = this.context?.lang ?? "nb";
 
     // Deduplicate station options by display name (preferring logical split names
@@ -730,7 +733,7 @@ export class T0Live extends LitElement {
     };
 
     const q = this.#query.trim().toLowerCase();
-    const geoOk = geoPredicate(this.#geo);
+    const geoOk = geoPredicate(this.#geo, this.race?.geoIndex);
     const matchesRow = (m: LiveMessage) => {
       if (!matchesStation(m)) return false;
       if (!geoOk(m.athlete)) return false;
@@ -744,13 +747,15 @@ export class T0Live extends LitElement {
       return m.searchHay.includes(q);
     };
 
-    const shownRacers = this.#catFilter
-      ? distanceAthletes.filter((a) => a.cat === this.#catFilter).length
-      : distanceAthletes.length;
+    const countedAthletes = distanceAthletes.filter(a =>
+      (!this.#catFilter || a.cat === this.#catFilter) && geoOk(a) &&
+      (!q || `${a.bib ?? ""} ${a.gn ?? ""} ${a.fn ?? ""} ${a.club ?? ""} ${a.team ?? ""} ${a.cat ?? ""} ${a.group ?? ""}`.toLowerCase().includes(q))
+    );
+    const counts = raceCounts(race, lang, countedAthletes);
 
-    const allCats = [...catGroups]
-      .flatMap(([, cs]) => [...cs])
-      .sort(compareClassByAge);
+    const allCats = [...new Set(
+      [...catGroups.values()].flatMap((cs) => [...cs]),
+    )].sort(compareClassByAge);
     const allGroupKeys = [...groups.keys()].sort(compareDistance);
 
     // Build athlete live status snapshot for active-on-course indicator
@@ -877,6 +882,7 @@ export class T0Live extends LitElement {
         placeholder: t("search.racersPlaceholder", lang),
         activeFilters,
         filtersOpen: this.#filtersOpen,
+        counts,
         lang,
         onInput: (v) => {
           this.#query = v;
@@ -886,15 +892,6 @@ export class T0Live extends LitElement {
         },
         onToggleFilters: () => {
           this.#filtersOpen = !this.#filtersOpen;
-        },
-      })}
-
-      ${raceGeoSelect({
-        athletes,
-        geo: this.#geo,
-        lang,
-        onChange: (geo) => {
-          this.#geo = geo;
         },
       })}
 
@@ -938,10 +935,6 @@ export class T0Live extends LitElement {
                 "common.gender",
                 lang,
               )}">
-                <span class="t0-facet-icon" title="${t("common.gender", lang)}">
-                  ${t0Icon("users")}
-                  <span class="t0-facet-count mono">${shownRacers}</span>
-                </span>
                 <button
                   type="button"
                   class="t0-chip"
@@ -1064,17 +1057,20 @@ export class T0Live extends LitElement {
                   <option value="">
                     ${t("common.allClasses", lang)}
                   </option>
-                  ${[...catGroups].map(([g, cs]) =>
-                    html`
-                      <optgroup label="${g}">
-                        ${[...cs].map((c) =>
-                          html`<option value="${c}">${c}</option>`
-                        )}
-                      </optgroup>
-                    `
+                  ${allCats.map((c) =>
+                    html`<option value="${c}">${c}</option>`
                   )}
                 </select>
               </span>
+              ${raceGeoSelect({
+                athletes,
+                geo: this.#geo,
+                index: this.race?.geoIndex,
+                lang,
+                onChange: (geo) => {
+                  this.#geo = geo;
+                },
+              })}
             </div>
 
             <div
@@ -1215,7 +1211,7 @@ export class T0Live extends LitElement {
                       >
                         <span class="t0-bib-badge mono">${u.bib ?? "—"}</span>
                         <span>
-                          ${u.athlete.gn ?? ""} ${u.athlete.fn ?? ""}
+                          ${u.athlete.gn ?? ""} <span class="font-bold">${u.athlete.fn ?? ""}</span>
                           ${u.tag ? html`<span class="mono text-xs text-muted-foreground">(#${u.tag})</span>` : null}
                         </span>
                         <span class="mono text-xs text-muted-foreground">
@@ -1242,7 +1238,7 @@ export class T0Live extends LitElement {
                       >
                         <span class="t0-bib-badge mono">${u.bib ?? "—"}</span>
                         <span>
-                          ${u.athlete.gn ?? ""} ${u.athlete.fn ?? ""}
+                          ${u.athlete.gn ?? ""} <span class="font-bold">${u.athlete.fn ?? ""}</span>
                           ${u.tag ? html`<span class="mono text-xs text-muted-foreground">(#${u.tag})</span>` : null}
                         </span>
                         <span class="mono text-xs text-muted-foreground">
@@ -1279,6 +1275,7 @@ export class T0Live extends LitElement {
                         true,
                         getCatRanks(m.athlete.cat ?? "").get(m.id) ?? null,
                         race.id,
+                        timingByAthlete?.get(m.athlete.id),
                       )(m),
                   )}
                 </tbody>
@@ -1296,6 +1293,7 @@ export class T0Live extends LitElement {
                     true,
                     getCatRanks(m.athlete.cat ?? "").get(m.id) ?? null,
                     race.id,
+                    timingByAthlete?.get(m.athlete.id),
                   )(m, i),
               )}
             </div>
@@ -1303,9 +1301,8 @@ export class T0Live extends LitElement {
         : visibleSections.map(({ heading, rows, showCat }) => {
           const rankByMsgId = getCatRanks(heading);
           const uniquePassed = new Set(rows.map((m) => m.athlete.id)).size;
-          const totalInSection = athletes.filter((a) =>
-            a.cat === heading
-          ).length;
+          const sectionAthletes = countedAthletes.filter(a => a.cat === heading);
+          const totalInSection = sectionAthletes.length;
           const isActive = activeByCat.get(heading) ?? false;
           return html`
             <div class="relative t0-section-group" style="margin-bottom: 1rem;">
@@ -1333,8 +1330,9 @@ export class T0Live extends LitElement {
                     "live.racersPassedTotal",
                     lang,
                   )}">
-                    ${t0Icon("users", { style: "font-size: 0.85rem;" })}
+                    ${t0Icon("category", { style: "font-size: 0.85rem;" })}
                     <span>${uniquePassed} / ${totalInSection}</span>
+                    ${sectionTagCount(sectionAthletes, lang)}
                   </span>
                 </span>
               </div>
@@ -1359,6 +1357,7 @@ export class T0Live extends LitElement {
                               showCat,
                               rankByMsgId.get(m.id) ?? null,
                               race.id,
+                              timingByAthlete?.get(m.athlete.id),
                             )(m),
                         )}
                       </tbody>
@@ -1376,6 +1375,7 @@ export class T0Live extends LitElement {
                           showCat,
                           rankByMsgId.get(m.id) ?? null,
                           race.id,
+                          timingByAthlete?.get(m.athlete.id),
                         )(
                           m,
                           i,
@@ -1418,11 +1418,21 @@ const handleAthleteLinkClick = (
   openAthlete(e, athlete, rank);
 };
 
+// IncidentTimeStamp is already formatted in the race's timezone by the reducer.
+const liveClock = (time: string, usedFormatted: string, lang: string) =>
+  time && time !== usedFormatted
+    ? html`<span class="t0-live-clock text-xs text-muted-foreground"
+        title="${t("segment.clock", lang)}" aria-label="${t("segment.clock", lang)}: ${time}">
+        ${t0Icon("clock")}<time datetime="${time}">${time}</time>
+      </span>`
+    : null;
+
 const liveEmitRow = (
   lang: string,
   showCat = false,
   standing: StationStanding | null = null,
   raceId?: string,
+  timing?: TagReadEvidence,
 ) =>
 (
   m: LiveMessage,
@@ -1463,12 +1473,12 @@ const liveEmitRow = (
             athlete,
           )}" style="text-decoration: none; color: inherit;"
             @click="${(e: MouseEvent) =>
-              handleAthleteLinkClick(e, athlete, rank)}">${gn ?? ""} ${fn ??
-              ""}</a>
+              handleAthleteLinkClick(e, athlete, rank)}">${gn ?? ""} <span class="font-bold">${fn ??
+              ""}</span></a>
         </span>
         <span
           class="text-xs sm:text-sm text-muted-foreground"
-          style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: center; gap: 0.45rem;"
+          style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.45rem;"
         >
           ${bib !== undefined
             ? html`
@@ -1479,6 +1489,7 @@ const liveEmitRow = (
           <span>${country ? flagIcon(country) : null} ${club ||
             (country ? countryName(country, lang) : "")}</span>
           ${showCat && cat ? html`<span>${cat}</span>` : null}
+          ${tagBadge(athlete, lang, timing)}
         </span>
       </div>
       <div class="text-xs sm:text-sm text-muted-foreground ${ideal ? "mono" : ""}">${stationLabel}</div>
@@ -1488,6 +1499,7 @@ const liveEmitRow = (
         style="display: grid; justify-items: end; gap: 0.05rem; font-variant-numeric: tabular-nums;"
       >
         <span>${usedFormatted}</span>
+        ${liveClock(time, usedFormatted, lang)}
         ${behind
           ? html`<span class="text-xs text-muted-foreground">${behind}</span>`
           : null}
@@ -1501,6 +1513,7 @@ const liveCompactRow = (
   showCat = false,
   standing: StationStanding | null = null,
   raceId?: string,
+  timing?: TagReadEvidence,
 ) =>
 (
   m: LiveMessage,
@@ -1539,19 +1552,21 @@ const liveCompactRow = (
             athlete,
           )}" style="text-decoration: none; color: inherit;" @click="${(
             e: MouseEvent,
-          ) => handleAthleteLinkClick(e, athlete, rank)}">${gn ?? ""} ${fn ??
-            ""}</a>
+          ) => handleAthleteLinkClick(e, athlete, rank)}">${gn ?? ""} <span class="font-bold">${fn ??
+            ""}</span></a>
           ${showCat && cat
             ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
             : null}
         </span>
+        ${tagBadge(athlete, lang, timing)}
+        <span class="t0-live-mobile-only text-xs text-muted-foreground">${stationLabel}</span>
       </td>
-      <td class="t0-col-nowrap text-xs text-muted-foreground ${ideal ? "mono" : ""}"
+      <td class="t0-live-station t0-col-nowrap text-xs text-muted-foreground ${ideal ? "mono" : ""}"
         style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
         ${stationLabel}
       </td>
       <td
-        class="mono t0-col-num t0-col-nowrap t0-result-behind"
+        class="t0-live-behind mono t0-col-num t0-col-nowrap t0-result-behind"
         style="font-variant-numeric: tabular-nums;"
       >${behind ?? ""}</td>
       <td
@@ -1560,7 +1575,11 @@ const liveCompactRow = (
           : "font-medium"}"
         title="${time}"
         style="font-variant-numeric: tabular-nums;"
-      >${usedFormatted}</td>
+      ><span class="t0-live-time">
+        <span>${usedFormatted}</span>
+        ${liveClock(time, usedFormatted, lang)}
+        ${behind ? html`<span class="t0-live-mobile-only t0-result-behind text-xs">${behind}</span>` : null}
+      </span></td>
     </tr>
   `;
 };

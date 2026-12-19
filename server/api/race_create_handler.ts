@@ -218,6 +218,9 @@ export const createRaceCreateHandler = (
       if (body && "runs" in body && body.runs !== undefined) {
         runs = parseRunsUpdate(body.runs, { from, until, timeZone });
       }
+      if (competition === "sprint" && (startType === "mass" || runs?.length)) {
+        throw new ValidationError("Sprint uses an individual prologue and separate heats");
+      }
       if (competition === "ideal" && (!runs || runs.length < 2)) {
         throw new ValidationError(
           "Ideal-time races require at least 2 configured runs",

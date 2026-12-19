@@ -472,6 +472,12 @@ async function runConformance(factory: BackendFactory) {
     await storage.savePollCheckpoint(cp);
     assertEquals(await storage.getPollCheckpoint(876200564), cp);
 
+    const scoped = { ...cp, latestServerTimeStamp: "2025-12-13T11:07:33", publicationPending: true };
+    await storage.savePollCheckpoint(scoped, "race_a");
+    assertEquals(await storage.getPollCheckpoint(cp.serial, "race_a"), scoped);
+    assertEquals(await storage.getPollCheckpoint(cp.serial, "race_b"), null);
+    assertEquals(await storage.getPollCheckpoint(cp.serial), cp);
+
     // 6. Signals + Cursor + watchRace
     assertEquals(await storage.getRaceSignalCursor("race_a"), 0);
 
@@ -495,6 +501,7 @@ async function runConformance(factory: BackendFactory) {
       tag: "4343596",
       ns: 1765622100000000000n,
       seq: 1988n,
+      elapsedNs: 1_234_567_000_000n,
     };
     assertEquals(await storage.saveRaceTagSignal(ts1), { inserted: true });
     assertEquals(await storage.saveRaceTagSignal(ts1), { inserted: false });
@@ -503,6 +510,7 @@ async function runConformance(factory: BackendFactory) {
     const tagSignals = await storage.listRaceTagSignals("race_a", "4343596");
     assertEquals(tagSignals, [ts1]);
     assertEquals(typeof tagSignals[0].seq, "bigint");
+    assertEquals(typeof tagSignals[0].elapsedNs, "bigint");
     assertEquals(await storage.listRaceTagSignals("race_a", "9999"), []);
 
     const gs1: GateSignal & { raceId: string } = {

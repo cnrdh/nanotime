@@ -18,15 +18,17 @@ Usage:
 
 Commands (all default to --env=local; pass --env=production for Cloudflare D1/R2/Worker):
   nt dev [opts]                         Start local dev servers (Node API + Vite app, or --cf)
+  nt race repair <command>             Plan, simulate, apply or rollback reviewed local timing repairs
   nt race list [--env=production]       List races (local SQLite, or production D1)
   nt race config <id> [--env=production] Get/set race config via JSON (--json, --get, --set, --schema)
   nt race delete <id> [--env=production] Permanently delete a race (local SQLite, + D1/R2 in prod)
   nt org <subcommand> [--env=production] Manage orgs & operators (list | create | add-operator | remove-operator)
   nt emit poll [--env=production]       Poll Emit API into local SQLite, or trigger Worker in prod
-  nt emit discover <race-id> [opts]     Watch emittiming.cloudapp.net live passes vs startlist tags
+  nt emit discover <race-id> [opts]     Discover stations from startlist tags or planned starts
   nt wrangler <args...>                 Run Wrangler with repo-local XDG_CONFIG_HOME (.wrangler/xdg)
   nt flag [--env=production] [opts]     Get or set athlete flags (DNS/DNF/DSQ/LPD/FIN)
   nt dnf [race-id] [--env=production]   Find highly likely DNF athletes (started/splits, no finish)
+  nt tag racing-chips <race-id>         Discover racing chips and identify their bearers
   nt tag find-from-startgate <race-id>  Suggest likely chips for athletes without reads (from start-gate timing)
   nt prune [--delete --env=production]  Preview & delete out-of-range signals/raw incidents
   nt r2 seed [--env=production]         Seed per-race snapshots to local dir/R2, or EU R2 in prod
@@ -76,6 +78,7 @@ const resolveRoute = (argv: string[]): Route | null => {
         rest: [sub, ...tail].filter((x): x is string => x !== undefined),
       };
     case "race":
+      if (sub === "repair") return { script: resolve(cliDir, "repair_race.ts"), cwd: repoRoot, envFile: true, rest: tail };
       if (sub === "list") {
         return {
           script: resolve(cliDir, "race_list.ts"),
@@ -164,6 +167,7 @@ const resolveRoute = (argv: string[]): Route | null => {
         rest: [sub, ...tail].filter((x): x is string => x !== undefined),
       };
     case "tag":
+      if (sub === "racing-chips") return { script: resolve(cliDir, "racing_chips.ts"), cwd: repoRoot, rest: tail };
       if (sub === "find-from-startgate") {
         return {
           script: resolve(cliDir, "suggest_chips.ts"),
@@ -172,7 +176,7 @@ const resolveRoute = (argv: string[]): Route | null => {
         };
       }
       throw new Error(
-        `Unknown tag subcommand: ${sub ?? "(none)"}. Try: nt tag find-from-startgate <race-id> --help`,
+        `Unknown tag subcommand: ${sub ?? "(none)"}. Try: nt tag find-from-startgate <race-id> --help | nt tag racing-chips --help`,
       );
     case "prune":
       return {

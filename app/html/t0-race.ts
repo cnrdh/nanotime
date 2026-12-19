@@ -22,7 +22,7 @@ import {
   type T0RaceContext,
 } from "../html/context.ts";
 import { t } from "../helpers/language.ts";
-import { parseGeoFilter, serializeGeoFilter } from "../helpers/geo_filter.ts";
+import { loadClubPlaceIndex, parseGeoFilter, serializeGeoFilter, type GeoOrgIndex } from "../helpers/geo_filter.ts";
 import { publicOrigin, racePublicHref } from "../helpers/links.ts";
 import { canEditRace } from "../helpers/race_auth.ts";
 import { t0Icon } from "./icon.ts";
@@ -216,6 +216,8 @@ export class T0Race extends LitElement {
   @state()
   accessor #debugEnabled = true;
 
+  #debugImportStarted = false;
+
   @state()
   accessor #loading = true;
 
@@ -236,6 +238,7 @@ export class T0Race extends LitElement {
   accessor #infoDialog!: HTMLDialogElement;
 
   #machine: RaceStateMachine | null = null;
+  #geoIndex?: GeoOrgIndex;
   #unsubscribeMachine: (() => void) | null = null;
   #savedDocumentTitle: string | null = null;
   #printMql: MediaQueryList | null = null;
@@ -266,6 +269,7 @@ export class T0Race extends LitElement {
     const id = this.getAttribute("id");
     if (!id) return;
     const params = new URLSearchParams(globalThis.location?.search ?? "");
+    params.delete("heat");
     const setOrDel = (k: string, v: string) => {
       if (v) params.set(k, v);
       else params.delete(k);
@@ -276,7 +280,7 @@ export class T0Race extends LitElement {
     setOrDel("cat", this.#filters.cat);
     setOrDel("geo", serializeGeoFilter(this.#filters.geo ?? {}));
     const qs = params.toString();
-    history.replaceState(null, "", `/race/${id}/${tab}${qs ? `?${qs}` : ""}`);
+    history.replaceState(null, "", `/race/${id}/${tab}${tab === "results" && this.race.competition === "sprint" ? `/${this.getAttribute("stage") === "finals" ? "finals" : "prologue"}` : ""}${qs ? `?${qs}` : ""}`);
   }
 
   #readFiltersFromUrl() {
@@ -313,7 +317,7 @@ export class T0Race extends LitElement {
   };
 
   #handleOpenAthlete = (e: Event) => {
-    const detail = (e as CustomEvent<{ athlete?: Starter; rank?: number | null }>).detail;
+    const detail = (e as CustomEvent<{ athlete?: Starter; rank?: number | null; sprintHeatId?: string }>).detail;
     if (detail?.athlete && this.#athleteDialog) {
       const lang = this.context?.lang ?? this.lang ?? "nb";
       this.#activeAthleteId = detail.athlete.id;
@@ -322,10 +326,10 @@ export class T0Race extends LitElement {
         history.replaceState(
           null,
           "",
-          `/race/${encodeURIComponent(raceId)}/${encodeURIComponent(detail.athlete.id)}`,
+          `/race/${encodeURIComponent(raceId)}/${encodeURIComponent(detail.athlete.id)}${detail.sprintHeatId ? `?heat=${encodeURIComponent(detail.sprintHeatId)}` : ""}`,
         );
       }
-      this.#athleteDialog.open(this.race, detail.athlete, lang, detail.rank ?? null);
+      this.#athleteDialog.open(this.race, detail.athlete, lang, detail.rank ?? null, detail.sprintHeatId);
     }
   };
 
@@ -348,7 +352,7 @@ export class T0Race extends LitElement {
     if (!this.#athleteDialog) return;
     const lang = this.context?.lang ?? this.lang ?? "nb";
     this.#activeAthleteId = match.id;
-    this.#athleteDialog.open(this.race, match, lang, null);
+    this.#athleteDialog.open(this.race, match, lang, null, new URL(location.href).searchParams.get("heat"));
   }
 
   #handleNavigateFilter = (e: Event) => {
@@ -448,9 +452,10 @@ export class T0Race extends LitElement {
     else this.#handleAfterPrint();
   };
 
-  #buildMachineFetchers(operatorIdeal: boolean): RaceMachineFetchers {
-    if (operatorIdeal) {
+  #buildMachineFetchers(operatorMode: boolean): RaceMachineFetchers {
+    if (operatorMode) {
       return {
+        preferFreshManifest: true,
         fetchChunkManifest: async (raceId, afterSeq, signal) => {
           const res = await fetch(
             apiUrl(`/race/${raceId}/chunks?after=${afterSeq}&operator=1`),
@@ -516,8 +521,7 @@ export class T0Race extends LitElement {
 
   #syncOperatorChunkMode() {
     if (!this.#machine || !this.context?.auth?.loaded) return;
-    const wantOp = canEditRace(this.context.auth.user, this.#machine.race) &&
-      this.#machine.race.competition === "ideal";
+    const wantOp = canEditRace(this.context.auth.user, this.#machine.race);
     if (wantOp !== this.#operatorChunkMode) {
       this.#operatorChunkMode = wantOp;
       void this.#machine.resetAndRefresh(this.#buildMachineFetchers(wantOp));
@@ -576,6 +580,10 @@ export class T0Race extends LitElement {
 
   override async connectedCallback() {
     super.connectedCallback();
+    void loadClubPlaceIndex().then((geoIndex) => {
+      this.#geoIndex = geoIndex;
+      if (this.isConnected) this.race = { ...this.race, geoIndex };
+    }).catch((error) => console.warn("Unable to load club places", error));
     this.addEventListener("t0-open-athlete", this.#handleOpenAthlete);
     this.addEventListener("t0-close-athlete", this.#handleCloseAthlete);
     this.addEventListener("t0-navigate-filter", this.#handleNavigateFilter);
@@ -630,6 +638,7 @@ export class T0Race extends LitElement {
             return {
               ...machine.race,
               athletes: liveAthletes,
+              geoIndex: this.#geoIndex,
               athleteById: new Map<string, Starter>(
                 liveAthletes.map((a) => [a.id, a]),
               ),
@@ -659,8 +668,7 @@ export class T0Race extends LitElement {
 
           const opMode = Boolean(
             this.context?.auth?.loaded &&
-              canEditRace(this.context.auth.user, meta as Race) &&
-              (meta as Race).competition === "ideal",
+              canEditRace(this.context.auth.user, meta as Race),
           );
           this.#operatorChunkMode = opMode;
           machine.start(this.#buildMachineFetchers(opMode));
@@ -835,9 +843,16 @@ export class T0Race extends LitElement {
       case "timing":
         return this.#renderSetupTab(lang, canEdit, startlistOnly, "timing");
       case "debug":
+        if (!this.#debugImportStarted) {
+          this.#debugImportStarted = true;
+          void import("./t0-debug.ts").catch((err) => {
+            console.error("[t0-race] Failed to load Debug:", err);
+            this.#debugImportStarted = false;
+          });
+        }
         return html`<t0-debug></t0-debug>`;
       default:
-        return html`<t0-result></t0-result>`;
+        return html`<t0-result .sprintPage=${this.getAttribute("stage") === "finals" ? "finals" : "prologue"}></t0-result>`;
     }
   }
 

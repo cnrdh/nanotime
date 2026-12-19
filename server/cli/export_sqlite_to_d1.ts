@@ -58,8 +58,8 @@ const TABLES: TableExportSpec[] = [
   },
   {
     name: "race_tag_signals",
-    columns: ["race_id", "tag", "timer", "seq", "ns", "id", "code"],
-    textCastColumns: new Set(["seq", "ns"]),
+    columns: ["race_id", "tag", "timer", "seq", "ns", "id", "code", "elapsed_ns"],
+    textCastColumns: new Set(["seq", "ns", "elapsed_ns"]),
   },
   {
     name: "race_gate_signals",
@@ -240,8 +240,11 @@ export const exportSqliteToD1Sql = (sqlitePath: string): {
         continue;
       }
       const colsSql = table.columns.join(", ");
+      // Pre-upgrade databases have no chip counter column yet.
+      const existingColumns = new Set((db.prepare(`PRAGMA table_info(${table.name})`).all() as { name: string }[]).map(c => c.name));
+      const selectCols = table.columns.map(c => c === "elapsed_ns" && !existingColumns.has(c) ? "NULL AS elapsed_ns" : c).join(", ");
       const rows = db
-        .prepare(`SELECT ${colsSql} FROM ${table.name}`)
+        .prepare(`SELECT ${selectCols} FROM ${table.name}`)
         .all() as Array<Record<string, unknown>>;
 
       counts[table.name] = rows.length;

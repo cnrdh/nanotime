@@ -1,9 +1,12 @@
+import { filterSprintResults } from "../helpers/sprint_filter.ts";
+import { sprintResultsNav } from "./t0-sprint.ts";
+import { tagBadge, sectionTagCount, type TagReadEvidence } from "./tag_badge.ts";
 import "./sun-moon.ts";
 import { countryName } from "../helpers/country.ts";
 import { flagIcon, medalIcon } from "./badge_svg.ts";
 
 import { html, LitElement, PropertyValues } from "lit";
-import { customElement, state } from "lit/decorators.js";
+import { customElement, property, state } from "lit/decorators.js";
 import type { Race, Starter } from "t0/server/types.ts";
 import { consume } from "@lit/context";
 import {
@@ -38,7 +41,8 @@ import {
   raceResolution,
   truncateNsToResolution,
 } from "../helpers/duration.ts";
-import { isSectionActiveNow, sectionProgress } from "../helpers/active.ts";
+import { hasFinishResult, isSectionActiveNow, sectionProgress } from "../helpers/active.ts";
+import { reverseRaceSections } from "../helpers/result_order.ts";
 import { raceAthleteHref } from "../helpers/links.ts";
 import { t } from "../helpers/language.ts";
 import { t0Icon } from "./icon.ts";
@@ -48,6 +52,7 @@ import {
   compareDistance,
   raceGeoSelect,
   raceSearchBox,
+  raceCounts,
 } from "./filter_bar.ts";
 
 const INITIAL_RENDER_LIMIT = 48;
@@ -68,9 +73,6 @@ export class T0Result extends LitElement {
 
   @state()
   accessor #filter = new URLSearchParams();
-
-  @state()
-  accessor #finished = 0;
 
   @state()
   accessor times: ResultRow[] = [];
@@ -209,6 +211,7 @@ export class T0Result extends LitElement {
       const entry = timesById.get(a.id);
       return {
         ...a,
+        tagTiming: entry,
         used: entry?.used ? Temporal.Duration.from(entry.used) : null,
         clockTime: entry?.finish ?? null,
         resultStatus: a.status ?? entry?.status ?? null,
@@ -348,6 +351,7 @@ export class T0Result extends LitElement {
         withSelectedTime as unknown as Starter[],
       ) as Map<string, ResultRow[]>;
     }
+    this.#results = reverseRaceSections(this.#results, this.race);
     const resolution = raceResolution(this.race);
     for (const list of this.#results.values()) {
       let prevBucket: bigint | null = null;
@@ -370,7 +374,6 @@ export class T0Result extends LitElement {
         prevRank = rank;
       }
     }
-    this.#finished = withSelectedTime.filter((t) => t.used).length;
     if (triggerUpdate) {
       this.#resetRenderLimit();
       this.requestUpdate();
@@ -437,15 +440,44 @@ export class T0Result extends LitElement {
     this.requestUpdate();
   }
 
+  @property()
+  accessor sprintPage: "prologue" | "finals" = "prologue";
+
   override render() {
     const lang = this.context?.lang ?? "nb";
+    const sprintSwitch = this.race?.competition === "sprint"
+      ? sprintResultsNav(this.race.id!, this.sprintPage, lang) : null;
+    const sprintFinals = this.race?.competition === "sprint" && this.sprintPage === "finals";
+    const sprintClasses = sprintFinals ? filterSprintResults(
+      this.race.machine?.getSprintResults()?.classes ?? [], this.race.athletes ?? [],
+      this.race.filters, this.race.geoIndex, this.#topN,
+    ) : [];
+    const sprintRows = sprintClasses.flatMap(c => c.heats.flatMap(h => h.rows));
+
     if (this.race?.competition === "ideal") {
       return this.#renderIdealView(lang);
     }
-    const shownRacers = [...(this.#results ?? [])].reduce(
-      (sum, [, list]) => sum + list.length,
-      0,
+    const q = this.#query.trim().toLowerCase();
+    const geoOk = geoPredicate(this.#geo, this.race?.geoIndex);
+    const matchesQuery = (a: Starter & { resultStatus?: string | null }) => {
+      if (!geoOk(a)) return false;
+      if (!q) return true;
+      const hay = `${a.bib ?? ""} ${a.gn ?? ""} ${a.fn ?? ""} ${
+        a.club ?? ""
+      } ${a.team ?? ""} ${a.cat ?? ""} ${a.group ?? ""} ${
+        a.resultStatus ?? ""
+      } ${a.status ?? ""}`.toLowerCase();
+      return hay.includes(q);
+    };
+    const countRows = this.times.length > 0 ? this.times : this.race?.athletes ?? [];
+    const countedAthletes = sprintFinals ? [...new Map(sprintRows.map(r => [r.athlete.id, r.athlete])).values()] : countRows.filter(a =>
+      (!this.#genderFilter || a.gender === this.#genderFilter) &&
+      (!this.#selectedGroup || (a.group ?? "") === this.#selectedGroup) &&
+      (this.#groupBy !== "cat" || !this.#selectedCat || a.cat === this.#selectedCat) &&
+      matchesQuery(a)
     );
+    const counts = raceCounts(this.race, lang, countedAthletes, sprintFinals
+      ? new Set(sprintRows.filter(r => r.status === "FIN").map(r => r.athlete.id)).size : undefined);
 
     const stationNames = new Set<string>();
     for (const g of this.race?.groups ?? []) {
@@ -466,14 +498,14 @@ export class T0Result extends LitElement {
     const distanceTimes = this.#selectedGroup
       ? genderTimes.filter((t) => (t.group ?? "") === this.#selectedGroup)
       : genderTimes;
-    const hasResult = (t: ResultRow) => Boolean(t.used);
+    const hasResult = hasFinishResult;
     const anyFinisher = sourceRows.some(hasResult);
     // Class / distance selectors only offer entries with >0 skiers in goal
     // (the current selection is always kept so it can be cleared).
     const visibleGroups = new Map(
       [...byGroup(
         genderTimes.filter((t) =>
-          hasResult(t) || (this.#selectedGroup !== "" &&
+          sprintFinals || hasResult(t) || (this.#selectedGroup !== "" &&
             (t.group ?? "") === this.#selectedGroup)
         ),
       )].map(([g, c]) => [
@@ -484,16 +516,16 @@ export class T0Result extends LitElement {
     const visibleCatGroups = new Map(
       [...byGroup(
         distanceTimes.filter((t) =>
-          hasResult(t) || (this.#selectedCat !== "" && t.cat === this.#selectedCat)
+          sprintFinals || hasResult(t) || (this.#selectedCat !== "" && t.cat === this.#selectedCat)
         ),
       )].map(([g, c]) => [
         g,
         new Set(c.map(({ cat }) => cat)),
       ]),
     );
-    const allCats = [...visibleCatGroups]
-      .flatMap(([, cs]) => [...cs])
-      .sort(compareClassByAge);
+    const allCats = [...new Set(
+      [...visibleCatGroups.values()].flatMap((cs) => [...cs]),
+    )].sort(compareClassByAge);
     const allGroupKeys = [...visibleGroups.keys()].sort(compareDistance);
 
     const activeByCat = new Map<string, boolean>();
@@ -529,7 +561,7 @@ export class T0Result extends LitElement {
     }
     if (this.#selectedGroup) activeFilters.push(this.#selectedGroup);
     if (this.#selectedCat) activeFilters.push(this.#selectedCat);
-    if (this.#selectedStation) {
+    if (!sprintFinals && this.#selectedStation) {
       activeFilters.push(
         this.#selectedStation === "__all__"
           ? t("common.allStations", lang)
@@ -545,6 +577,7 @@ export class T0Result extends LitElement {
         placeholder: t("search.racersPlaceholder", lang),
         activeFilters,
         filtersOpen: this.#filtersOpen,
+        counts,
         lang,
         onInput: (v) => {
           this.#query = v;
@@ -557,28 +590,16 @@ export class T0Result extends LitElement {
         },
       })}
 
-      ${raceGeoSelect({
-        athletes: this.race?.athletes ?? [],
-        geo: this.#geo,
-        lang,
-        onChange: (geo) => {
-          this.#geo = geo;
-        },
-      })}
-
       ${this.#filtersOpen
         ? html`
           <div class="t0-facet-bar">
             <div class="t0-facet-groups">
+              ${sprintSwitch}
               <!-- Gender facet -->
               <span class="t0-facet-group" role="group" aria-label="${t(
                 "common.gender",
                 lang,
               )}">
-                <span class="t0-facet-icon" title="${t("common.gender", lang)}">
-                  ${t0Icon("users")}
-                  <span class="t0-facet-count mono">${shownRacers}</span>
-                </span>
                 <button
                   type="button"
                   class="t0-chip"
@@ -684,7 +705,7 @@ export class T0Result extends LitElement {
                 : null}
 
               <!-- Station selector (only if race has intermediate splits) -->
-              ${splitStations.length > 0
+              ${!sprintFinals && splitStations.length > 0
                 ? html`
                   <span class="t0-facet-group">
                     <span class="t0-facet-icon" title="${t(
@@ -733,19 +754,22 @@ export class T0Result extends LitElement {
                       <option value="">
                         ${t("common.allClasses", lang)}
                       </option>
-                      ${[...visibleCatGroups].map(([g, cs]) =>
-                        html`
-                          <optgroup label="${g}">
-                            ${[...cs].map((c) =>
-                              html`<option value="${c}">${c}</option>`
-                            )}
-                          </optgroup>
-                        `
+                      ${allCats.map((c) =>
+                        html`<option value="${c}">${c}</option>`
                       )}
                     </select>
                   </span>
                 `
                 : null}
+              ${raceGeoSelect({
+                athletes: this.race?.athletes ?? [],
+                geo: this.#geo,
+                index: this.race?.geoIndex,
+                lang,
+                onChange: (geo) => {
+                  this.#geo = geo;
+                },
+              })}
             </div>
 
             <button
@@ -803,9 +827,14 @@ export class T0Result extends LitElement {
             `
             : null}
         `
+        : sprintSwitch
+        ? html`<div class="t0-facet-bar"><div class="t0-facet-groups">${sprintSwitch}</div></div>`
         : html`<div style="margin-bottom: 0.75rem;"></div>`}
-
       ${(() => {
+        if (sprintFinals) {
+          this.#pendingMoreRows = false;
+          return html`<t0-sprint .visibleClasses=${sprintClasses}></t0-sprint>`;
+        }
         if (this.race?.machine && !this.race.machine.hydrated) {
           this.#pendingMoreRows = false;
           return html`
@@ -818,18 +847,6 @@ export class T0Result extends LitElement {
             </div>
           `;
         }
-        const q = this.#query.trim().toLowerCase();
-        const geoOk = geoPredicate(this.#geo);
-        const matchesQuery = (a: ResultRow) => {
-          if (!geoOk(a)) return false;
-          if (!q) return true;
-          const hay = `${a.bib ?? ""} ${a.gn ?? ""} ${a.fn ?? ""} ${
-            a.club ?? ""
-          } ${a.team ?? ""} ${a.cat ?? ""} ${a.group ?? ""} ${
-            a.resultStatus ?? ""
-          } ${a.status ?? ""}`.toLowerCase();
-          return hay.includes(q);
-        };
         let renderedRows = 0;
         let hasMoreRows = false;
         const limit = this.#renderLimit;
@@ -891,14 +908,13 @@ export class T0Result extends LitElement {
                     : athletes.at(0)?.group ?? ""}"
                 ></t0-header>
                 <span class="t0-section-count text-xs text-muted-foreground mono">
-                  ${t0Icon("users", { style: "font-size: 0.85rem;" })}
+                  ${t0Icon("category", { style: "font-size: 0.85rem;" })}
                   <span
-                    title="${progress.finished < progress.started
-                      ? `${progress.finished} / ${progress.started}`
-                      : String(progress.finished)}"
+                    title="${t("common.finishers", lang)}: ${progress.finished} · ${t("common.started", lang)}: ${progress.started}"
                   >${progress.finished < progress.started
                     ? `${progress.finished}/${progress.started}`
                     : progress.finished}</span>
+                  ${sectionTagCount(visibleRows, lang)}
                 </span>
               </div>
               ${this.#selectedStation === "__all__"
@@ -1046,7 +1062,7 @@ export class T0Result extends LitElement {
 
     const q = this.#query.trim().toLowerCase();
     let filtered = ranked.filter(({ athlete }) =>
-      geoPredicate(this.#geo)(athlete)
+      geoPredicate(this.#geo, this.race?.geoIndex)(athlete)
     );
     if (q) {
       filtered = filtered.filter(({ athlete }) => {
@@ -1086,6 +1102,7 @@ export class T0Result extends LitElement {
   }
 
   #renderIdealView(lang: string) {
+    const counts = raceCounts(this.race, lang);
     const machine = this.race?.machine;
     const isHydrating = Boolean(machine && !machine.hydrated);
     const groups = machine
@@ -1111,6 +1128,7 @@ export class T0Result extends LitElement {
         placeholder: t("search.racersPlaceholder", lang),
         activeFilters,
         filtersOpen: this.#filtersOpen,
+        counts,
         lang,
         onInput: (v) => {
           this.#query = v;
@@ -1120,15 +1138,6 @@ export class T0Result extends LitElement {
         },
         onToggleFilters: () => {
           this.#filtersOpen = !this.#filtersOpen;
-        },
-      })}
-
-      ${raceGeoSelect({
-        athletes: this.race?.athletes ?? [],
-        geo: this.#geo,
-        lang,
-        onChange: (geo) => {
-          this.#geo = geo;
         },
       })}
 
@@ -1167,6 +1176,15 @@ export class T0Result extends LitElement {
                   ${chipCheck(this.#topN === 6)}
                 </button>
               </span>
+              ${raceGeoSelect({
+                athletes: this.race?.athletes ?? [],
+                geo: this.#geo,
+                index: this.race?.geoIndex,
+                lang,
+                onChange: (geo) => {
+                  this.#geo = geo;
+                },
+              })}
             </div>
 
             <button
@@ -1278,11 +1296,12 @@ interface TimeEntry {
     name: string;
     role?: string;
     elapsed?: string | null;
-    pass?: { z?: string };
+    pass?: { z?: string; tag?: string };
   }[];
 }
 
 interface ResultRow extends Starter {
+  tagTiming?: TagReadEvidence;
   used: Temporal.Duration | null;
   rank?: number | null;
   clockTime?: string | null;
@@ -1294,7 +1313,7 @@ interface ResultRow extends Starter {
     name: string;
     role?: string;
     elapsed?: string | null;
-    pass?: { z?: string };
+    pass?: { z?: string; tag?: string };
   }[];
 }
 
@@ -1454,7 +1473,6 @@ const idealCardRow = (
   raceId?: string,
 ) => {
   const { athlete, ideal, rank, finishFormatted, runsFormatted } = item;
-  const tag = athlete.tag1 || athlete.tags?.[0] || "";
   const rankDisplay = rank >= 1 && rank <= 3
     ? medalIcon(rank)
     : String(rank);
@@ -1481,7 +1499,7 @@ const idealCardRow = (
             style="text-decoration: none; color: inherit;"
             @click="${(e: MouseEvent) =>
               handleAthleteLinkClick(e, athlete, rank)}"
-          >${athlete.gn ?? ""} ${athlete.fn ?? ""}</a>
+          >${athlete.gn ?? ""} <span class="font-bold">${athlete.fn ?? ""}</span></a>
         </span>
         <span class="text-xs sm:text-sm text-muted-foreground t0-ideal-card-meta">
           ${athlete.bib !== undefined
@@ -1491,9 +1509,7 @@ const idealCardRow = (
               </span>
             `
             : null}
-          ${tag
-            ? html`<span class="mono" title="${t("ideal.colTag", lang)}">#${tag}</span>`
-            : null}
+          ${tagBadge(athlete, lang, item.entry)}
           ${clubText
             ? html`<span>${athlete.country ? flagIcon(athlete.country) : null} ${clubText}</span>`
             : null}
@@ -1514,7 +1530,6 @@ const idealTableRow = (
   raceId?: string,
 ) => {
   const { athlete, ideal, rank, finishFormatted, runsFormatted } = item;
-  const tag = athlete.tag1 || athlete.tags?.[0] || "";
   return html`
     <tr
       class="t0-table-row"
@@ -1544,7 +1559,7 @@ const idealTableRow = (
           style="text-decoration: none; color: inherit;"
           @click="${(e: MouseEvent) =>
             handleAthleteLinkClick(e, athlete, rank)}"
-        >${athlete.gn ?? ""} ${athlete.fn ?? ""}</a>
+        >${athlete.gn ?? ""} <span class="font-bold">${athlete.fn ?? ""}</span></a>
       </td>
       <td
         class="mono t0-col-num t0-col-nowrap"
@@ -1557,7 +1572,7 @@ const idealTableRow = (
         class="mono t0-col-num t0-col-nowrap text-muted-foreground"
         style="font-variant-numeric: tabular-nums;"
       >
-        ${tag}
+        ${tagBadge(athlete, lang, item.entry)}
       </td>
       <td
         class="mono t0-col-num t0-col-nowrap text-muted-foreground"
@@ -1645,10 +1660,10 @@ const resultRow = (
             row,
           )}" style="text-decoration: none; color: inherit;"
             @click="${(e: MouseEvent) =>
-              handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} ${fn ?? ""}</a>
+              handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} <span class="font-bold">${fn ?? ""}</span></a>
         </span>
         <span class="text-xs sm:text-sm text-muted-foreground"
-          style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: center; gap: 0.45rem;">
+          style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.45rem;">
           ${bib !== undefined
             ? html`
               <span class="t0-bib-badge mono"
@@ -1658,6 +1673,7 @@ const resultRow = (
           <span>${country ? flagIcon(country) : null} ${clubText ||
             (country ? countryName(country, lang) : "")}</span>
           ${showCat && cat ? html`<span>${cat}</span>` : null}
+          ${tagBadge(row, lang, row.tagTiming)}
         </span>
       </div>
       <div
@@ -1756,12 +1772,12 @@ const resultCompactRow = (
             row,
           )}" style="text-decoration: none; color: inherit;" @click="${(
             e: MouseEvent,
-          ) => handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} ${fn ??
-            ""}</a>
+          ) => handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} <span class="font-bold">${fn ?? ""}</span></a>
           ${showCat && cat
             ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
             : null}
         </span>
+        ${tagBadge(row, lang, row.tagTiming)}
       </td>
       <td class="t0-compact-club text-xs text-muted-foreground">
         ${country ? flagIcon(country) : null} ${clubText ||
@@ -2030,12 +2046,12 @@ const renderAllStationsTable = ({
                       )}" style="text-decoration: none; color: inherit;" @click="${(
                         e: MouseEvent,
                       ) => handleAthleteLinkClick(e, row, rank)}">${gn ??
-                        ""} ${fn ?? ""}</a>
+                        ""} <span class="font-bold">${fn ?? ""}</span></a>
                       ${showCat && cat
                         ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
                         : null}
                     </span>
-                    <span class="t0-splits-athlete-sub text-xs text-muted-foreground" style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: center; gap: 0.4rem;">
+                    <span class="t0-splits-athlete-sub text-xs text-muted-foreground" style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.4rem;">
                       ${!compact && bib !== undefined
                         ? html`
                           <span class="t0-bib-badge mono"
@@ -2047,6 +2063,7 @@ const renderAllStationsTable = ({
                         : null}
                       <span>${country ? flagIcon(country) : null} ${clubText ||
                         (country ? countryName(country, lang) : "")}</span>
+                      ${tagBadge(row, lang, row.tagTiming)}
                     </span>
                   </div>
                 </td>

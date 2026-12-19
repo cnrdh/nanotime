@@ -121,14 +121,14 @@ export class DualStorage implements StorageBackend {
     return this.#primary.listIncidentsOfDay(params);
   }
 
-  getPollCheckpoint(serial: number): Promise<PollCheckpoint | null> {
-    return this.#primary.getPollCheckpoint(serial);
+  getPollCheckpoint(serial: number, scope?: string): Promise<PollCheckpoint | null> {
+    return this.#primary.getPollCheckpoint(serial, scope);
   }
 
-  async savePollCheckpoint(checkpoint: PollCheckpoint): Promise<void> {
+  async savePollCheckpoint(checkpoint: PollCheckpoint, scope?: string): Promise<void> {
     await Promise.all([
-      this.#primary.savePollCheckpoint(checkpoint),
-      this.#secondary.savePollCheckpoint(checkpoint),
+      this.#primary.savePollCheckpoint(checkpoint, scope),
+      this.#secondary.savePollCheckpoint(checkpoint, scope),
     ]);
   }
 

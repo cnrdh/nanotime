@@ -3,6 +3,9 @@ import "../helpers/temporal_polyfill.ts";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ndjson } from "../helpers/json.ts";
+import { runStartDiscover } from "./emit_discover_starts.ts";
+import { reduceRaceState } from "../timing/reduce_race.ts";
+import { parseTimeSignal } from "../timing/signal_event.ts";
 import {
   EMITTIMING_BASE_URL,
   emitTimingRowToIncident,
@@ -12,6 +15,7 @@ import {
   fetchEmitTimingTags,
 } from "../ingest/emit/emittiming_live.ts";
 import { emitBaseV1 } from "../ingest/emit/incidents_api.ts";
+import { DEFAULT_EMIT_OVERLAP_MS, raceEmitPollScope } from "../ingest/emit/time_cursor.ts";
 import {
   type EmitTransport,
   FetchEmitTransport,
@@ -51,13 +55,20 @@ Watch live Emit passes on emittiming.cloudapp.net and match them against a race
 startlist's emiTag numbers (or explicit --tags) to discover active Emit station
 serials (Y) and post codes (C), guess split-point assignments, and optionally
 ingest passes from BOTH HTML (emittiming.cloudapp.net) and the Emit API
-(api.emit.se) in real time.
+(api.emit.se) in real time. With an incomplete tag list, also use planned starts:
+probe advertised stations, match at least five distinct starts within +/-3s
+(75% agreement), then trace shared tags in the same reset cycle. No athlete tag
+assignments are made. Start discovery uses the race date; advertised stations
+are scanned every 30s, with --poll updating matched stations at --interval.
+Gate-only matches are reported as candidates, not automatically attached.
 
 Options:
-  --race, --race-id <id>   Race ID whose startlist tags to match (or positional)
+  --race, --race-id <id>   Race ID whose startlist to match (or positional)
+  --match-starts          Use planned-start discovery even when tags exist
   --tags <t1,t2,...>       Extra or standalone emiTag numbers (repeatable)
   --serials <y1,y2,...>    Limit polling/filtering to specific station serials
-  --since <YYYY-MM-DD>     Only match passes on/after this date (default: today)
+  --since <YYYY-MM-DD>     Only match passes on/after this date (default: today;
+                           race start date in planned-start mode)
   --all-dates              Disable --since date filter (show historical matches)
   --query-tags             Send POST N=... filter to tags.php (best for <=50 tags;
                            auto-enabled for standalone --tags <=50)
@@ -67,7 +78,8 @@ Options:
   --no-status              Skip fetching status.php online station metadata
   --attach                 Immediately attach discovered Emit stations (via Emit
                            API) to local race.timers and map splits in race.groups
-  --ingest                 Ingest matched HTML tags.php passes into local storage
+  --ingest                 Ingest matched passes into local storage (Emit API
+                           records in planned-start mode)
   --poll                   Automatically poll api.emit.se for each discovered station
   --match-start-gate       Match BP start-gate pulses while --poll is active
   --live                   All-in-one: --attach --ingest --poll --match-start-gate
@@ -99,6 +111,7 @@ export interface EmitDiscoverOpts {
   ingest: boolean;
   poll: boolean;
   matchStartGate: boolean;
+  matchStarts?: boolean;
   baseUrl: string;
   env: CliEnv;
   sqlite: string;
@@ -190,6 +203,9 @@ export const parseEmitDiscoverArgs = (argv: string[]): EmitDiscoverOpts => {
         opts.since = val.slice(0, 10);
         break;
       }
+      case "--match-starts":
+        opts.matchStarts = true;
+        break;
       case "--all-dates":
         opts.allDates = true;
         break;
@@ -288,6 +304,7 @@ export const parseEmitDiscoverArgs = (argv: string[]): EmitDiscoverOpts => {
   if (!opts.raceId && opts.tags.length === 0) {
     throw new Error("Provide a --race <id> and/or --tags <t1,t2,...>");
   }
+  if (opts.matchStarts && !opts.raceId) throw new Error("--match-starts requires a race ID");
   const mutatesLocalRace = opts.attach || opts.ingest || opts.poll;
   if (mutatesLocalRace && !opts.raceId) {
     throw new Error("--attach / --ingest / --poll / --live requires --race <id>");
@@ -327,6 +344,7 @@ export interface DiscoveredStation {
   tagsToday?: number;
   firmware?: string;
   samples: string[];
+  evidence?: { basis: string; matches: number; considered?: number };
 }
 
 export interface EmitDiscoverSummary {
@@ -342,6 +360,11 @@ export interface EmitDiscoverSummary {
   apiGateSignalsInserted: number;
   apiPolledSerials: number[];
   stations: DiscoveredStation[];
+  startDiscovery?: {
+    scheduledStarts: number; ambiguousStarts: number; scannedStations: number;
+    incompleteStations: number[]; errors: string[];
+    candidates: { serial: number; matches: number; considered: number; reason: string }[];
+  };
 }
 
 export interface EmitDiscoverDeps {
@@ -425,7 +448,10 @@ const loadRaceAndStarters = async (
       opts.d1,
       `SELECT data FROM race_athletes WHERE race_id = '${safeId}';`,
     );
-    const starters = athleteRows.map((r) => JSON.parse(r.data) as Starter);
+    const initialStarters = athleteRows.map((r) => JSON.parse(r.data) as Starter);
+    const eventRows = queryRemoteD1<{ data: string }>(opts.d1, `SELECT data FROM race_events WHERE race_id = '${safeId}';`);
+    const events = eventRows.map(row => parseTimeSignal(JSON.parse(row.data)));
+    const { athletes: starters } = reduceRaceState({ race, initialStarters, events, includeLiveEvents: false });
     return { race, starters, ownsStorage: false };
   }
 
@@ -436,7 +462,11 @@ const loadRaceAndStarters = async (
     if (!race) {
       throw new Error(`Race not found: ${opts.raceId}`);
     }
-    const starters = await storage.listRaceAthletes(opts.raceId);
+    const [initialStarters, events] = await Promise.all([
+      storage.listRaceAthletes(opts.raceId), storage.listRaceEvents(opts.raceId),
+    ]);
+    // Operator tag edits are immutable events, not edits to the imported startlist.
+    const { athletes: starters } = reduceRaceState({ race, initialStarters, events, includeLiveEvents: false });
     return { race, starters, storage, ownsStorage };
   } catch (err) {
     if (ownsStorage) await storage.close();
@@ -572,6 +602,10 @@ export const runEmitDiscover = async (
       if (!tagMap.has(tag)) {
         tagMap.set(tag, { tag, name: `tag ${tag}` });
       }
+    }
+
+    if (currentRace && (tagMap.size === 0 || startersWithTags < starters.length || opts.matchStarts)) {
+      return await runStartDiscover(opts, deps, currentRace, starters, storage);
     }
 
     if (tagMap.size === 0) {
@@ -732,6 +766,10 @@ export const runEmitDiscover = async (
       if (!opts.poll || !currentRace || !storage) return;
       if (polledSerials.has(serial)) return;
       polledSerials.add(serial);
+      const from = raceMinDate ?? Temporal.ZonedDateTime.from(String(currentRace.active.from))
+        .withTimeZone(timeZone).toPlainDate().toString();
+      const until = Temporal.ZonedDateTime.from(String(currentRace.active.until))
+        .withTimeZone(timeZone).toPlainDate().toString();
 
       const pollOnceOnly = opts.once || maxPolls !== undefined;
       if (!opts.asJson) {
@@ -742,7 +780,10 @@ export const runEmitDiscover = async (
         serial,
         storage,
         transport: emitTransport,
-        from: raceMinDate,
+        from, maxDate: until,
+        checkpointScope: raceEmitPollScope(currentRace.id, from, until),
+        saveCheckpoint: true, resumeFromCheckpoint: true,
+        timeOverlapMs: DEFAULT_EMIT_OVERLAP_MS,
         once: pollOnceOnly,
         initialWaitMs: Math.max(500, opts.intervalMs),
         maxWaitMs: Math.max(5000, opts.intervalMs * 4),

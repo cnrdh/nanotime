@@ -192,6 +192,19 @@ export const extractCats = (eq: EqEventInput): Category[] => {
     );
 };
 
+/** Do not silently turn a race with an unsupported finish feed into a split-only race. */
+export function eqStationWarnings(eq: EqEventInput): string[] {
+  return Object.values(eq.Stasjoner ?? {}).flatMap(station => {
+    if (!station || extractSerialCodesFromStation(station).length) return [];
+    const finishes = Object.values(station.StasjonsOppsett ?? {}).filter(n => n?.Er_stopp);
+    if (!finishes.length) return [];
+    const aliases = [...new Set([station.Alias, ...(station.Aliases ?? []).map(a => a?.Value)]
+      .filter((s): s is string => typeof s === "string" && !!s.trim()).map(s => s.trim()))];
+    const name = station.Navn?.trim() || finishes[0].Navn?.trim() || "Finish";
+    return [`EQ finish station "${name}" (${aliases.join(", ") || "no alias"}) has no supported Emit serial+code mapping. Its finish readings are not imported; polling intermediate stations cannot produce finish results.`];
+  });
+}
+
 export const extractTimerStations = (eq: EqEventInput): EmitStation[] => {
   const seen = new Set<string>();
   const result: EmitStation[] = [];

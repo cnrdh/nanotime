@@ -13,7 +13,8 @@ import {
 } from "../storage/r2_snapshots.ts";
 import type { RaceResultRecord, StorageBackend } from "../storage/types.ts";
 import type { Race, Starter, StarterStatusFlag } from "../types.ts";
-import { computeAthleteResult } from "../timing/engine.ts";
+import { computeAthleteResult, resolveStartNs } from "../timing/engine.ts";
+import { reduceRaceStateFromStorage } from "../timing/reduce_race.ts";
 import { findTodaysActiveRaces } from "./poll_race.ts";
 import {
   applyEnvSelection,
@@ -393,7 +394,15 @@ const recomputeAndSave = async (
   for (const tag of new Set(athlete.tags ?? [])) {
     signals.push(...(await storage.listRaceTagSignals(race.id, String(tag))));
   }
-  const result = computeAthleteResult({ race, athlete, signals });
+  // Clearing a flag must preserve the official late-start basis, including
+  // explicit jury overrides. The cached Starter.start alone has no provenance.
+  const lateStartState = athlete.start != null && resolveStartNs(race, athlete, "gate").startSource === "planned"
+    ? await reduceRaceStateFromStorage(race, storage, { includeLiveEvents: false })
+    : null;
+  const result = computeAthleteResult({
+    race, athlete, signals,
+    startSignalSource: lateStartState?.startSignalByAthleteId.get(athlete.id)?.source,
+  });
   await storage.saveRaceResult(result);
   return result;
 };

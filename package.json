@@ -30,7 +30,8 @@
     "poll": "npm --workspace server run poll --",
     "poll:remote": "node --env-file-if-exists=.env server/cli/trigger_remote_poll.ts",
     "verify": "npm --workspace server run verify --",
-    "flag": "npm --workspace server run flag --"
+    "flag": "npm --workspace server run flag --",
+    "preview": "npm run build && node --env-file-if-exists=.env server/cli/dev.ts --preview"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260401.0",

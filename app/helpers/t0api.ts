@@ -257,7 +257,12 @@ export const prefetchRaceData = (id: string, includeTimes = false) => {
       prefetchSignalChunks(id, race?.signalChunks);
     }).catch(() => {});
   }
-  if (!entry.startlist) entry.startlist = getStartlist(id);
+  if (!entry.startlist) {
+    entry.startlist = getStartlist(id);
+    // The page may still be downloading when a prefetched request fails.
+    // Keep the rejection for its consumer without an unhandled-rejection event.
+    void entry.startlist.catch(() => {});
+  }
   if (includeTimes && !entry.times) entry.times = getNdjson(`/times/${id}`);
   racePrefetch.set(id, entry);
 };

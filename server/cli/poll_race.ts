@@ -1,3 +1,4 @@
+import { DEFAULT_EMIT_OVERLAP_MS, raceEmitPollScope } from "../ingest/emit/time_cursor.ts";
 import "../helpers/temporal_polyfill.ts";
 import { pathToFileURL } from "node:url";
 import { emitBaseV1 } from "../ingest/emit/incidents_api.ts";
@@ -18,6 +19,7 @@ import {
   buildTagBearerLookup,
   emitTimerSerials,
   processIncidentIntoSignals,
+  recomputeRaceResults,
 } from "../timing/engine.ts";
 import { matchStartGateSignalsBatch } from "../timing/start_gate.ts";
 import type { EmitStation, Race } from "../types.ts";
@@ -143,16 +145,17 @@ const readEnvDefault = (): Record<string, string | undefined> => {
 };
 
 export const formatPollCliHelp = (): string =>
-  `T0 Standalone Emit Polling Runner
+  `nt emit poll — Incremental Emit timing polling
 
 Usage:
-  node cli/poll_race.ts [options]
+  nt emit poll [race-id] [options]
+  nt poll [race-id] [options]
 
 Options:
   --race-id <id>               Race ID (env: T0_RACE_ID)
   --eq-event <id>              EQ Timing event ID to ingest metadata first (env: T0_EQ_EVENT_ID)
   --emit-serial <serial,...>   Emit station serial(s), repeatable or comma-separated (env: T0_EMIT_SERIAL)
-  --from <MinDate|URL>         Initial Emit MinDate or URL (env: T0_EMIT_FROM)
+  --from <YYYYMMDDHHMMSS|URL> Replay from this Emit server time (ISO also accepted; env: T0_EMIT_FROM)
   --timezone <iana>            IANA time zone (default: Europe/Oslo, env: T0_TIMEZONE)
   --storage <kind>             Storage backend: sqlite | memory | deno-kv | both (default: sqlite, env: T0_STORAGE)
   --kv-path <path>             Deno KV database path (env: T0_KV_PATH)
@@ -222,6 +225,14 @@ export const parsePollCliConfig = (
     return { val: next, nextIdx: idx + 1 };
   };
 
+  let cliRaceId: string | undefined;
+  const setRaceId = (value: string) => {
+    const id = value.trim();
+    if (!id || id.startsWith("-")) throw new Error("Missing race ID");
+    if (cliRaceId !== undefined && cliRaceId !== id) throw new Error("Provide only one race ID");
+    cliRaceId = id;
+    config.raceId = id;
+  };
   for (let i = 0; i < args.length; i++) {
     const token = args[i];
     if (token === "-h" || token === "--help") {
@@ -237,7 +248,7 @@ export const parsePollCliConfig = (
       case "--race":
       case "--race-id": {
         const { val, nextIdx } = takeValue(i, inlineVal, flag);
-        config.raceId = val.trim();
+        setRaceId(val);
         i = nextIdx;
         break;
       }
@@ -344,6 +355,7 @@ export const parsePollCliConfig = (
         break;
       }
       default:
+        if (!token.startsWith("-")) { setRaceId(token); break; }
         throw new Error(`Unknown CLI argument: "${token}"`);
     }
   }
@@ -480,6 +492,7 @@ export const runPollCli = async (
           raceId: race.id,
           starters: ingested.starters.length,
           stations: ingested.emitStations.map((s) => s.serial),
+          warnings: ingested.warnings,
           at: Temporal.Now.instant().toString(),
         }),
       );
@@ -526,27 +539,42 @@ export const runPollCli = async (
     };
 
     const resolvedRace = race;
+    const zone = race.active.timeZone || "Europe/Oslo";
+    const from = config.from ?? Temporal.ZonedDateTime.from(String(race.active.from)).withTimeZone(zone).toPlainDate().toString();
+    const until = Temporal.ZonedDateTime.from(String(race.active.until)).withTimeZone(zone).toPlainDate().toString();
+    const checkpointScope = raceEmitPollScope(race.id, from, until);
+    await recomputeRaceResults(race, storage); // repair derived results after an interrupted page
+    let needsRecompute = false;
     const stats = await Promise.all(
       serials.map((serial) =>
         pollEmitIncidents({
           serial,
           storage,
           transport,
-          from: config.from,
+          from, maxDate: until, checkpointScope, saveCheckpoint: true,
+          resumeFromCheckpoint: config.from === undefined,
+          timeOverlapMs: DEFAULT_EMIT_OVERLAP_MS,
           initialWaitMs: config.initialWaitMs,
           maxWaitMs: config.maxWaitMs,
           backoffFactor: config.backoffFactor,
           maxDurationMs: config.maxDurationMs,
           once: config.once,
           signal: controller.signal,
+          onPage: () => enqueueSignalWork(async () => {
+            if (needsRecompute) {
+              await recomputeRaceResults(resolvedRace, storage);
+              needsRecompute = false;
+            }
+          }),
           onIncident: ({ incident }) =>
             enqueueSignalWork(async () => {
               const outcome = await processIncidentIntoSignals({
                 race: resolvedRace,
                 incident,
                 storage,
-                tagBearers,
+                tagBearers, deferRecompute: true,
               });
+              needsRecompute ||= outcome.inserted;
               if (
                 config.matchStartGate &&
                 outcome.kind === "gate" &&
@@ -596,7 +624,7 @@ export const runPollCli = async (
     );
 
     return {
-      exitCode: 0,
+      exitCode: stats.some(s => s.errors > 0) ? 1 : 0,
       raceId: resolvedRace.id,
       serials,
       stats,

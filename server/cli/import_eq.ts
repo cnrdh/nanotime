@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import "../helpers/temporal_polyfill.ts";
+import { DEFAULT_EMIT_OVERLAP_MS, raceEmitPollScope } from "../ingest/emit/time_cursor.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -87,6 +88,9 @@ export interface ImportEqSummary {
   finishers: number;
   r2ObjectsWritten: number;
   syncedToD1: boolean;
+  warnings: string[];
+  emitComplete: boolean;
+  errors: string[];
 }
 
 export const formatImportEqHelp = (): string =>
@@ -580,6 +584,8 @@ export const runImportEqCli = async (
     let gateSignalsInserted = 0;
     let rawIncidentsSeen = 0;
     let gatesMatched = 0;
+    let emitComplete = false;
+    const errors: string[] = [];
 
     const shouldPollEmit =
       config.pollEmit && serials.length > 0 && !isUpcoming(race, now);
@@ -610,7 +616,11 @@ export const runImportEqCli = async (
             transport,
             from: minDate,
             maxDate,
+            checkpointScope: raceEmitPollScope(race.id, minDate, maxDate),
+            saveCheckpoint: true, resumeFromCheckpoint: config.from === undefined,
+            timeOverlapMs: DEFAULT_EMIT_OVERLAP_MS,
             once: true,
+            onError: error => { errors.push(`Emit ${serial}: ${error instanceof Error ? error.message : String(error)}`); },
             onIncident: ({ incident }) =>
               enqueue(async () => {
                 const outcome = await processIncidentIntoSignals({
@@ -632,6 +642,7 @@ export const runImportEqCli = async (
       );
       await signalChain;
       incidentsSeen = pollStats.reduce((s, st) => s + st.incidentsSeen, 0);
+      emitComplete = pollStats.every(s => s.stoppedReason === "once_complete");
 
       if (config.matchStartGate) {
         const batch = await matchStartGateSignalsBatch({
@@ -699,6 +710,9 @@ export const runImportEqCli = async (
       finishers,
       r2ObjectsWritten,
       syncedToD1,
+      warnings: ingested.warnings,
+      emitComplete,
+      errors,
     };
 
     if (config.json) {
@@ -714,6 +728,9 @@ export const runImportEqCli = async (
       log(
         `  Stations: ${serials.length > 0 ? serials.join(", ") : "(none)"}`,
       );
+      for (const warning of summary.warnings) log(`  Warning: ${warning}`);
+      for (const error of summary.errors) log(`  Error: ${error}`);
+      if (emitPolled && !emitComplete) log("  Emit history is incomplete; rerun to resume saved progress.");
       if (emitPolled) {
         log(
           `  Emit:     ${incidentsSeen} incident(s) -> +${tagSignalsInserted} tag, +${gateSignalsInserted} gate, ${gatesMatched} start gate matched, ${finishers} finisher(s)`,
@@ -730,7 +747,7 @@ export const runImportEqCli = async (
       }
     }
 
-    return { exitCode: 0, summary };
+    return { exitCode: emitPolled && !emitComplete ? 1 : 0, summary };
   } finally {
     if (ownsSqlite && storage instanceof SqliteStorage) {
       storage.close();

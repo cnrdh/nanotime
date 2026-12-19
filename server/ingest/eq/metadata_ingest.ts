@@ -2,7 +2,7 @@ import { genId } from "../../helpers/id.ts";
 import type { StorageBackend } from "../../storage/types.ts";
 import type { EmitStation, Race, Starter } from "../../types.ts";
 import { emitBaseV1 } from "../emit/incidents_api.ts";
-import { type EqEventInput, raceFromEqEvent } from "./race_from_eq.ts";
+import { type EqEventInput, raceFromEqEvent, eqStationWarnings } from "./race_from_eq.ts";
 
 export interface EqEtappeDeltakerInput {
   Starttid?: Date | string | null;
@@ -209,6 +209,7 @@ export interface IngestEqMetadataResult {
   race: Race;
   starters: Starter[];
   emitStations: EmitStation[];
+  warnings: string[];
 }
 
 export const ingestEqMetadata = async (
@@ -299,5 +300,6 @@ export const ingestEqMetadata = async (
     race: savedRace,
     starters,
     emitStations,
+    warnings: eqStationWarnings(eqEvent),
   };
 };

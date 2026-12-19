@@ -605,7 +605,12 @@ export class D1Storage implements StorageBackend {
     );
   }
 
-  async getPollCheckpoint(serial: number): Promise<PollCheckpoint | null> {
+  async getPollCheckpoint(serial: number, scope?: string): Promise<PollCheckpoint | null> {
+    if (scope !== undefined) {
+      const row = await this.#db.prepare("SELECT data FROM scoped_poll_checkpoints WHERE scope = ? AND serial = ?")
+        .bind(scope, serial).first<{ data: string }>();
+      return row ? JSON.parse(row.data) : null;
+    }
     const row = await this.#db
       .prepare(
         `SELECT serial, next_request, next_set, last_incident_id,
@@ -637,7 +642,13 @@ export class D1Storage implements StorageBackend {
     return cp;
   }
 
-  async savePollCheckpoint(checkpoint: PollCheckpoint): Promise<void> {
+  async savePollCheckpoint(checkpoint: PollCheckpoint, scope?: string): Promise<void> {
+    if (scope !== undefined) {
+      await this.#db.prepare(`INSERT INTO scoped_poll_checkpoints (scope, serial, data) VALUES (?, ?, ?)
+        ON CONFLICT(scope, serial) DO UPDATE SET data = excluded.data`)
+        .bind(scope, checkpoint.serial, JSON.stringify(checkpoint)).run();
+      return;
+    }
     await this.#db
       .prepare(
         `INSERT INTO poll_checkpoints (
@@ -668,8 +679,8 @@ export class D1Storage implements StorageBackend {
     const res = await this.#db
       .prepare(
         `INSERT OR IGNORE INTO race_tag_signals (
-          race_id, tag, timer, seq, ns, id, code
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          race_id, tag, timer, seq, ns, id, code, elapsed_ns
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         signal.raceId,
@@ -679,6 +690,7 @@ export class D1Storage implements StorageBackend {
         BigInt(signal.ns).toString(),
         signal.id ?? null,
         signal.code ?? null,
+        signal.elapsedNs?.toString() ?? null,
       )
       .run();
     const inserted = Number(res.meta?.changes ?? 0) > 0;
@@ -692,7 +704,7 @@ export class D1Storage implements StorageBackend {
     const res = tag !== undefined
       ? await this.#db
         .prepare(
-          `SELECT race_id, tag, timer, seq, ns, id, code
+          `SELECT race_id, tag, timer, seq, ns, id, code, elapsed_ns
            FROM race_tag_signals
            WHERE race_id = ? AND tag = ?
            ORDER BY tag ASC, timer ASC`,
@@ -706,10 +718,11 @@ export class D1Storage implements StorageBackend {
           ns: string;
           id: string | null;
           code: number | null;
+          elapsed_ns: string | null;
         }>()
       : await this.#db
         .prepare(
-          `SELECT race_id, tag, timer, seq, ns, id, code
+          `SELECT race_id, tag, timer, seq, ns, id, code, elapsed_ns
            FROM race_tag_signals
            WHERE race_id = ?
            ORDER BY tag ASC, timer ASC`,
@@ -723,6 +736,7 @@ export class D1Storage implements StorageBackend {
           ns: string;
           id: string | null;
           code: number | null;
+          elapsed_ns: string | null;
         }>();
 
     const signals = (res.results ?? []).map((r) => {
@@ -735,6 +749,7 @@ export class D1Storage implements StorageBackend {
       };
       if (r.id !== null) sig.id = r.id;
       if (r.code !== null) sig.code = Number(r.code);
+      if (r.elapsed_ns != null) sig.elapsedNs = BigInt(r.elapsed_ns);
       return sig;
     });
 

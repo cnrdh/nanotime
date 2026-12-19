@@ -6,11 +6,11 @@ import {
   applyGeoFilter,
   buildGeoOptions,
   buildGeoOrgIndex,
-  GEO_DIMENSIONS,
   type GeoDimension,
   type GeoFilter,
   type GeoOption,
   type GeoOrg,
+  type GeoOrgIndex,
   hasGeoFilter,
   searchGeoOptions,
 } from "../helpers/geo_filter.ts";
@@ -18,12 +18,12 @@ import type { Starter } from "t0/server/types.ts";
 
 type Scope = "all" | GeoDimension;
 
-const copy = (lang: string) => {
+const copy = (lang: string, mode: "place" | "club") => {
   const isNo = lang === "nb" || lang === "nn" || lang === "no";
   return isNo
     ? {
-      trigger: "Sted og klubb",
-      search: "Søk land, fylke, kommune, klubb, lag…",
+      trigger: mode === "place" ? "Sted" : "Klubb",
+      search: mode === "place" ? "Søk land, fylke, kommune…" : "Søk klubb, lag…",
       all: "Alle",
       clear: "Fjern alle",
       none: "Ingen treff",
@@ -37,8 +37,8 @@ const copy = (lang: string) => {
       } as Record<GeoDimension, string>,
     }
     : {
-      trigger: "Place & club",
-      search: "Search country, county, municipality, club, team…",
+      trigger: mode === "place" ? "Place" : "Club",
+      search: mode === "place" ? "Search country, county, municipality…" : "Search club, team…",
       all: "All",
       clear: "Clear all",
       none: "No matches",
@@ -60,9 +60,9 @@ declare global {
 }
 
 /**
- * Searchable geo / affiliation filter for Live and Results.
+ * Searchable geo / affiliation filter for race lists.
  *
- * Usage (not wired into the app yet):
+ * Usage:
  * ```html
  * <t0-geo-select
  *   .athletes=${athletes}
@@ -81,6 +81,21 @@ export class T0GeoSelect extends LitElement {
 
   @property({ attribute: false })
   accessor orgs: readonly GeoOrg[] = [];
+
+  @property({ attribute: false })
+  accessor index: GeoOrgIndex | undefined = undefined;
+
+  @property()
+  accessor mode: "place" | "club" = "place";
+
+  get #dimensions(): readonly GeoDimension[] {
+    return this.mode === "place" ? ["country", "county", "municipality"] : ["club", "team"];
+  }
+
+  get #index(): GeoOrgIndex { return this.index ?? buildGeoOrgIndex(this.orgs); }
+
+  @state() accessor #panelTop = 0;
+  @state() accessor #panelLeft = 0;
 
   @property({ attribute: false })
   accessor value: GeoFilter = {};
@@ -112,12 +127,18 @@ export class T0GeoSelect extends LitElement {
   override connectedCallback() {
     super.connectedCallback();
     document.addEventListener("pointerdown", this.#onOutside, true);
+    window.addEventListener("scroll", this.#onWindowChange);
+    window.addEventListener("resize", this.#onWindowChange);
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
     document.removeEventListener("pointerdown", this.#onOutside, true);
+    window.removeEventListener("scroll", this.#onWindowChange);
+    window.removeEventListener("resize", this.#onWindowChange);
   }
+
+  #onWindowChange = () => { if (this.#open) this.#close(); };
 
   #onOutside = (e: Event) => {
     if (this.#open && !e.composedPath().includes(this)) this.#close();
@@ -143,7 +164,7 @@ export class T0GeoSelect extends LitElement {
     this.#emit({ ...this.value, [o.dimension]: o.value });
     this.#query = "";
     this.#active = 0;
-    this.#input?.focus();
+    this.#input?.focus({ preventScroll: true });
   }
 
   #remove(dim: GeoDimension) {
@@ -153,10 +174,10 @@ export class T0GeoSelect extends LitElement {
   }
 
   #visible(): GeoOption[] {
-    const index = buildGeoOrgIndex(this.orgs);
+    const index = this.#index;
     const all = buildGeoOptions(this.athletes, this.value, index, this.lang);
     const pool = this.#scope === "all"
-      ? GEO_DIMENSIONS.flatMap((d) => all[d])
+      ? this.#dimensions.flatMap((d) => all[d])
       : all[this.#scope];
     const filtered = this.#scope === "all"
       ? pool.filter((o) => this.value[o.dimension] !== o.value)
@@ -164,7 +185,7 @@ export class T0GeoSelect extends LitElement {
     const found = searchGeoOptions(filtered, this.#query);
     // Without a query, "all" scope would be huge: show only the top few per dimension.
     if (this.#scope === "all" && !this.#query.trim()) {
-      return GEO_DIMENSIONS.flatMap((d) =>
+      return this.#dimensions.flatMap((d) =>
         found.filter((o) => o.dimension === d).slice(0, 4)
       );
     }
@@ -191,7 +212,7 @@ export class T0GeoSelect extends LitElement {
         break;
       case "Backspace":
         if (!this.#query) {
-          const last = [...GEO_DIMENSIONS].reverse().find((d) =>
+          const last = [...this.#dimensions].reverse().find((d) =>
             this.value[d]
           );
           if (last) this.#remove(last);
@@ -203,94 +224,103 @@ export class T0GeoSelect extends LitElement {
   };
 
   #chipLabel(dim: GeoDimension, value: string): string {
-    const index = buildGeoOrgIndex(this.orgs);
+    const index = this.#index;
     const opt = buildGeoOptions(this.athletes, {}, index, this.lang)[dim]
       .find((o) => o.value === value);
     return opt?.label ?? value;
   }
 
   override render() {
-    const msg = copy(this.lang);
+    const msg = copy(this.lang, this.mode);
     const rows = this.#open ? this.#visible() : [];
-    const activeCount = GEO_DIMENSIONS.filter((d) => this.value[d]).length;
+    const activeCount = this.#dimensions.filter((d) => this.value[d]).length;
     const listId = `${this.#uid}-list`;
     const byDim = this.#open
       ? buildGeoOptions(
         this.athletes,
         this.value,
-        buildGeoOrgIndex(this.orgs),
+        this.#index,
         this.lang,
       )
       : null;
-    const scopes = (["all", ...GEO_DIMENSIONS] as Scope[]).filter((s) =>
+    const scopes = (["all", ...this.#dimensions] as Scope[]).filter((s) =>
       s === "all" || (byDim?.[s].length ?? 0) > 0 || Boolean(this.value[s])
     );
     const matchCount = hasGeoFilter(this.value)
-      ? applyGeoFilter(this.athletes, this.value, buildGeoOrgIndex(this.orgs))
+      ? applyGeoFilter(this.athletes, this.value, this.#index)
         .length
       : this.athletes.length;
 
     return html`
       <div class="t0-geo">
         <div class="t0-geo-bar">
+          <span class="t0-facet-icon" title="${msg.trigger}">${t0Icon(this.mode === "place" ? "map-pin" : "flag")}</span>
           <button
             type="button"
-            class="t0-geo-trigger"
+            class="t0-chip t0-geo-trigger"
             aria-haspopup="listbox"
             aria-expanded="${this.#open}"
             aria-controls="${listId}"
-            @click="${() => {
+            @click="${(e: MouseEvent) => {
               if (this.#open) {
                 this.#close();
                 return;
               }
+              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              const width = Math.min(368, window.innerWidth - 32);
+              this.#panelTop = rect.bottom + 6;
+              this.#panelLeft = Math.max(16, Math.min(rect.left, window.innerWidth - width - 16));
               this.#open = true;
-              void this.updateComplete.then(() => this.#input?.focus());
+              void this.updateComplete.then(() => this.#input?.focus({ preventScroll: true }));
             }}"
           >
-            ${t0Icon("map-pin")}
             <span>${msg.trigger}</span>
             ${activeCount > 0
               ? html`<span class="t0-geo-badge">${activeCount}</span>`
               : nothing}
             ${t0Icon("chevron-down")}
           </button>
-
-          ${GEO_DIMENSIONS.filter((d) => this.value[d]).map((d) =>
-            html`
-              <span class="t0-geo-chip">
-                <span class="t0-geo-chip-dim">${msg.dims[d]}</span>
-                <span class="t0-geo-chip-val">
-                  ${this.#chipLabel(d, this.value[d] as string)}
-                </span>
-                <button
-                  type="button"
-                  class="t0-geo-chip-x"
-                  aria-label="${msg.remove}: ${msg.dims[d]}"
-                  @click="${() => this.#remove(d)}"
-                >
-                  ×
-                </button>
-              </span>
-            `
-          )}
-          ${activeCount > 0
-            ? html`
-              <span class="t0-geo-count mono">${matchCount}</span>
-              <button
-                type="button"
-                class="t0-geo-clear"
-                @click="${() => this.#emit({})}"
-              >
-                ${msg.clear}
-              </button>
-            `
-            : nothing}
         </div>
 
         ${this.#open
           ? html`
-            <div class="t0-geo-panel">
+            <div class="t0-geo-panel" style="top: ${this.#panelTop}px; left: ${this.#panelLeft}px;">
+              <div class="t0-geo-selections">
+                ${this.#dimensions.filter((d) => this.value[d]).map((d) =>
+                  html`
+                    <span class="t0-geo-chip">
+                      <span class="t0-geo-chip-dim">${msg.dims[d]}</span>
+                      <span class="t0-geo-chip-val">
+                        ${this.#chipLabel(d, this.value[d] as string)}
+                      </span>
+                      <button
+                        type="button"
+                        class="t0-geo-chip-x"
+                        aria-label="${msg.remove}: ${msg.dims[d]}"
+                        @click="${() => this.#remove(d)}"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  `
+                )}
+                ${activeCount > 0
+                  ? html`
+                    <span class="t0-geo-count mono">${matchCount}</span>
+                    <button
+                      type="button"
+                      class="t0-geo-clear"
+                      @click="${() => {
+                        const next = { ...this.value };
+                        for (const dimension of this.#dimensions) delete next[dimension];
+                        this.#emit(next);
+                      }}"
+                    >
+                      ${msg.clear}
+                    </button>
+                  `
+                  : nothing}
+              </div>
               <label class="t0-geo-search">
                 ${t0Icon("search")}
                 <input
@@ -323,7 +353,7 @@ export class T0GeoSelect extends LitElement {
                       @click="${() => {
                         this.#scope = s;
                         this.#active = 0;
-                        this.#input?.focus();
+                        this.#input?.focus({ preventScroll: true });
                       }}"
                     >
                       ${s === "all" ? msg.all : msg.dims[s]}

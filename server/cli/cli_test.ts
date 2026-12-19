@@ -1,3 +1,4 @@
+import { raceEmitPollScope } from "../ingest/emit/time_cursor.ts";
 import "../helpers/temporal_polyfill.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -45,6 +46,7 @@ import {
   parsePollCliConfig,
   runPollCli,
 } from "./poll_race.ts";
+
 import {
   parseVerifyCliArgs,
   runVerifyCli,
@@ -61,6 +63,7 @@ import {
   parseImportEqArgs,
   runImportEqCli,
 } from "./import_eq.ts";
+
 import {
   findLikelyDnfs,
   parseFindDnfArgs,
@@ -101,6 +104,61 @@ import {
 } from "../../app/helpers/t0api.ts";
 import { findRoute, setRoutes } from "../../app/routing/router.ts";
 import { routes } from "../../app/routing/routes.ts";
+
+test("poll accepts a positional race ID and rejects conflicting selections", () => {
+  assert.equal(parsePollCliConfig(["race-a", "--once"], {}).raceId, "race-a");
+  assert.equal(parsePollCliConfig(["--help", "race-a"], {}).help, true);
+  assert.equal(parsePollCliConfig(["race-a"], { T0_RACE_ID: "old" }).raceId, "race-a");
+  assert.throws(() => parsePollCliConfig(["race-a", "race-b"], {}), /only one race/);
+  assert.throws(() => parsePollCliConfig(["--race-id", "race-a", "race-b"], {}), /only one race/);
+  assert.throws(() => parsePollCliConfig(["race-b", "--race-id", "race-a"], {}), /only one race/);
+});
+
+test("EQ import explains an unmapped finish, resumes MinDate and reports incomplete polling", async () => {
+  const storage = new InMemoryStorage();
+  const event: EqEventInput = {
+    UID: 85521, Navn: "Unsupported finish regression", TidsSone: "Europe/Oslo",
+    ForsteStart: "2026-12-19T11:00:00", StoppTid: "2026-12-19T23:59:59",
+    Puljer: { "1": { EtappeUID: 1, Navn: "Course" } },
+    Stasjoner: {
+      "finish": { Navn: "Mål", Alias: "CDDBFE-870100048", StasjonsOppsett: {
+        "1": { EtappeUID: 1, Er_stopp: true, Navn: "Mål", Sortering: 2 },
+      } },
+      "split": { Navn: "Split", Alias: "876100002071", StasjonsOppsett: {
+        "2": { EtappeUID: 1, Er_stopp: false, Navn: "Split", Sortering: 1 },
+      } },
+    },
+  };
+  const eqClient: EqMetadataClient = { getEvent: async () => event, getContestants: async () => ({}) };
+  const requests: string[] = [], logs: string[] = [];
+  let fail = false;
+  const transport: EmitTransport = { async fetchPage(url) {
+    requests.push(url);
+    if (fail) throw Error("upstream unavailable");
+    return { NextRequest: url, Incidents: [makeBmIncident({ id: 1, serial: 876100002,
+      incidentNumber: 1, code: 71, tag: 1, eTime: "12:00:00.000", zDateTime: "2026-12-19 12:00:00" })] };
+  } };
+  const deps = { storage, eqClient, transport, now: Temporal.Instant.from("2026-12-19T15:00:00Z"), log: (s: string) => logs.push(s) };
+  const config = parseImportEqArgs(["85521", "--race-id", "eq-missing-finish"]);
+  const first = await runImportEqCli(config, deps);
+  assert.equal(first.summary?.emitComplete, true);
+  assert.match(first.summary!.warnings[0], /CDDBFE-870100048/);
+  assert.ok(logs.some(s => s.includes("finish readings are not imported")));
+  assert.deepEqual(first.summary?.emitStations, [876100002]);
+  assert.equal(new URL(requests[0]).searchParams.get("MinDate"), "20261219000000");
+  await runImportEqCli(config, deps);
+  assert.equal(new URL(requests[1]).searchParams.get("MinDate"), "20261219115800");
+  fail = true;
+  const failed = await runImportEqCli(config, deps);
+  assert.equal(failed.exitCode, 1);
+  assert.equal(failed.summary?.emitComplete, false);
+  assert.match(failed.summary!.errors[0], /upstream unavailable/);
+  // Prefix handling still accepts a real serial+code instead of inventing a code.
+  event.Stasjoner!.finish.Alias = "CDDBFE-870100048248";
+  const supported = await runImportEqCli({ ...config, pollEmit: false }, deps);
+  assert.deepEqual(supported.summary?.warnings, []);
+  assert.ok(supported.summary!.emitStations.includes(870100048));
+});
 
 const makeEqFixture = (): {
   event: EqEventInput;
@@ -351,7 +409,7 @@ test("parsePollCliConfig: parses defaults, env vars, and CLI flag overrides", ()
 test("parseVerifyCliArgs: parses defaults, env vars, and CLI overrides", () => {
   const defaults = parseVerifyCliArgs([], {});
   assertEquals(defaults.storage, "sqlite");
-  assertEquals(defaults.toleranceMs, 1000);
+  assertEquals(defaults.toleranceMs, 0);
   assertEquals(defaults.json, false);
   assertEquals(defaults.strict, false);
   assertEquals(defaults.help, false);
@@ -507,11 +565,12 @@ test("runPollCli end-to-end with SqliteStorage temp file: EQ ingest, multi-stati
       const race = await verifyStorage.getRace("race-cli-e2e");
       assertExists(race);
 
-      const cpFinish = await verifyStorage.getPollCheckpoint(876200564);
+      const cpFinish = await verifyStorage.getPollCheckpoint(876200564, raceEmitPollScope(race.id, "2025-12-13", "2025-12-13"));
       assertExists(cpFinish);
       assert(cpFinish.nextRequest.includes("cursor=1"));
-      assertEquals(cpFinish.lastIncidentId, 2001);
-      assertEquals(cpFinish.nextSet, "set-1");
+      assertEquals(cpFinish.lastIncidentId, 2003);
+      assertEquals(cpFinish.nextSet, undefined);
+      assert.match(new URL(cpFinish.nextRequest).searchParams.get("MinDate")!, /^\d{14}$/);
       assertEquals(
         await verifyStorage.hasIncident(876200564, "2025-12-13T11:12:32", 2002),
         true,
@@ -2497,6 +2556,7 @@ test("nt emit discover --live combines HTML tags.php + Emit API polling with ded
   const emitTransport: EmitTransport = {
     async fetchPage(url: string): Promise<EmitIncidentApiV1> {
       const parsed = new URL(url);
+      assert.match(parsed.searchParams.get("MinDate")!, /^\d{14}$/);
       if (parsed.pathname.endsWith("/876400206")) {
         return {
           NextRequest: url,
@@ -2555,6 +2615,9 @@ test("nt emit discover --live combines HTML tags.php + Emit API polling with ded
   assertEquals(summary.apiIncidentsInserted, 2);
   assertEquals(summary.apiSignalsInserted, 0);
   assertEquals(summary.apiGateSignalsInserted, 1);
+  const scope = raceEmitPollScope("race-live-dual", "2026-12-18", "2026-12-18");
+  assertExists(await storage.getPollCheckpoint(876400206, scope));
+  assert.equal(await storage.getPollCheckpoint(876400206), null);
 
   // Race timers now point to Emit API (not nsftiming)
   const race = await storage.getRace("race-live-dual");

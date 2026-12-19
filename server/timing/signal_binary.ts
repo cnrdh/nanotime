@@ -405,6 +405,9 @@ export const encodeSignalFrame = (
     if (ev.v !== SIGNAL_EVENT_VERSION) setExtra("v", ev.v);
     if (ev.by !== undefined) setExtra("by", ev.by);
     if (ev.note !== undefined) setExtra("note", ev.note);
+    if ((ev.op === "pass" || ev.op === "start") && ev.elapsedNs !== undefined) {
+      setExtra("elapsedNs", ev.elapsedNs.toString());
+    }
     if (ev.raw !== undefined && (includeRaw || ev.op === "raw")) {
       setExtra("raw", ev.raw);
     }
@@ -493,6 +496,7 @@ export const encodeSignalFrame = (
         setExtra("athleteId", ev.athleteId);
         if (ev.add !== undefined) setExtra("add", ev.add);
         if (ev.remove !== undefined) setExtra("remove", ev.remove);
+        if (ev.guess !== undefined) setExtra("guess", ev.guess);
         break;
       }
       case "flag": {
@@ -742,6 +746,7 @@ export const decodeSignalFrame = (bytes: Uint8Array): TimeSignalEvent[] => {
     switch (op) {
       case "pass": {
         const ev: TimeSignalPass = { ...base, op: "pass" };
+        if (typeof extra?.elapsedNs === "string") ev.elapsedNs = BigInt(extra.elapsedNs);
         if (subj !== 0) {
           if (subjectIsBib) ev.bib = subj;
           else ev.tag = String(subj);
@@ -757,6 +762,7 @@ export const decodeSignalFrame = (bytes: Uint8Array): TimeSignalEvent[] => {
       }
       case "start": {
         const ev: TimeSignalStart = { ...base, op: "start" };
+        if (typeof extra?.elapsedNs === "string") ev.elapsedNs = BigInt(extra.elapsedNs);
         if (subj !== 0) {
           if (subjectIsBib) ev.bib = subj;
           else ev.tag = String(subj);
@@ -787,6 +793,7 @@ export const decodeSignalFrame = (bytes: Uint8Array): TimeSignalEvent[] => {
         };
         if (Array.isArray(extra?.add)) ev.add = extra.add.map(String);
         if (Array.isArray(extra?.remove)) ev.remove = extra.remove.map(String);
+        if (extra?.guess && typeof extra.guess === "object") ev.guess = extra.guess as TimeSignalTag["guess"];
         out[i] = ev;
         break;
       }

@@ -1,5 +1,17 @@
 import { html, LitElement, type PropertyValueMap } from "lit";
 import { repeat } from "lit/directives/repeat.js";
+import { ref } from "lit/directives/ref.js";
+import {
+  WindowVirtualizerController,
+  defaultRangeExtractor,
+  type Range,
+} from "@tanstack/lit-virtual";
+import {
+  DebugView,
+  describeGateChannel,
+  type DebugRowItem,
+  type DebugSortKey,
+} from "../helpers/debug_view.ts";
 import { customElement, property, state } from "lit/decorators.js";
 import { consume } from "@lit/context";
 import {
@@ -14,7 +26,6 @@ import { t } from "../helpers/language.ts";
 import { chipCheck, raceSearchBox } from "./filter_bar.ts";
 import type { Race, Starter } from "t0/server/types.ts";
 import {
-  type GateKind,
   isLegacyRawChunkRef,
   resolveGateChannel,
   signalDevice,
@@ -30,141 +41,11 @@ import { parseEmitText } from "t0/server/ingest/emit/parse.ts";
 import type { RaceStateMachine } from "../timing/race_machine.ts";
 import {
   classifyDebugEvent,
-  DEBUG_LOG_LEVEL_RANK,
   DEBUG_LOG_LEVELS,
   type DebugLogLevel,
   type DebugPhase,
-  meetsLogLevel,
   resolveRaceWindowNs,
 } from "../timing/debug_classify.ts";
-
-interface DebugRowItem {
-  id: string;
-  isNew: boolean;
-  level: DebugLogLevel;
-  phase: DebugPhase;
-  timeText: string;
-  serial: string;
-  code: string;
-  stationName: string;
-  seq: string;
-  eventIdLabel: string;
-  chip: string;
-  athlete: Starter | null;
-  used: string | null;
-  deltaMs: number | null;
-  gateChannel?: { gate: GateKind; state: "trigger" | "release" };
-  rawRef?: string;
-  event: TimeSignalEvent;
-}
-
-type DebugSortKey =
-  | "clock"
-  | "level"
-  | "seq"
-  | "chip"
-  | "phase"
-  | "serial"
-  | "code"
-  | "id"
-  | "details"
-  | "delta";
-
-const compareNullableNum = (
-  a: number | null,
-  b: number | null,
-  dir: 1 | -1,
-): number => {
-  if (a === null && b === null) return 0;
-  if (a === null) return 1;
-  if (b === null) return -1;
-  return (a - b) * dir;
-};
-
-const compareNullableStr = (
-  a: string,
-  b: string,
-  dir: 1 | -1,
-): number => {
-  const ea = a.trim();
-  const eb = b.trim();
-  if (!ea && !eb) return 0;
-  if (!ea) return 1;
-  if (!eb) return -1;
-  return ea.localeCompare(eb, undefined, { numeric: true }) * dir;
-};
-
-const parseOptionalNum = (s: string): number | null => {
-  const t = s.trim();
-  if (!t) return null;
-  const n = Number(t);
-  return Number.isFinite(n) ? n : null;
-};
-
-const rowDetailsSortKey = (row: DebugRowItem): string => {
-  if (row.athlete) {
-    return `${row.athlete.gn ?? ""} ${row.athlete.fn ?? ""} ${row.athlete.bib ?? ""}`.trim();
-  }
-  if (row.gateChannel) return describeGateChannel(row.gateChannel);
-  return row.event.note || row.stationName || row.event.id;
-};
-
-const rowClockNs = (row: DebugRowItem): bigint => row.event.ns;
-
-const compareDebugRows = (
-  a: DebugRowItem,
-  b: DebugRowItem,
-  key: DebugSortKey,
-  dir: "asc" | "desc",
-): number => {
-  const mult: 1 | -1 = dir === "asc" ? 1 : -1;
-  let cmp = 0;
-  switch (key) {
-    case "clock": {
-      const na = rowClockNs(a);
-      const nb = rowClockNs(b);
-      cmp = na < nb ? -1 * mult : na > nb ? 1 * mult : 0;
-      break;
-    }
-    case "level":
-      cmp = (DEBUG_LOG_LEVEL_RANK[a.level] - DEBUG_LOG_LEVEL_RANK[b.level]) *
-        mult;
-      break;
-    case "seq":
-      cmp = compareNullableNum(parseOptionalNum(a.seq), parseOptionalNum(b.seq), mult);
-      break;
-    case "chip":
-      cmp = compareNullableNum(parseOptionalNum(a.chip), parseOptionalNum(b.chip), mult);
-      break;
-    case "phase":
-      cmp = compareNullableStr(a.phase, b.phase, mult);
-      break;
-    case "serial":
-      cmp = compareNullableStr(a.serial, b.serial, mult);
-      break;
-    case "code":
-      cmp = compareNullableNum(parseOptionalNum(a.code), parseOptionalNum(b.code), mult);
-      break;
-    case "id":
-      cmp = compareNullableNum(
-        parseOptionalNum(a.eventIdLabel),
-        parseOptionalNum(b.eventIdLabel),
-        mult,
-      ) || compareNullableStr(a.eventIdLabel, b.eventIdLabel, mult);
-      break;
-    case "details":
-      cmp = compareNullableStr(rowDetailsSortKey(a), rowDetailsSortKey(b), mult);
-      break;
-    case "delta":
-      cmp = compareNullableNum(a.deltaMs, b.deltaMs, mult);
-      break;
-  }
-  if (cmp !== 0) return cmp;
-  // Deterministic secondary tie-break by timestamp descending
-  const na = rowClockNs(a);
-  const nb = rowClockNs(b);
-  return na < nb ? 1 : na > nb ? -1 : 0;
-};
 
 const shortEventId = (ev: TimeSignalEvent): string => {
   const m = ev.id.match(/^emit:[^:]+:(\d+)$/);
@@ -172,17 +53,6 @@ const shortEventId = (ev: TimeSignalEvent): string => {
   const mLegacy = ev.id.match(/^emit:(\d+)$/);
   if (mLegacy) return mLegacy[1];
   return ev.id.length > 10 ? ev.id.slice(-8) : ev.id;
-};
-
-const describeGateChannel = (
-  ch: { gate: GateKind; state: "trigger" | "release" },
-): string => {
-  const gateKind = ch.gate === "start"
-    ? "Start gate"
-    : ch.gate === "finish"
-    ? "Finish gate"
-    : "Aux gate";
-  return `${gateKind} ${ch.state}`;
 };
 
 const extractEmitColumns = (
@@ -602,6 +472,8 @@ class T0DebugDetails extends LitElement {
     return this;
   }
 
+  flushForPrint() { this.performUpdate(); }
+
   override render() {
     void this.rawVersion;
     const row = this.row;
@@ -688,6 +560,129 @@ export class T0Debug extends LitElement {
   #rawChunkInFlight = new Set<string>();
   #resolveRawBound = (row: DebugRowItem) => this.#resolveRawLine(row);
 
+  #view = new DebugView();
+  #visible: DebugRowItem[] = [];
+  #filterKey = "";
+  #focusedId: string | null = null;
+  #focusedIndex = -1;
+  #rowGap = 3.52;
+  #measureRows = false;
+  #printing = false;
+  #printScroll = 0;
+  #restoreScroll: number | null = null;
+  #printMql: MediaQueryList | null = null;
+  #resizeObserver: ResizeObserver | null = null;
+  #observedTable: HTMLTableElement | null = null;
+  #lastWidth = 0;
+  #layoutFrame = 0;
+  #viewport = new WindowVirtualizerController<HTMLTableRowElement, string>(this, {
+    count: 0,
+    estimateSize: () => 36,
+    overscan: 20,
+    gap: this.#rowGap,
+    // Preserve fractional row heights so table spacing stays aligned while scrolling.
+    measureElement: (row, entry) => entry?.borderBoxSize?.[0]?.blockSize ?? row.getBoundingClientRect().height,
+    // The global page style enables smooth scroll; measurement corrections must be instant.
+    scrollToFn: (top, { adjustments = 0, behavior }) => window.scrollTo({
+      top: top + adjustments,
+      behavior: behavior === "smooth" ? "smooth" : "instant",
+    }),
+    rangeExtractor: range => this.#rangeWithFocus(range),
+  });
+
+  #rangeWithFocus(range: Range): number[] {
+    const indexes = defaultRangeExtractor(range);
+    if (this.#focusedIndex >= 0 && !indexes.includes(this.#focusedIndex)) {
+      indexes.push(this.#focusedIndex);
+      indexes.sort((a, b) => a - b);
+    }
+    return indexes;
+  }
+
+  #measureRow = (element?: Element) => {
+    if (!this.#printing) this.#viewport.getVirtualizer().measureElement((element as HTMLTableRowElement | undefined) ?? null);
+  };
+
+  #scheduleLayout = () => {
+    if (!this.#layoutFrame) this.#layoutFrame = requestAnimationFrame(() => {
+      this.#layoutFrame = 0;
+      if (this.isConnected) this.#updateLayout();
+    });
+  };
+
+  #updateLayout() {
+    const table = this.querySelector<HTMLTableElement>(".t0-debug-table");
+    const head = table?.tHead;
+    if (!table || !head || this.#printing) return;
+    const headRect = head.getBoundingClientRect();
+    const firstRow = table.tBodies[0]?.rows[0];
+    // Native tables may round CSS border-spacing, so use the actual gap.
+    const gap = firstRow
+      ? firstRow.getBoundingClientRect().top - headRect.bottom
+      : Number.parseFloat(getComputedStyle(table).borderSpacing.split(" ").at(-1)!) || 0;
+    const width = table.getBoundingClientRect().width;
+    const margin = headRect.bottom + window.scrollY + gap;
+    if (this.#observedTable !== table) {
+      this.#resizeObserver?.disconnect();
+      this.#resizeObserver = new ResizeObserver(this.#scheduleLayout);
+      this.#resizeObserver.observe(table);
+      this.#resizeObserver.observe(head);
+      this.#observedTable = table;
+    }
+    this.#rowGap = gap;
+    const virtualizer = this.#viewport.getVirtualizer();
+    this.#viewport.setOptions({ scrollMargin: margin, gap });
+    if (this.#lastWidth && Math.abs(width - this.#lastWidth) > 1) virtualizer.measure();
+    this.#lastWidth = width;
+  }
+
+  #handleFocus = () => {
+    const row = (document.activeElement as Element | null)?.closest<HTMLTableRowElement>("tr[data-event-id]");
+    const id = row && this.contains(row) ? row.dataset.eventId! : null;
+    if (id === this.#focusedId) return;
+    this.#focusedId = id;
+    this.#focusedIndex = id ? this.#visible.findIndex(r => r.id === id) : -1;
+    // A new extractor reference invalidates the cached virtual range.
+    this.#viewport.setOptions({ rangeExtractor: range => this.#rangeWithFocus(range) });
+    this.requestUpdate();
+  };
+
+  #beforePrint = () => {
+    if (this.#printing) return;
+    this.#printScroll = window.scrollY;
+    // Disabling the virtualizer clears its measurements; restore them after printing.
+    this.#viewport.setOptions({
+      initialMeasurementsCache: this.#viewport.getVirtualizer().takeSnapshot(),
+    });
+    this.#printing = true;
+    this.requestUpdate();
+    this.performUpdate();
+    for (const details of this.querySelectorAll<T0DebugDetails>("t0-debug-details")) details.flushForPrint();
+  };
+
+  #afterPrint = () => {
+    if (!this.#printing) return;
+    this.#printing = false;
+    this.#restoreScroll = this.#printScroll;
+    this.requestUpdate();
+  };
+
+  #printChanged = (event: MediaQueryListEvent) => {
+    if (event.matches) this.#beforePrint();
+    else this.#afterPrint();
+  };
+
+  override connectedCallback() {
+    super.connectedCallback();
+    window.addEventListener("beforeprint", this.#beforePrint);
+    window.addEventListener("afterprint", this.#afterPrint);
+    window.addEventListener("resize", this.#scheduleLayout);
+    document.addEventListener("focusin", this.#handleFocus);
+    document.addEventListener("focusout", this.#handleFocus);
+    this.#printMql = window.matchMedia("print");
+    this.#printMql.addEventListener("change", this.#printChanged);
+  }
+
   @state()
   accessor #rows: DebugRowItem[] = [];
 
@@ -737,7 +732,7 @@ export class T0Debug extends LitElement {
 
   #syncFromMachine(machine: RaceStateMachine) {
     if (this.#paused && this.#rows.length > 0) return;
-    if (this.#lastVersion === machine.version && this.#rows.length > 0) return;
+    if (this.#lastVersion === machine.version) return;
     const markNew = this.#seenIds.size > 0 && machine.phase === "live";
     const rows = buildDebugRows(
       this.race as Race,
@@ -750,9 +745,6 @@ export class T0Debug extends LitElement {
       this.#seenIds.add(r.id);
       if (isFirstSeen && shouldExpandByDefault(r)) {
         this.#openIds.add(r.id);
-        if (r.rawRef) {
-          this.#ensureRawChunkLoaded(r.rawRef);
-        }
       }
     }
     this.#rows = rows;
@@ -782,13 +774,60 @@ export class T0Debug extends LitElement {
 
   override willUpdate(_p: PropertyValueMap<this>) {
     const machine = this.race?.machine;
-    if (machine) {
-      this.#bindMachine(machine);
+    if (machine) this.#bindMachine(machine);
+    const filters = {
+      query: this.#query, level: this.#logLevel, phase: this.#phaseFilter,
+      chip: this.#chipFilter, sortKey: this.#sortKey, sortDir: this.#sortDir,
+    };
+    const key = JSON.stringify(filters);
+    const visible = this.#view.select(this.#rows, filters);
+    if (visible !== this.#visible) {
+      const virtualizer = this.#viewport.getVirtualizer();
+      const reading = window.scrollY > virtualizer.options.scrollMargin + 4;
+      const changedFilters = key !== this.#filterKey;
+      this.#visible = visible;
+      this.#focusedIndex = this.#focusedId ? visible.findIndex(r => r.id === this.#focusedId) : -1;
+      if (changedFilters && reading) this.#restoreScroll = 0;
+      this.#filterKey = key;
+      this.#viewport.setOptions({
+        count: visible.length,
+        rangeExtractor: range => this.#rangeWithFocus(range),
+        getItemKey: index => visible[index].id,
+        estimateSize: index => this.#openIds.has(visible[index].id) ? 84 : 36,
+        // Preserve the current event on live prepends/rebuilds, but follow new events at the top.
+        anchorTo: !changedFilters && reading ? "end" : "start",
+      });
+      this.#measureRows = true;
+    }
+    this.#viewport.setOptions({ enabled: !this.#printing });
+  }
+
+  override updated() {
+    this.#updateLayout();
+    if (this.#measureRows && !this.#printing) {
+      this.#measureRows = false;
+      for (const row of this.querySelectorAll<HTMLTableRowElement>("tr[data-index]")) this.#measureRow(row);
+    }
+    if (this.#restoreScroll !== null && !this.#printing) {
+      const top = this.#restoreScroll;
+      this.#restoreScroll = null;
+      this.#viewport.getVirtualizer().scrollToOffset(top);
     }
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    window.removeEventListener("beforeprint", this.#beforePrint);
+    window.removeEventListener("afterprint", this.#afterPrint);
+    window.removeEventListener("resize", this.#scheduleLayout);
+    document.removeEventListener("focusin", this.#handleFocus);
+    document.removeEventListener("focusout", this.#handleFocus);
+    this.#printMql?.removeEventListener("change", this.#printChanged);
+    this.#resizeObserver?.disconnect();
+    this.#resizeObserver = null;
+    this.#observedTable = null;
+    if (this.#layoutFrame) cancelAnimationFrame(this.#layoutFrame);
+    this.#layoutFrame = 0;
     this.#unsub?.();
     this.#unsub = null;
     this.#boundMachine = null;
@@ -806,17 +845,19 @@ export class T0Debug extends LitElement {
     }
     this.#rawChunkInFlight.add(chunkName);
     const raceId = this.race.id;
+    const machine = this.#boundMachine;
     void fetchT0(`/race/${raceId}/raw/emit/${chunkName}`)
       .then((res) => (res.ok ? res.text() : ""))
       .then((text) => {
-        this.#rawChunkCache.set(chunkName, text ? text.split("\n") : []);
-        this.#rawVersion++;
+        if (machine === this.#boundMachine) this.#rawChunkCache.set(chunkName, text ? text.split("\n") : []);
       })
       .catch(() => {
-        this.#rawChunkCache.set(chunkName, []);
+        if (machine === this.#boundMachine) this.#rawChunkCache.set(chunkName, []);
       })
       .finally(() => {
+        if (machine !== this.#boundMachine) return;
         this.#rawChunkInFlight.delete(chunkName);
+        this.#rawVersion++;
       });
   }
 
@@ -833,10 +874,19 @@ export class T0Debug extends LitElement {
           const line = lines[Number(lineStr) - 1]?.trim();
           return { line: line || null, loading: false };
         }
+        this.#ensureRawChunkLoaded(row.rawRef);
         return { line: null, loading: this.#rawChunkInFlight.has(chunkName) };
       }
     }
     return { line: null, loading: false };
+  }
+
+  #spacer(height: number) {
+    return height > 0.5 ? html`
+      <tr class="t0-debug-spacer" aria-hidden="true" role="presentation">
+        <td colspan="10" style="height: ${height}px;"></td>
+      </tr>
+    ` : null;
   }
 
   override render() {
@@ -846,49 +896,13 @@ export class T0Debug extends LitElement {
     const machine = this.race?.machine;
     const isLive = machine?.phase === "live";
     const isConnected = machine?.connected ?? false;
-    const q = this.#query.trim().toLowerCase();
-
-    const visible = this.#rows.filter((row) => {
-      if (!meetsLogLevel(row.level, this.#logLevel)) {
-        return false;
-      }
-      if (this.#phaseFilter && row.phase !== this.#phaseFilter) {
-        return false;
-      }
-      if (this.#chipFilter && row.chip !== this.#chipFilter) {
-        return false;
-      }
-      if (!q) return true;
-      const hay = [
-        row.level,
-        row.phase,
-        row.timeText,
-        row.serial,
-        row.code,
-        row.stationName,
-        row.seq,
-        row.eventIdLabel,
-        row.chip,
-        row.athlete?.bib,
-        row.athlete?.gn,
-        row.athlete?.fn,
-        row.athlete?.cat,
-        row.gateChannel ? describeGateChannel(row.gateChannel) : "",
-        row.event.by,
-        row.event.note,
-        row.rawRef,
-      ]
-        .filter((v) => v !== null && v !== undefined && v !== "")
-        .join(" ")
-        .toLowerCase();
-      return hay.includes(q);
-    });
-
-    if (this.#sortKey !== "clock" || this.#sortDir !== "desc") {
-      visible.sort((a, b) =>
-        compareDebugRows(a, b, this.#sortKey, this.#sortDir)
-      );
-    }
+    const visible = this.#visible;
+    const virtualizer = this.#viewport.getVirtualizer();
+    const items = this.#printing
+      ? visible.map((row, index) => ({ key: row.id, index, start: 0, end: 0 }))
+      : virtualizer.getVirtualItems();
+    const margin = virtualizer.options.scrollMargin;
+    const totalSize = virtualizer.getTotalSize();
 
     const renderSortTh = (
       key: DebugSortKey,
@@ -921,61 +935,7 @@ export class T0Debug extends LitElement {
       `;
     };
 
-    const levelCounts: Record<DebugLogLevel, number> = {
-      error: 0,
-      warn: 0,
-      info: 0,
-      debug: 0,
-    };
-    const counts = {
-      total: 0,
-      before: 0,
-      after: 0,
-      start: 0,
-      unknown: 0,
-      gate: 0,
-      pass: 0,
-      finish: 0,
-      invalid: 0,
-    };
-    const unknownChipCounts = new Map<string, number>();
-    for (const r of this.#rows) {
-      levelCounts[r.level]++;
-      if (r.phase === "before") counts.before++;
-      if (r.phase === "after") counts.after++;
-      if (!meetsLogLevel(r.level, this.#logLevel)) continue;
-      counts.total++;
-      switch (r.phase) {
-        case "start":
-          counts.start++;
-          break;
-        case "unknown-chip":
-          counts.unknown++;
-          if (r.chip) {
-            unknownChipCounts.set(
-              r.chip,
-              (unknownChipCounts.get(r.chip) ?? 0) + 1,
-            );
-          }
-          break;
-        case "gate":
-          counts.gate++;
-          break;
-        case "pass":
-          counts.pass++;
-          break;
-        case "finish":
-          counts.finish++;
-          break;
-        case "invalid":
-          counts.invalid++;
-          break;
-      }
-    }
-
-    const unknownChips = [...unknownChipCounts.entries()].sort((a, b) =>
-      b[1] - a[1] || Number(a[0]) - Number(b[0]) || a[0].localeCompare(b[0])
-    );
+    const { levelCounts, counts, unknownChips } = this.#view.summarize(this.#rows, this.#logLevel);
 
     const togglePhase = (phase: string) => {
       const next = this.#phaseFilter === phase ? "" : phase;
@@ -1256,9 +1216,11 @@ export class T0Debug extends LitElement {
           `
           : null}
 
-        <div class="t0-table-wrap">
+        <div class="t0-table-wrap t0-debug-table-wrap">
           <table
             class="t0-table t0-debug-table mono text-xs"
+            aria-rowcount="${visible.length + 1}"
+            aria-colcount="10"
             @t0-debug-toggle="${(
               e: CustomEvent<{ id: string; open: boolean; rawRef?: string }>,
             ) => {
@@ -1298,10 +1260,20 @@ export class T0Debug extends LitElement {
               </tr>
             </thead>
             <tbody>
-              ${repeat(visible, (row) => row.id, (row) => {
+              ${repeat(items, item => item.key, (item, position) => {
+                const row = visible[item.index];
                 const isOpen = this.#openIds.has(row.id);
+                const previousEnd = items[position - 1]?.end ?? margin - this.#rowGap;
+                const padding = this.#printing ? 0 : item.start - previousEnd - this.#rowGap;
                 return html`
-                  <tr class="t0-table-row t0-debug-row ${row.isNew ? "t0-debug-row-new" : ""}">
+                  ${this.#spacer(padding)}
+                  <tr
+                    class="t0-table-row t0-debug-row ${row.isNew ? "t0-debug-row-new" : ""}"
+                    data-index="${item.index}"
+                    data-event-id="${row.id}"
+                    aria-rowindex="${item.index + 2}"
+                    ${ref(this.#measureRow)}
+                  >
                     <td class="t0-col-nowrap" style="font-variant-numeric: tabular-nums;">
                       ${row.timeText}
                     </td>
@@ -1331,7 +1303,7 @@ export class T0Debug extends LitElement {
                         .row="${row}"
                         .lang="${lang}"
                         .open="${isOpen}"
-                        .rawVersion="${isOpen ? this.#rawVersion : 0}"
+                        .rawVersion="${this.#rawVersion}"
                         .resolveRaw="${this.#resolveRawBound}"
                       ></t0-debug-details>
                     </td>
@@ -1341,6 +1313,7 @@ export class T0Debug extends LitElement {
                   </tr>
                 `;
               })}
+              ${this.#printing || !items.length ? null : this.#spacer(totalSize + margin - items.at(-1)!.end - this.#rowGap)}
             </tbody>
           </table>
         </div>

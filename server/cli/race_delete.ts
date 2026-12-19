@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import "../helpers/temporal_polyfill.ts";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { resolve } from "node:path";
@@ -12,12 +11,10 @@ import {
   DEFAULT_D1,
   DEFAULT_JURISDICTION,
   DEFAULT_SQLITE,
-  deleteRemoteR2Object,
-  execRemoteD1,
   matchEnvArg,
-  queryRemoteD1,
   sqlString,
 } from "./remote_cf.ts";
+import { connectRaceDeleteRemote, type RaceDeleteRemote } from "./race_delete_remote.ts";
 
 export const HELP = `Usage: nt race delete <id> [options]
 
@@ -120,7 +117,7 @@ export const parseRaceDeleteArgs = (argv: string[]): RaceDeleteOpts => {
   return opts;
 };
 
-const RACE_TABLES = [
+export const RACE_TABLES = [
   "race_athletes",
   "race_tag_signals",
   "race_gate_signals",
@@ -130,171 +127,142 @@ const RACE_TABLES = [
   "race_events",
 ] as const;
 
-const R2_FILES = [
-  "meta.json",
-  "startlist.ndjson",
-  "times.ndjson",
-  "live.ndjson",
-] as const;
+interface InventoryRow {
+  name: string;
+  n: number;
+  data: string | null;
+}
 
-const main = async () => {
-  const opts = parseRaceDeleteArgs(process.argv.slice(2));
-  if (opts.help) {
-    console.log(HELP);
-    process.exit(0);
+// D1 limits compound SELECT terms. Scalar counts keep this one small query,
+// including child rows that can survive a missing parent record.
+const inventorySql = (raceId: string) => "SELECT " + [
+  `(SELECT count(*) FROM races WHERE id = ${sqlString(raceId)}) AS races`,
+  `(SELECT data FROM races WHERE id = ${sqlString(raceId)}) AS data`,
+  ...RACE_TABLES.map((table) =>
+    `(SELECT count(*) FROM ${table} WHERE race_id = ${sqlString(raceId)}) AS ${table}`),
+].join(", ") + ";";
+
+const inventoryRows = (rows: Record<string, unknown>[]): InventoryRow[] => {
+  if (rows.length !== 1) throw new Error("Incomplete race inventory; refusing deletion");
+  return validateInventory(["races", ...RACE_TABLES].map((name) => ({
+    name,
+    n: rows[0][name] as number,
+    data: name === "races" ? rows[0].data as string | null : null,
+  })));
+};
+
+const validateInventory = (rows: InventoryRow[]): InventoryRow[] => {
+  const expected = new Set<string>(["races", ...RACE_TABLES]);
+  if (rows.length !== expected.size || rows.some((r) =>
+    !expected.delete(r.name) || !Number.isSafeInteger(r.n) || r.n < 0)) {
+    throw new Error("Incomplete race inventory; refusing deletion");
   }
+  return rows;
+};
+
+const totalRows = (rows: InventoryRow[]) => rows.reduce((sum, row) => sum + row.n, 0);
+
+const deleteSql = (raceId: string) => [
+  ...RACE_TABLES.map((table) => `DELETE FROM ${table} WHERE race_id = ${sqlString(raceId)};`),
+  `DELETE FROM races WHERE id = ${sqlString(raceId)};`,
+].join("\n");
+
+const confirmDeletion = async (raceId: string): Promise<boolean> => {
+  if (!process.stdin.isTTY) {
+    throw new Error("Refusing to delete without interactive TTY confirmation (pass --yes to override).");
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return (await rl.question(`\nType "${raceId}" to confirm deletion: `)).trim() === raceId;
+  } finally {
+    rl.close();
+  }
+};
+
+export const runRaceDelete = async (opts: RaceDeleteOpts, deps: {
+  connectRemote?: typeof connectRaceDeleteRemote;
+  confirm?: (raceId: string) => Promise<boolean>;
+  log?: (line: string) => void;
+} = {}): Promise<void> => {
+  const log = deps.log ?? console.log;
+  if (opts.help) {
+    log(HELP);
+    return;
+  }
+  if (!/^[a-zA-Z0-9_-]+$/.test(opts.raceId)) throw new Error("Invalid race ID");
   const dbPath = resolve(opts.sqlite);
   const db = existsSync(dbPath) ? new DatabaseSync(dbPath) : null;
-
+  const prefix = `v0/race/${opts.raceId}/`;
+  let remote: RaceDeleteRemote | undefined;
   try {
-    const raceRow = db
-      ? (db
-        .prepare("SELECT data FROM races WHERE id = ?")
-        .get(opts.raceId) as { data: string } | undefined)
-      : undefined;
-
-    if (!raceRow && !opts.remote) {
-      console.error(
-        `Race not found in ${opts.sqlite}: ${opts.raceId} (pass --env=production to delete from production D1/R2)`,
-      );
-      process.exit(1);
+    const localRows = db ? inventoryRows(db.prepare(inventorySql(opts.raceId)).all() as Record<string, unknown>[]) : [];
+    let remoteRows: InventoryRow[] = [];
+    let keys: string[] = [];
+    if (opts.remote) {
+      remote = await (deps.connectRemote ?? connectRaceDeleteRemote)(opts);
+      // Both inventories must succeed before prompting or mutating anything.
+      // R2 may contain orphaned snapshots/chunks even without a D1 race row.
+      const [results, listed] = await Promise.all([
+        remote.query(inventorySql(opts.raceId)),
+        remote.listKeys(prefix),
+      ]);
+      remoteRows = inventoryRows(results.flatMap((r) => r.results));
+      keys = listed;
+      if (keys.some((key) => !key.startsWith(prefix))) throw new Error("R2 inventory contains a key outside the selected race");
     }
-
-    const race = raceRow
-      ? (JSON.parse(raceRow.data) as { name?: string; active?: { from?: string } })
-      : null;
-
-    const counts: Record<string, number> = {};
-    const chunkFiles = new Set<string>();
-    if (db && raceRow) {
-      for (const table of RACE_TABLES) {
-        const r = db
-          .prepare(`SELECT count(*) AS n FROM ${table} WHERE race_id = ?`)
-          .get(opts.raceId) as { n: number };
-        counts[table] = Number(r?.n ?? 0);
-      }
-      try {
-        const localChunks = db
-          .prepare(
-            "SELECT name, raw_name FROM race_signal_chunks WHERE race_id = ?",
-          )
-          .all(opts.raceId) as { name: string; raw_name: string | null }[];
-        for (const ch of localChunks) {
-          if (ch.name) chunkFiles.add(`signal/${ch.name}`);
-          if (ch.raw_name) chunkFiles.add(`raw/emit/${ch.raw_name}`);
-        }
-      } catch {
-        // table may not exist in very old DBs
-      }
-    }
-
-    const targets = [
-      raceRow ? `SQLite (${opts.sqlite})` : null,
-      opts.remote ? `D1 (${opts.d1}, remote)` : null,
-      opts.remote
-        ? `R2 (${opts.bucket}, jurisdiction=${opts.jurisdiction || "default"}, remote)`
-        : null,
-    ].filter(Boolean);
-
-    console.log(
-      opts.dryRun
-        ? "DRY-RUN — Permanent race deletion preview:"
-        : "DANGER — Permanent race deletion:",
-    );
-    console.log(`  ID:       ${opts.raceId}`);
-    if (race) {
-      console.log(`  Name:     ${race.name ?? "(unnamed)"}`);
-      console.log(`  Date:     ${(race.active?.from ?? "").slice(0, 10) || "-"}`);
-    }
-    if (raceRow) {
-      console.log(
-        `  Local:    athletes=${counts.race_athletes}, tag_signals=${counts.race_tag_signals}, gate_signals=${counts.race_gate_signals}, results=${counts.race_results}, cursors=${counts.race_signal_cursors}`,
-      );
-    }
-    console.log(`  Targets:  ${targets.join(" + ")}`);
-
-    if (opts.dryRun) {
-      console.log("\n[dry-run] No changes made.");
+    if (totalRows(localRows) === 0 && totalRows(remoteRows) === 0 && keys.length === 0) {
+      log(`Nothing to delete: ${opts.raceId} (${opts.remote ? "SQLite, D1 and R2 checked" : "local SQLite"}).`);
       return;
     }
-
-    if (!opts.yes) {
-      if (!process.stdin.isTTY) {
-        console.error(
-          "\nRefusing to delete without interactive TTY confirmation (pass --yes to override).",
-        );
-        process.exit(1);
-      }
-      const rl = createInterface({
-        input: process.stdin,
-        output: process.stdout,
-      });
-      try {
-        const answer = (
-          await rl.question(`\nType "${opts.raceId}" to confirm deletion: `)
-        ).trim();
-        if (answer !== opts.raceId) {
-          console.log("Aborted.");
-          process.exit(1);
-        }
-      } finally {
-        rl.close();
-      }
+    const raceJson = [...remoteRows, ...localRows].find((r) => r.name === "races" && r.data)?.data;
+    const race = raceJson ? JSON.parse(raceJson) as { name?: string; active?: { from?: string } } : null;
+    log(opts.dryRun ? "DRY-RUN — Permanent race deletion preview:" : "DANGER — Permanent race deletion:");
+    log(`  ID:       ${opts.raceId}`);
+    if (race) {
+      log(`  Name:     ${race.name ?? "(unnamed)"}`);
+      log(`  Date:     ${(race.active?.from ?? "").slice(0, 10) || "-"}`);
     }
-
-    if (opts.remote) {
-      try {
-        const remoteChunks = queryRemoteD1<{ name?: string; raw_name?: string | null }>(
-          opts.d1,
-          `SELECT name, raw_name FROM race_signal_chunks WHERE race_id = ${sqlString(opts.raceId)};`,
-        );
-        for (const row of remoteChunks) {
-          if (row.name) chunkFiles.add(`signal/${row.name}`);
-          if (row.raw_name) chunkFiles.add(`raw/emit/${row.raw_name}`);
-        }
-      } catch {
-        // Proceed with local chunk list + standard snapshot files
-      }
-
-      const sql = [
-        ...RACE_TABLES.map((t) => `DELETE FROM ${t} WHERE race_id = ${sqlString(opts.raceId)};`),
-        `DELETE FROM races WHERE id = ${sqlString(opts.raceId)};`,
-      ].join("\n");
-      execRemoteD1(opts.d1, sql);
-      console.log(`[d1:rem]  Deleted race ${opts.raceId} from ${opts.d1}.`);
-
-      const r2Targets = [...R2_FILES, ...chunkFiles];
-      for (const file of r2Targets) {
-        const key = `v0/race/${opts.raceId}/${file}`;
-        deleteRemoteR2Object({
-          bucket: opts.bucket,
-          jurisdiction: opts.jurisdiction,
-          key,
-        });
-        console.log(`[r2:rem]  Deleted ${key}`);
-      }
+    const targets: string[] = [];
+    if (totalRows(localRows)) targets.push(`SQLite (${opts.sqlite}, ${totalRows(localRows)} rows)`);
+    if (totalRows(remoteRows)) targets.push(`D1 (${opts.d1}, remote, ${totalRows(remoteRows)} rows)`);
+    if (keys.length) targets.push(`R2 (${opts.bucket}, jurisdiction=${opts.jurisdiction || "default"}, remote, ${keys.length} objects)`);
+    log(`  Targets:  ${targets.join(" + ")}`);
+    if (opts.dryRun) {
+      log("\n[dry-run] No changes made.");
+      return;
     }
-
-    if (db && raceRow) {
+    if (!opts.yes && !await (deps.confirm ?? confirmDeletion)(opts.raceId)) {
+      throw new Error("Aborted.");
+    }
+    if (remote && totalRows(remoteRows)) {
+      const results = await remote.query(deleteSql(opts.raceId));
+      if (results.length !== RACE_TABLES.length + 1 || results.some((r) =>
+        r.success !== true || !Number.isSafeInteger(r.meta?.changes) || r.meta!.changes! < 0)) {
+        throw new Error("D1 did not confirm affected-row counts; retry to inspect remaining data");
+      }
+      const deleted = results.reduce((sum, r) => sum + r.meta!.changes!, 0);
+      log(`[d1:rem]  ${deleted ? `Deleted ${deleted} row(s)` : "No rows remaining"} for ${opts.raceId} in ${opts.d1}.`);
+    }
+    if (remote && keys.length) {
+      const deleted = await remote.deleteKeys(prefix, keys);
+      log(`[r2:rem]  Deleted ${deleted} object(s) under ${prefix}`);
+    }
+    if (db && totalRows(localRows)) {
       db.exec("BEGIN");
       try {
+        let deleted = 0;
         for (const table of RACE_TABLES) {
-          db.prepare(`DELETE FROM ${table} WHERE race_id = ?`).run(opts.raceId);
+          deleted += Number(db.prepare(`DELETE FROM ${table} WHERE race_id = ?`).run(opts.raceId).changes);
         }
-        db.prepare("DELETE FROM races WHERE id = ?").run(opts.raceId);
+        deleted += Number(db.prepare("DELETE FROM races WHERE id = ?").run(opts.raceId).changes);
         db.exec("COMMIT");
-        console.log(`[sqlite] Deleted race ${opts.raceId} from ${opts.sqlite}.`);
+        log(`[sqlite] Deleted ${deleted} row(s) for ${opts.raceId} from ${opts.sqlite}.`);
       } catch (err) {
         db.exec("ROLLBACK");
         throw err;
       }
     }
-
-    if (!opts.remote) {
-      console.log(
-        `Note: deleted from local SQLite only. Pass --env=production to also delete from production D1 + R2.`,
-      );
-    }
+    if (!opts.remote) log("Note: deleted from local SQLite only. Pass --env=production to also delete from production D1 + R2.");
   } finally {
     db?.close();
   }
@@ -305,8 +273,9 @@ const isDirectRun = () =>
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 
 if (isDirectRun()) {
+  const main = async () => runRaceDelete(parseRaceDeleteArgs(process.argv.slice(2)));
   main().catch((err) => {
     console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
+    process.exitCode = 1;
   });
 }

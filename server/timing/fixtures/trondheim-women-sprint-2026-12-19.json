@@ -1,0 +1,24 @@
+{
+  "source": "Official results supplied by the operator, 2026-12-19",
+  "raceId": "01ma4xdfh7qe60aajczm7ebxg0",
+  "cat": "Kvinner junior",
+  "quarterfinals": [
+    {"number":1,"scheduledStart":"13:30:00","rows":[[601,"3:11.75"],[610,"3:12.70"],[611,"3:13.29"],[620,"3:13.30"],[621,"3:18.49"],[630,"3:21.59"]]},
+    {"number":2,"scheduledStart":"13:34:00","rows":[[607,"3:08.12"],[604,"3:08.96"],[614,"3:09.32"],[617,"3:13.74"],[624,"3:13.80"],[627,"3:16.16"]]},
+    {"number":3,"scheduledStart":"13:38:00","rows":[[605,"3:07.60"],[606,"3:10.23"],[615,"3:17.01"],[625,"3:17.46"],[616,"3:17.94"],[626,"3:22.00"]]},
+    {"number":4,"scheduledStart":"13:42:00","rows":[[602,"3:09.24"],[609,"3:09.63"],[612,"3:09.66"],[622,"3:11.42"],[619,"3:16.02"],[629,"3:19.01"]]},
+    {"number":5,"scheduledStart":"13:46:00","rows":[[603,"3:06.54"],[608,"3:08.32"],[613,"3:08.83"],[628,"3:10.97"],[618,"3:11.45"],[623,"3:17.72"]]}
+  ],
+  "semifinals": [
+    {"number":1,"scheduledStart":"14:11:00","bibs":[601,605,607,604,610,614]},
+    {"number":2,"scheduledStart":"14:16:00","bibs":[602,603,606,608,609,613]}
+  ],
+  "final": {"scheduledStart":"14:36:00"},
+  "names": {
+    "601":"Eline Skaar", "610":"Emilie Ruud Lia", "611":"Anna Jensen", "620":"Oda Skari", "621":"Ingrid Brathole Hindberg", "630":"Ida Marie Sirevåg Partzsch Norden-…",
+    "607":"Ingeborg Marvik Dahl Rystad", "604":"Sanna Hallingstad", "614":"Erle Henriette Soldal Ursin", "617":"Malin Flem", "624":"Othilie Bosdal Thorsen", "627":"Hedda Njå Bjørkmann",
+    "605":"Mia Brustad-Olsen", "606":"Louise Marken Tronrud", "615":"Signe Farbu", "625":"Nicoline Strand", "616":"Nora Catharina Bartnes", "626":"Marit Storler Snøfugl",
+    "602":"Ingrid Skaar", "609":"Maria Sæther Verdenius", "612":"Mia Matheson Fergestad", "622":"Matilde Haugen Reiss-Jacobsen", "619":"Elspeth Cruickshank", "629":"Julie Wågsæther Femoen",
+    "603":"Julie Bersås", "608":"Mille Sophie Sveinhaug Årnes", "613":"Hedvig Ragnhild Doksrød", "628":"Lisa Mjaaland", "618":"Maja Sildnes Olsen", "623":"Maria Schei Alsgaard"
+  }
+}

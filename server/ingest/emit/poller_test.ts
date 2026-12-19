@@ -635,6 +635,7 @@ test("to_time_signal parses BM and BP messages, handles msec padding/omission, a
       .epochNanoseconds,
     seq: 802n,
     code: 0,
+    elapsedNs: 1_722_141_000_000n,
   });
   assertEquals(timeSignalFromEmit(bm, tz), bmSignal);
 
@@ -1220,6 +1221,7 @@ test("poller recovers earlier race-day TagPassMessages via leading gap even when
       if (url === leadingGapUrl) {
         return makePage([aprRace1, aprRace2], nextUrl1, nextSet1, serial);
       }
+      if (url.includes("&f=")) return makePage([], url, "", serial);
       throw new Error(`Unexpected URL: ${url}`);
     },
   };

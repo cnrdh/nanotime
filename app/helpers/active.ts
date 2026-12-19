@@ -135,8 +135,12 @@ export const isSectionActiveNow = (
 };
 
 /** A row has a finish result (time in goal). */
-export const hasFinishResult = (row: ActiveCheckRow): boolean =>
-  Boolean(row.used);
+export const hasFinishResult = (row: ActiveCheckRow): boolean => {
+  const status = row.status ?? row.resultStatus;
+  // Status distinguishes a real finish from a selected intermediate's elapsed time.
+  if (status) return status === "FIN" || status === "COM";
+  return Boolean(row.used);
+};
 
 /**
  * True when the athlete has started: not DNS, and either has a result/split pass,

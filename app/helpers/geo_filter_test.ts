@@ -4,6 +4,8 @@ import {
   applyGeoFilter,
   buildGeoOptions,
   buildGeoOrgIndex,
+  loadClubPlaceIndex,
+  GEO_UNKNOWN,
   parseGeoFilter,
   searchGeoOptions,
   serializeGeoFilter,
@@ -42,6 +44,25 @@ const athletes: Starter[] = [
 ];
 
 describe("geo_filter", () => {
+  it("loads club geography for both place options and actual filtering", async () => {
+    const places = await loadClubPlaceIndex();
+    const racers = [mk("a", "Kvaløysletta Skilag", "NOR"), mk("b", "Bardu IL", "NOR"), mk("c", "Unknown club", "NOR")];
+    assert.deepEqual(applyGeoFilter(racers, { county: "Troms" }, places).map(a => a.id), ["a", "b"]);
+    assert.deepEqual(applyGeoFilter(racers, { municipality: "Tromsø" }, places).map(a => a.id), ["a"]);
+    assert.equal(buildGeoOptions(racers, {}, places).municipality.find(o => o.value === "Bardu")?.count, 1);
+  });
+
+  it("resolves unambiguous club abbreviations, without guessing ambiguous or unknown clubs", () => {
+    const places = buildGeoOrgIndex([
+      { name: "Varden Meråker Idrettslag", adm1: "Trøndelag", adm2: "Meråker" },
+      { name: "IL Same", adm1: "A", adm2: "A" },
+      { name: "Same IL", adm1: "B", adm2: "B" },
+    ]);
+    const racers = [mk("a", "IL Varden Meråker", "NOR"), mk("b", "Same Idrettslag", "NOR"), mk("c", "Varden", "NOR")];
+    assert.deepEqual(applyGeoFilter(racers, { municipality: "Meråker" }, places).map(a => a.id), ["a"]);
+    assert.equal(applyGeoFilter(racers, { county: "A" }, places).length, 0);
+    assert.equal(applyGeoFilter(racers, { county: "B" }, places).length, 0);
+  });
   it("filters on each dimension, combining with AND", () => {
     assert.deepEqual(
       applyGeoFilter(athletes, { country: "SWE" }, index).map((a) => a.id),
@@ -75,6 +96,7 @@ describe("geo_filter", () => {
     assert.deepEqual(opts.county.map((o) => o.value).sort(), [
       "Troms",
       "Trøndelag",
+      GEO_UNKNOWN,
     ]);
     assert.equal(opts.country.find((o) => o.value === "NOR")?.count, 2);
   });
@@ -92,4 +114,37 @@ describe("geo_filter", () => {
     assert.deepEqual(parseGeoFilter(serializeGeoFilter(f)), f);
     assert.deepEqual(parseGeoFilter("bogus:1,club"), {});
   });
+});
+
+
+it("missing place values have explicit labels, counts and URL-persistent filters", () => {
+  const racers = [...athletes, mk("missing", "", "  ")];
+  const options = buildGeoOptions(racers, {}, index, "nb");
+  assert.deepEqual(options.county.find(o => o.value === GEO_UNKNOWN), {
+    dimension: "county", value: GEO_UNKNOWN, label: "Uten fylke", count: 2,
+  });
+  assert.equal(options.country.find(o => o.value === GEO_UNKNOWN)?.label, "Uten land");
+  assert.equal(options.municipality.find(o => o.value === GEO_UNKNOWN)?.label, "Uten kommune");
+  assert.deepEqual(applyGeoFilter(racers, { county: GEO_UNKNOWN }, index).map(a => a.id), ["d", "missing"]);
+  assert.deepEqual(applyGeoFilter(racers, { country: "SWE", county: GEO_UNKNOWN }, index).map(a => a.id), ["d"]);
+  assert.deepEqual(applyGeoFilter(racers, { country: GEO_UNKNOWN }, index).map(a => a.id), ["missing"]);
+  assert.equal(buildGeoOptions(racers, { county: GEO_UNKNOWN }, index).club[0].value, "Djurgården");
+  const filter = { county: GEO_UNKNOWN, municipality: GEO_UNKNOWN };
+  assert.deepEqual(parseGeoFilter(serializeGeoFilter(filter)), filter);
+  assert.equal(applyGeoFilter(racers, {}, index).length, 5);
+});
+
+
+it("missing clubs and teams are independently selectable and preserve other filters", () => {
+  const racers = [...athletes, mk("missing", "", "NOR")];
+  const options = buildGeoOptions(racers, {}, index, "nb");
+  assert.equal(options.club.find(o => o.value === GEO_UNKNOWN)?.label, "Uten klubb");
+  assert.equal(options.club.find(o => o.value === GEO_UNKNOWN)?.count, 1);
+  assert.equal(options.team.find(o => o.value === GEO_UNKNOWN)?.label, "Uten lag");
+  assert.equal(options.team.find(o => o.value === GEO_UNKNOWN)?.count, 3);
+  assert.deepEqual(applyGeoFilter(racers, { club: GEO_UNKNOWN }, index).map(a => a.id), ["missing"]);
+  assert.deepEqual(applyGeoFilter(racers, { team: GEO_UNKNOWN, county: "Troms" }, index).map(a => a.id), ["b"]);
+  const filter = { club: GEO_UNKNOWN, team: GEO_UNKNOWN };
+  assert.deepEqual(parseGeoFilter(serializeGeoFilter(filter)), filter);
+  assert.deepEqual(applyGeoFilter(racers, filter, index).map(a => a.id), ["missing"]);
 });

@@ -93,6 +93,7 @@ export interface AthleteAuditEntry {
 }
 
 export interface ChunkManifestResponse {
+  competitionConfig?: Pick<Race, "competition" | "startType" | "runs" | "sprint">;
   raceId: string;
   status: RacePhase;
   chunks: SignalChunk[];
@@ -101,6 +102,8 @@ export interface ChunkManifestResponse {
 export type SignalChunkPayload = Uint8Array | string;
 
 export interface RaceMachineFetchers {
+  /** Operator reviews must see decisions saved after a completed race's cached metadata. */
+  preferFreshManifest?: boolean;
   fetchChunkManifest: (
     raceId: string,
     afterSeq: number,
@@ -237,6 +240,8 @@ export class RaceStateMachine {
   getAthlete(id: string): Starter | undefined {
     return this.#getReduced().athletesById.get(id);
   }
+
+  getSprintResults() { return this.#getReduced().sprint; }
 
   /** All starters sorted by bib, reflecting live start/tag/flag/gate edits. */
   getAthletes(): readonly Starter[] {
@@ -551,6 +556,13 @@ export class RaceStateMachine {
     });
   }
 
+  #applyCompetitionConfig(config: ChunkManifestResponse["competitionConfig"]): void {
+    if (!config) return;
+    const { competition, startType, runs, sprint } = this.race;
+    if (JSON.stringify({ competition: competition ?? "standard", startType, runs, sprint }) === JSON.stringify(config)) return;
+    this.updateRace({ ...this.race, competition: undefined, startType: undefined, runs: undefined, sprint: undefined, ...config });
+  }
+
   /** Update race metadata in place without tearing down live polling or subscribers. */
   updateRace(nextRace: Race): void {
     const prevPhase = this.phase;
@@ -844,6 +856,7 @@ export class RaceStateMachine {
         if (
           !this.hydrated &&
           this.phase === "completed" &&
+          !fetchers.preferFreshManifest &&
           Array.isArray(this.race.signalChunks) &&
           this.race.signalChunks.length > 0
         ) {
@@ -870,6 +883,7 @@ export class RaceStateMachine {
         );
 
         if (manifest) {
+          this.#applyCompetitionConfig(manifest.competitionConfig);
           this.phase = manifest.status;
           let hadFailure = false;
           if (manifest.chunks.length > 0) {
@@ -970,6 +984,7 @@ export class RaceStateMachine {
           ac.signal,
         );
         if (manifest) {
+          this.#applyCompetitionConfig(manifest.competitionConfig);
           this.phase = manifest.status;
           let hadFailure = false;
           if (manifest.chunks.length > 0) {

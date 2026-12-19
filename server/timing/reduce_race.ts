@@ -1,3 +1,6 @@
+import { reduceSprintRace, type SprintState } from "./sprint.ts";
+import { hydrateEmitElapsedCounters } from "../storage/emit_elapsed_evidence.ts";
+import { guessTagsFromStartGate, supportsStartGateTagGuessing, type GuessStart } from "./tag_guess.ts";
 import {
   formatClockMsNs,
   formatIsoDurationNs,
@@ -7,6 +10,7 @@ import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
 import type { RaceResultRecord, StorageBackend } from "../storage/types.ts";
 import type { EmitStation, Race, Starter } from "../types.ts";
 import {
+  buildFinishTimerIdSet,
   computeAthleteResult,
   computePlannedStartNs,
   resolveStartNs,
@@ -80,7 +84,7 @@ export interface PurePhotocellMatchOptions {
   maxBeforeMs?: number;
   /** Maximum ms a photocell beam break may follow the finish chip pass (chip loop ahead of finish line). Default: 2000. */
   maxAfterMs?: number;
-  /** Preferred lower bound (ms before chip pass) prioritized ahead of earlier [-maxBeforeMs, -preferredBeforeMs) triggers. Default: 50. */
+  /** Optional narrower early-pulse preference. Default: the entire accepted window, choosing its earliest eligible pulse. */
   preferredBeforeMs?: number;
   /** Debounce window (ms) after a claimed beam break to ignore trailing-leg/pole double breaks when athletes are separated. Default: 180. */
   bounceWindowMs?: number;
@@ -101,6 +105,7 @@ export interface ReduceRaceStateParams {
 }
 
 export interface ReducedRaceState {
+  sprint?: SprintState;
   signalLog: TimeSignalEvent[];
   voidedTargets: Set<string>;
   athletesById: Map<string, Starter>;
@@ -110,6 +115,7 @@ export interface ReducedRaceState {
   activeSignalCountByAthleteId: Map<string, number>;
   touchedAthleteIds: Set<string>;
   matchedPhotocellByEventId: Map<string, string>;
+  startSignalByAthleteId: Map<string, { eventId: string; receiver: string | null; source: TimeSignalEvent["src"] }>;
   liveEvents: ReducedLiveEvent[];
 }
 
@@ -117,7 +123,6 @@ const DEFAULT_MAX_DEVIATION_MS = 5000;
 const DEFAULT_PORT_STATUS = 1;
 const DEFAULT_PHOTOCELL_MAX_BEFORE_MS = 200;
 const DEFAULT_PHOTOCELL_MAX_AFTER_MS = 2000;
-const DEFAULT_PHOTOCELL_PREFERRED_BEFORE_MS = 50;
 const DEFAULT_PHOTOCELL_BOUNCE_MS = 180;
 const DEFAULT_PHOTOCELL_BUNCH_MS = 250;
 
@@ -272,7 +277,10 @@ export const resolveTimerIdForPass = (
  * - Applies explicit `op: "start"` overrides before automatic `op: "gate"` matching so
  *   operator overrides always win and voiding an override restores gate matching.
  */
-export const reduceRaceState = ({
+export const reduceRaceState = (params: ReduceRaceStateParams): ReducedRaceState =>
+  params.race.competition === "sprint" ? reduceSprintRace(params, reduceStandardRaceState) : reduceStandardRaceState(params);
+
+const reduceStandardRaceState = ({
   race,
   initialStarters,
   events,
@@ -302,11 +310,16 @@ export const reduceRaceState = ({
     voidedTargets.add(ev.target);
   }
 
+  const startPolicy = race.timing?.startGate;
+  const legacyAutomatic = (ev: TimeSignalEvent) => ev.op === "start" && ev.src === "gate" && ev.id.startsWith("gate-match:");
+  const legacyStarts = startPolicy?.replayAutomatic ? signalLog.filter(legacyAutomatic) : [];
+
   // 3. Deep-copy initial starters into fresh working maps
   const athletesById = new Map<string, Starter>();
   const athletesByBib = new Map<number, Starter>();
   const tagToAthletes = new Map<string, Starter[]>();
   const touchedAthleteIds = new Set<string>();
+  const rejectedGuesses = new Map<string, Set<string>>();
 
   const linkTag = (athlete: Starter, tag: string) => {
     const key = tag.trim();
@@ -328,7 +341,14 @@ export const reduceRaceState = ({
   };
 
   for (const a of initialStarters) {
-    const copy: Starter = { ...a, tags: [...(a.tags ?? [])] };
+    const derivedTags = new Set(a.tagGuesses?.filter(g => g.applied).map(g => g.tag) ?? []);
+    const copy: Starter = { ...a, tags: (a.tags ?? []).filter(t => !derivedTags.has(t)) };
+    delete copy.tagGuesses;
+    // Clear a cached start only when its exact value is proven to have come
+    // from the legacy automatic matcher. Explicit operator events replay below.
+    if (legacyStarts.some((ev) => ev.op === "start" && ev.athleteId === a.id && ev.ns === a.start)) {
+      copy.start = undefined;
+    }
     athletesById.set(copy.id, copy);
     if (copy.bib !== undefined) athletesByBib.set(copy.bib, copy);
     for (const tag of copy.tags ?? []) {
@@ -337,12 +357,15 @@ export const reduceRaceState = ({
   }
 
   // 4. Pass 1a: Replay non-voided tag & flag mutations first (so retroactive chip links apply to start events too)
+  const startSignalByAthleteId = new Map<string, { eventId: string; receiver: string | null; source: TimeSignalEvent["src"] }>();
   const operatorStarts: TimeSignalStart[] = [];
+  const startDeviceByAthleteId = new Map<string, string>();
   const attributedHardwareStarts: TimeSignalStart[] = [];
   const unattributedStartTriggers: (TimeSignalStart | TimeSignalGate)[] = [];
 
   for (const ev of signalLog) {
     if (voidedTargets.has(ev.id)) continue;
+    if (startPolicy?.replayAutomatic && legacyAutomatic(ev)) continue;
 
     if (ev.op === "tag") {
       const ath = athletesById.get(ev.athleteId);
@@ -353,6 +376,10 @@ export const reduceRaceState = ({
         for (const t of ev.add ?? []) tagSet.add(t);
         for (const t of ev.remove ?? []) tagSet.delete(t);
         ath.tags = [...tagSet];
+        const rejected = rejectedGuesses.get(ath.id) ?? new Set<string>();
+        for (const tag of ev.add ?? []) rejected.delete(tag);
+        for (const tag of ev.remove ?? []) rejected.add(tag);
+        rejectedGuesses.set(ath.id, rejected);
         touchedAthleteIds.add(ath.id);
       }
       continue;
@@ -408,13 +435,26 @@ export const reduceRaceState = ({
     for (const ath of resolveStartBearers(ev)) {
       ath.start = ev.ns;
       operatorStartedIds.add(ath.id);
+      startSignalByAthleteId.set(ath.id, { eventId: ev.id, receiver: null, source: ev.src });
       touchedAthleteIds.add(ath.id);
     }
   }
+  const chipStartFallbacks: TimeSignalStart[] = [];
+  const preferGateStart = supportsStartGateTagGuessing(race) || race.timing?.guessTagsFromStartGate !== undefined || startPolicy ||
+    signalLog.some(e => e.op === "tag" && e.guess);
   for (const ev of attributedHardwareStarts) {
+    // Dedicated chip readers encode starts differently from stored tag passes.
+    // Keep physical gate selection independent of whether a tag is confirmed.
+    if (preferGateStart && ev.tag && !ev.athleteId && ev.bib === undefined && ev.src !== "gate") {
+      chipStartFallbacks.push(ev);
+      continue;
+    }
     for (const ath of resolveStartBearers(ev)) {
       if (operatorStartedIds.has(ath.id)) continue;
       ath.start = ev.ns;
+      const device = signalDevice(ev);
+      if (device) startDeviceByAthleteId.set(ath.id, normalizeTimerId(device));
+      startSignalByAthleteId.set(ath.id, { eventId: ev.id, receiver: device ? normalizeTimerId(device) : null, source: ev.src });
       touchedAthleteIds.add(ath.id);
     }
   }
@@ -424,7 +464,7 @@ export const reduceRaceState = ({
     const portStatus = gateOptions?.portStatus ?? DEFAULT_PORT_STATUS;
     const allowedStations = resolveAllowedGateStations(
       race,
-      gateOptions?.stationSerials,
+      gateOptions?.stationSerials ?? startPolicy?.receiverPriority,
     );
     const maxDeviationMs = gateOptions?.maxDeviationMs ?? DEFAULT_MAX_DEVIATION_MS;
     const maxEarlyNs = msToNs(gateOptions?.maxEarlyMs ?? maxDeviationMs);
@@ -441,6 +481,16 @@ export const reduceRaceState = ({
       plannedStartCache.set(ath.id, computePlannedStartNs(race, ath));
     }
 
+    // Prefer receiver identity, not network arrival order or earliest clock.
+    // Canonical time/id order within a receiver is preserved, including ties.
+    const priority = startPolicy?.receiverPriority;
+    if (priority) unattributedStartTriggers.sort((a, b) => {
+      const rank = (ev: TimeSignalEvent) => {
+        const i = priority.indexOf(normalizeTimerId(signalDevice(ev) ?? ""));
+        return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+      };
+      return rank(a) - rank(b) || compareSignalEvents(a, b);
+    });
     for (const ev of unattributedStartTriggers) {
       if (ev.op === "gate") {
         const { gate, state } = resolveGateChannel(ev);
@@ -479,9 +529,50 @@ export const reduceRaceState = ({
 
       if (best && !tied) {
         best.athlete.start = gateNs;
+        startDeviceByAthleteId.set(best.athlete.id, normTimer);
+        startSignalByAthleteId.set(best.athlete.id, { eventId: ev.id, receiver: normTimer, source: ev.src });
         startedSet.add(best.athlete.id);
         touchedAthleteIds.add(best.athlete.id);
       }
+    }
+  }
+
+  const fixedStartIds = new Set([...athletesById.values()].filter(a => a.start != null).map(a => a.id));
+  for (const ev of chipStartFallbacks) {
+    for (const ath of resolveStartBearers(ev)) {
+      if (fixedStartIds.has(ath.id)) continue;
+      ath.start = ev.ns;
+      const device = signalDevice(ev);
+      if (device) startDeviceByAthleteId.set(ath.id, normalizeTimerId(device));
+      startSignalByAthleteId.set(ath.id, { eventId: ev.id, receiver: device ? normalizeTimerId(device) : null, source: ev.src });
+      touchedAthleteIds.add(ath.id);
+    }
+  }
+
+  // Inference is rebuilt from confirmed ownership and physical gate evidence on every replay.
+  // No automatic events are appended, so disabling the setting retracts provisional links.
+  const gateStarts = new Map<string, GuessStart>();
+  const allStarts = new Map<string, GuessStart>();
+  const eventById = new Map(signalLog.map(e => [e.id, e]));
+  for (const athlete of athletesById.values()) {
+    const provenance = startSignalByAthleteId.get(athlete.id);
+    const event = provenance ? eventById.get(provenance.eventId) : undefined;
+    const ns = athlete.start ?? computePlannedStartNs(race, athlete);
+    if (ns != null) allStarts.set(athlete.id, { ns, receiver: provenance?.receiver });
+    if (athlete.start != null && provenance && event &&
+      (provenance.source === "gate" || (event.op === "gate" && resolveGateChannel(event).gate === "start"))) {
+      gateStarts.set(athlete.id, { ns: athlete.start, eventId: provenance.eventId, receiver: provenance.receiver });
+    }
+  }
+  const guesses = guessTagsFromStartGate({ race, athletes: [...athletesById.values()],
+    events: signalLog.filter(e => !voidedTargets.has(e.id)), gateStarts, allStarts, rejected: rejectedGuesses });
+  for (const [id, tagGuesses] of guesses) {
+    const athlete = athletesById.get(id)!;
+    athlete.tagGuesses = tagGuesses;
+    for (const guess of tagGuesses) if (guess.applied) {
+      athlete.tags.push(guess.tag);
+      linkTag(athlete, guess.tag);
+      touchedAthleteIds.add(id);
     }
   }
 
@@ -654,22 +745,25 @@ export const reduceRaceState = ({
       athlete,
       signals: active,
       nowIso,
+      startSignalSource: startSignalByAthleteId.get(athlete.id)?.source,
     });
     resultsByAthleteId.set(athlete.id, result);
   }
 
-  // 7b. Pair unattributed finish photocell triggers (F1-1) with automatic Emit chip finish passes
-  if (photocellOptions?.enabled !== false && finishPhotocells.length > 0) {
+  // 7b. Pair finish photocells, then select a consistent receiver for chip fallback.
+  {
     const maxBeforeNs = msToNs(
       photocellOptions?.maxBeforeMs ?? DEFAULT_PHOTOCELL_MAX_BEFORE_MS,
     );
     const maxAfterNs = msToNs(
       photocellOptions?.maxAfterMs ?? DEFAULT_PHOTOCELL_MAX_AFTER_MS,
     );
-    const preferredBeforeNs = msToNs(
-      photocellOptions?.preferredBeforeMs ??
-        DEFAULT_PHOTOCELL_PREFERRED_BEFORE_MS,
-    );
+    // An accepted early pulse may precede the ankle chip by more than 50 ms.
+    // Skipping it in favor of a later pulse can steal the next racer's finish.
+    // Keep an explicit caller override, but default to the full accepted window.
+    const preferredBeforeNs = photocellOptions?.preferredBeforeMs !== undefined
+      ? msToNs(photocellOptions.preferredBeforeMs)
+      : maxBeforeNs;
     const bounceNs = msToNs(
       photocellOptions?.bounceWindowMs ?? DEFAULT_PHOTOCELL_BOUNCE_MS,
     );
@@ -678,7 +772,7 @@ export const reduceRaceState = ({
     );
 
     const photocellsByDevice = new Map<string, UnattributedPhotocellTrigger[]>();
-    for (const pc of finishPhotocells) {
+    for (const pc of photocellOptions?.enabled === false ? [] : finishPhotocells) {
       const list = photocellsByDevice.get(pc.deviceNorm) ?? [];
       list.push(pc);
       photocellsByDevice.set(pc.deviceNorm, list);
@@ -694,6 +788,8 @@ export const reduceRaceState = ({
     }
 
     const chipFinishesByDevice = new Map<string, FinishChipCandidate[]>();
+    const crossingsByAthlete = new Map<string, { originalIdx: number; indices: Set<number>; candidates: Map<string, FinishChipCandidate> }>();
+    const pairedByAthlete = new Map<string, { fin: FinishChipCandidate; pc: UnattributedPhotocellTrigger }[]>();
     for (const athlete of athletesById.values()) {
       const result = resultsByAthleteId.get(athlete.id);
       if (!result || result.status !== "FIN" || result.finishNs === null) {
@@ -731,23 +827,38 @@ export const reduceRaceState = ({
       // Never override operator/camera/manual/attributed-photocell finishes
       if (!sourceEv || sourceEv.src !== "emit") continue;
 
-      const deviceNorm = normalizeTimerId(finishSig.timer);
-      if (!photocellsByDevice.has(deviceNorm)) continue;
-
-      const floorStart = result.startNs !== null ? result.startNs + 1n : 0n;
+      const { passStartNs } = resolveStartNs(race, athlete, startSignalByAthleteId.get(athlete.id)?.source);
+      const floorStart = passStartNs !== null ? passStartNs + 1n : 0n;
       const floorPrev = prevSplitNs !== null ? prevSplitNs + 1n : 0n;
       const minAllowedNs = floorPrev > floorStart ? floorPrev : floorStart;
-
-      const list = chipFinishesByDevice.get(deviceNorm) ?? [];
-      list.push({
-        athlete,
-        activeIdx,
-        timerId: finishSig.timer,
-        deviceNorm,
-        bmNs: finishSig.ns,
-        minAllowedNs,
-      });
-      chipFinishesByDevice.set(deviceNorm, list);
+      const group = race.groups?.find((g) => g.name === athlete.group);
+      const finishIds = buildFinishTimerIdSet(race, group);
+      const indices = new Set<number>();
+      const candidatesByDevice = new Map<string, FinishChipCandidate>();
+      // Parallel receivers and dual chips can describe the same crossing. Pair
+      // one chip per receiver, including backups when the first has no photocell.
+      for (let i = 0; i < bucket.active.length; i++) {
+        const sig = bucket.active[i];
+        const deviceNorm = normalizeTimerId(sig.timer);
+        if (!finishIds.has(sig.timer) && !finishIds.has(deviceNorm)) continue;
+        if (sig.ns < minAllowedNs || sig.ns < finishSig.ns - maxBeforeNs || sig.ns > finishSig.ns + maxAfterNs) continue;
+        if (!sig.id || passEventsById.get(sig.id)?.src !== "emit") continue;
+        indices.add(i);
+        const previous = candidatesByDevice.get(deviceNorm);
+        const distance = sig.ns >= finishSig.ns ? sig.ns - finishSig.ns : finishSig.ns - sig.ns;
+        const previousDistance = previous
+          ? (previous.bmNs >= finishSig.ns ? previous.bmNs - finishSig.ns : finishSig.ns - previous.bmNs)
+          : null;
+        if (previousDistance !== null && previousDistance <= distance) continue;
+        candidatesByDevice.set(deviceNorm, { athlete, activeIdx: i, timerId: sig.timer, deviceNorm, bmNs: sig.ns, minAllowedNs });
+      }
+      crossingsByAthlete.set(athlete.id, { originalIdx: activeIdx, indices, candidates: candidatesByDevice });
+      for (const [deviceNorm, candidate] of candidatesByDevice) {
+        if (!photocellsByDevice.has(deviceNorm)) continue;
+        const list = chipFinishesByDevice.get(deviceNorm) ?? [];
+        list.push(candidate);
+        chipFinishesByDevice.set(deviceNorm, list);
+      }
     }
 
     for (const [deviceNorm, finishes] of chipFinishesByDevice) {
@@ -796,15 +907,13 @@ export const reduceRaceState = ({
         lastClaimedPcNs = primary.ns;
         lastClaimedBmNs = fin.bmNs;
         matchedPhotocellByEventId.set(primary.ev.id, fin.athlete.id);
+        const pairs = pairedByAthlete.get(fin.athlete.id) ?? [];
+        pairs.push({ fin, pc: primary });
+        pairedByAthlete.set(fin.athlete.id, pairs);
 
         const bucket = signalsByAthlete.get(fin.athlete.id)!;
-        const origSig = bucket.active[fin.activeIdx];
-        bucket.active[fin.activeIdx] = {
-          ...origSig,
-          ns: primary.ns,
-        };
 
-        // Keep audit log & live candidate in sync with the paired photocell timestamp
+        // Retain all paired receiver evidence in the audit, as well as raw reads.
         bucket.audit.push({
           eventId: primary.ev.id,
           timer: fin.timerId,
@@ -822,21 +931,38 @@ export const reduceRaceState = ({
           return ans < bns ? -1 : ans > bns ? 1 : a.eventId.localeCompare(b.eventId);
         });
 
-        for (const cand of bucket.liveCandidates) {
-          if (cand.timerId === fin.timerId && cand.nsBig === fin.bmNs) {
-            cand.nsBig = primary.ns;
-            break;
-          }
-        }
-
-        const updated = computeAthleteResult({
-          race,
-          athlete: fin.athlete,
-          signals: bucket.active,
-          nowIso,
-        });
-        resultsByAthleteId.set(fin.athlete.id, updated);
       }
+    }
+
+    for (const [athleteId, crossing] of crossingsByAthlete) {
+      const bucket = signalsByAthlete.get(athleteId)!;
+      const startDevice = startDeviceByAthleteId.get(athleteId);
+      const pairs = pairedByAthlete.get(athleteId) ?? [];
+      const selected = pairs.find((p) => p.fin.deviceNorm === startDevice)
+        ?? pairs.find((p) => p.fin.activeIdx === crossing.originalIdx)
+        ?? pairs.sort((a, b) => a.pc.ns < b.pc.ns ? -1 : a.pc.ns > b.pc.ns ? 1 : a.pc.ev.id.localeCompare(b.pc.ev.id))[0];
+      // If no pulse was available, keep start and chip finish on the same
+      // receiver when possible. Earliest-across-receivers mixes their clocks.
+      // A valid paired photocell still takes precedence over a raw chip read.
+      const fin = selected?.fin ?? (startDevice ? crossing.candidates.get(startDevice) : undefined);
+      if (!fin || (!selected && fin.activeIdx === crossing.originalIdx)) continue;
+      const finishNs = selected?.pc.ns ?? fin.bmNs;
+      // Exclude only this crossing's automatic alternatives from the derived
+      // input. Raw events, earlier lap readings and manual finishes are retained.
+      const corrected = bucket.active.flatMap((sig, i) => {
+        if (i === fin.activeIdx) return [{ ...sig, ns: finishNs }];
+        return crossing.indices.has(i) ? [] : [sig];
+      });
+      for (const cand of bucket.liveCandidates) {
+        if (cand.ev.id === bucket.active[fin.activeIdx].id) {
+          cand.nsBig = finishNs;
+          break;
+        }
+      }
+      resultsByAthleteId.set(athleteId, computeAthleteResult({
+        race, athlete: fin.athlete, signals: corrected, nowIso,
+        startSignalSource: startSignalByAthleteId.get(athleteId)?.source,
+      }));
     }
   }
 
@@ -905,10 +1031,11 @@ export const reduceRaceState = ({
       // Fallback when group has no explicit timer specs: emit at most 1 pass per
       // station up to and including finishNs (skipping pre-start & post-finish noise).
       const startNs = result.startNs;
+      const { passStartNs } = resolveStartNs(race, athlete, startSignalByAthleteId.get(athlete.id)?.source);
       const seenStations = new Set<string>();
       for (const cand of bucket.liveCandidates) {
         const { ev, nsBig, dev, actor, bearersCount, station } = cand;
-        if (ev.src === "emit" && startNs !== null && nsBig <= startNs) {
+        if (ev.src === "emit" && passStartNs !== null && nsBig <= passStartNs) {
           continue;
         }
         if (result.finishNs !== null && nsBig > result.finishNs) {
@@ -962,6 +1089,7 @@ export const reduceRaceState = ({
     activeSignalCountByAthleteId,
     touchedAthleteIds,
     matchedPhotocellByEventId,
+    startSignalByAthleteId,
     liveEvents,
   };
 };
@@ -979,6 +1107,7 @@ export const timeSignalToPassEvent = (sig: TimeSignal): TimeSignalPass => {
     src: "emit",
     device: sig.timer,
     tag: String(sig.tag),
+    ...(sig.elapsedNs !== undefined ? { elapsedNs: sig.elapsedNs } : {}),
   };
 };
 
@@ -1032,6 +1161,7 @@ export const reduceRaceStateFromStorage = async (
   storage: StorageBackend,
   opts: {
     athletes?: Starter[];
+    /** Include start gates by default, matching the browser's full signal replay. */
     includeGates?: boolean;
     includeFinishPhotocells?: boolean;
     includeLiveEvents?: boolean;
@@ -1041,7 +1171,8 @@ export const reduceRaceStateFromStorage = async (
   } = {},
 ): Promise<ReducedRaceState> => {
   const includeFinishPhotocells = opts.includeFinishPhotocells ?? true;
-  const needGates = Boolean(opts.includeGates || includeFinishPhotocells);
+  const includeGates = opts.includeGates ?? true;
+  const needGates = includeGates || includeFinishPhotocells;
   const [athletes, tagSignals, gateSignals, raceEvents] = await Promise.all([
     opts.athletes ? Promise.resolve(opts.athletes) : storage.listRaceAthletes(race.id),
     storage.listRaceTagSignals(race.id),
@@ -1049,14 +1180,17 @@ export const reduceRaceStateFromStorage = async (
     storage.listRaceEvents(race.id),
   ]);
 
-  const filteredGateSignals = opts.includeGates
+  const filteredGateSignals = includeGates
     ? gateSignals
     : gateSignals.filter(
       (g) => g.prefix[0] === 1 && g.prefix[1] === 1,
     );
 
+  const enrichedTagSignals = supportsStartGateTagGuessing(race)
+    ? await hydrateEmitElapsedCounters(race, storage, tagSignals)
+    : tagSignals;
   const events: TimeSignalEvent[] = [
-    ...tagSignals.map(timeSignalToPassEvent),
+    ...enrichedTagSignals.map(timeSignalToPassEvent),
     ...filteredGateSignals.map(gateSignalToGateEvent),
     ...raceEvents,
   ];
