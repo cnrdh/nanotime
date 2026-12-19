@@ -1,4 +1,4 @@
-import { parseSprintConfig, validateSprintRace, updateSprintHeatStart, updateSprintQualification } from "../timing/sprint_config.ts";
+import { parseSprintConfig, validateSprintRace, updateSprintHeatStart, updateSprintQualification, updateSprintFinishOrder, updateSprintHeatSchedule } from "../timing/sprint_config.ts";
 import { isStartGateTagGuessingEnabled } from "../timing/tag_guess.ts";
 import { recomputeRaceResults } from "../timing/engine.ts";
 import type { Context } from "hono";
@@ -1193,6 +1193,14 @@ export const createRaceSetupHandler = (
           if ("sprint" in body || "sprintHeatStart" in body || "competition" in body || "runs" in body || "startType" in body) throw new Error("Change qualification separately from the race format and start time");
           updated.sprint = updateSprintQualification(updated, body.sprintQualification);
         }
+        if ("sprintFinishOrder" in body) {
+          if (["sprint", "sprintHeatStart", "sprintHeatSchedule", "sprintQualification", "competition", "runs", "startType"].some(key => key in body)) throw new Error("Change finish order separately from the race format, start time and qualification");
+          updated.sprint = updateSprintFinishOrder(updated, body.sprintFinishOrder);
+        }
+        if ("sprintHeatSchedule" in body) {
+          if (["sprint", "sprintHeatStart", "sprintFinishOrder", "sprintQualification", "competition", "runs", "startType"].some(key => key in body)) throw new Error("Change the planned start separately from other sprint settings");
+          updated.sprint = updateSprintHeatSchedule(updated, body.sprintHeatSchedule);
+        }
         validateSprintRace(updated);
       } catch (err) { throw new ValidationError(err instanceof Error ? err.message : String(err)); }
 
@@ -1258,6 +1266,8 @@ export const createRaceSetupHandler = (
     const signalAffectingChanged =
       ("sprintHeatStart" in body) ||
       ("sprintQualification" in body) ||
+      ("sprintFinishOrder" in body) ||
+      ("sprintHeatSchedule" in body) ||
       ("sprint" in body && body.sprint !== undefined) ||
       ("competition" in body && body.competition !== undefined) ||
       ("startType" in body && body.startType !== undefined) ||

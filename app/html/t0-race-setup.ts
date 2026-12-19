@@ -1,5 +1,6 @@
 import "./t0-sprint-editor.ts";
-import type { SprintConfig } from "t0/server/timing/sprint_types.ts";
+import "./t0-live-operator.ts";
+import type { T0SprintEditor } from "./t0-sprint-editor.ts";
 import { t } from "../helpers/language.ts";
 import { supportsStartGateTagGuessing } from "t0/server/timing/tag_guess.ts";
 import { html, LitElement, type PropertyValues } from "lit";
@@ -537,9 +538,6 @@ export class T0RaceSetup extends LitElement {
   accessor #competition: CompetitionType = "standard";
 
   @state()
-  accessor #sprint: SprintConfig = { classes: [] };
-
-  @state()
   accessor #startType: StartType = "individual";
 
   @state()
@@ -625,6 +623,9 @@ export class T0RaceSetup extends LitElement {
   #uidSeq = 0;
   #editorImportStarted = false;
   #dirtyTasks = new Set<SetupTask>();
+  #taskVersions = new Map<SetupTask, number>();
+  #pendingSave: Promise<boolean> | null = null;
+  #pendingVisibility: Promise<void> | null = null;
   #savedFlashTimer: ReturnType<typeof setTimeout> | null = null;
   #autoFetchTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -654,6 +655,7 @@ export class T0RaceSetup extends LitElement {
 
   #markDirty(task: SetupTask) {
     this.#dirtyTasks.add(task);
+    this.#taskVersions.set(task, (this.#taskVersions.get(task) ?? 0) + 1);
     if (this.#savedTask === task) this.#savedTask = null;
   }
 
@@ -724,7 +726,6 @@ export class T0RaceSetup extends LitElement {
     this.#resolution = raceResolution(race);
     this.#guessTags = race.timing?.guessTagsFromStartGate !== false;
     this.#competition = race.competition ?? "standard";
-    this.#sprint = structuredClone(race.sprint ?? { classes: [] });
     this.#startType = race.startType === "mass" ? "mass" : "individual";
     this.#minElapsedSeconds = race.timing?.minElapsedSeconds !== undefined
       ? String(race.timing.minElapsedSeconds)
@@ -1156,6 +1157,7 @@ export class T0RaceSetup extends LitElement {
     if (!this.race?.id) return null;
     this.#submitting = true;
     this.#savingTask = task;
+    const version = this.#taskVersions.get(task);
     try {
       const res = await fetch(`/api/race/${encodeURIComponent(this.race.id)}`, {
         method: "PATCH",
@@ -1173,9 +1175,12 @@ export class T0RaceSetup extends LitElement {
         this.#error = data.error || data.message || errFallback;
         return null;
       }
-      this.#dirtyTasks.delete(task);
+      // A response only acknowledges the draft that was sent, not later typing.
+      if (this.#taskVersions.get(task) === version) {
+        this.#dirtyTasks.delete(task);
+        this.#flashSaved(task);
+      }
       this.#error = "";
-      this.#flashSaved(task);
       this.dispatchEvent(
         new CustomEvent("t0-race-updated", {
           bubbles: true,
@@ -1357,7 +1362,46 @@ export class T0RaceSetup extends LitElement {
     return { ok: true, groups };
   }
 
+  /** Finish saves before the sheet changes tabs or closes. Failed drafts stay mounted. */
+  async flushPendingChanges(): Promise<boolean> {
+    if (this.#pendingVisibility) {
+      await this.#pendingVisibility;
+      if (this.#visError) return false;
+    }
+    if (this.#pendingSave && !await this.#pendingSave) return false;
+    for (const task of this.#dirtyTasks) {
+      if (!await this.#saveTask(task)) {
+        this.#activeTask = task;
+        return false;
+      }
+    }
+    const schedule = this.querySelector<T0SprintEditor>("t0-sprint-editor");
+    return schedule ? schedule.flushPendingChanges() : true;
+  }
+
+  #saveFieldOnBlur = (event: FocusEvent) => {
+    const field = event.target;
+    if (!(field instanceof Element) || !field.matches("input, select, textarea") ||
+      field.closest("t0-startlist-editor, t0-sprint-editor")) return;
+    const task = field.closest<HTMLElement>("[data-setup-task]")?.dataset.setupTask as SetupTask | undefined;
+    if (task) void this.#saveTask(task);
+  };
+
   async #saveTask(task: SetupTask): Promise<boolean> {
+    // Serialize patches so an earlier response cannot overwrite a newer save.
+    if (this.#pendingVisibility) await this.#pendingVisibility;
+    while (this.#pendingSave) if (!await this.#pendingSave) return false;
+    if (!this.#dirtyTasks.has(task)) return true;
+    const pending = this.#saveTaskOnce(task);
+    this.#pendingSave = pending;
+    let saved: boolean;
+    try { saved = await pending; }
+    finally { if (this.#pendingSave === pending) this.#pendingSave = null; }
+    if (!saved) return false;
+    return this.#dirtyTasks.has(task) ? this.#saveTask(task) : true;
+  }
+
+  async #saveTaskOnce(task: SetupTask): Promise<boolean> {
     if (!this.race?.id || task === "athletes" || task === "fetch") return true;
     if (!this.#dirtyTasks.has(task)) return true;
     if (this.#submitting) return false;
@@ -1606,7 +1650,7 @@ export class T0RaceSetup extends LitElement {
           "competition",
           {
             competition: this.#competition,
-            sprint: this.#competition === "sprint" ? this.#sprint : null,
+            ...(this.#competition !== "sprint" ? { sprint: null } : {}),
             startType: this.#startType,
             runs: runsOut.length > 0 ? runsOut : null,
             timing: timingPayload,
@@ -1775,6 +1819,14 @@ export class T0RaceSetup extends LitElement {
   }
 
   #saveVisibility = async (nextPublic: boolean) => {
+    if (this.#pendingVisibility) return this.#pendingVisibility;
+    const pending = this.#saveVisibilityNow(nextPublic);
+    this.#pendingVisibility = pending;
+    try { await pending; }
+    finally { if (this.#pendingVisibility === pending) this.#pendingVisibility = null; }
+  };
+
+  #saveVisibilityNow = async (nextPublic: boolean) => {
     if (this.#submitting || !this.race?.id) return;
     const lang = this.context?.lang ?? "nb";
     const msg = copy(lang);
@@ -1908,7 +1960,7 @@ export class T0RaceSetup extends LitElement {
     const isSaving = this.#savingTask === opts.task;
     const isSaved = this.#savedTask === opts.task;
     return html`
-      <section class="t0-task-card${isOpen ? " t0-task-card-open" : ""}">
+      <section class="t0-task-card${isOpen ? " t0-task-card-open" : ""}" data-setup-task=${opts.task}>
         <button
           type="button"
           class="t0-task-trigger"
@@ -2125,7 +2177,7 @@ export class T0RaceSetup extends LitElement {
     const showTiming = this.section !== "event";
 
     return html`
-      <div class="t0-setup-stack">
+      <div class="t0-setup-stack" @focusout=${this.#saveFieldOnBlur}>
         ${showEvent
           ? html`
         <!-- Details (name) -->
@@ -2484,6 +2536,20 @@ export class T0RaceSetup extends LitElement {
 
         ${showTiming
           ? html`
+          <t0-live-operator .race=${this.race} .lang=${lang}></t0-live-operator>
+          ${this.#competition === "sprint" ? html`<details class="t0-task-card t0-sprint-settings"
+            @toggle=${async (e: Event) => {
+              const accordion = e.currentTarget as HTMLDetailsElement;
+              if (!accordion.open && !await this.querySelector<T0SprintEditor>("t0-sprint-editor")?.flushPendingChanges()) accordion.open = true;
+            }}>
+            <summary class="t0-task-trigger">
+              <span class="t0-task-icon">${t0Icon("clock")}</span>
+              <span class="t0-task-meta"><span class="t0-task-title">Sprint</span>
+                <span class="t0-task-summary">${this.context?.lang === "en" ? "Scheduled heat starts" : "Planlagte heatstarter"}</span></span>
+              <span class="t0-task-chevron" aria-hidden="true">${t0Icon("chevron-down")}</span>
+            </summary>
+            <div class="t0-task-body"><t0-sprint-editor .race=${this.race} .lang=${this.context?.lang ?? "nb"}></t0-sprint-editor></div>
+          </details>` : null}
           <!-- Competition & starts -->
           ${this.#renderTaskCard({
             task: "competition",
@@ -2563,12 +2629,6 @@ export class T0RaceSetup extends LitElement {
                   `
                   : null}
 
-                ${this.#competition === "sprint" ? html`
-                  <t0-sprint-editor .config=${this.#sprint} .athletes=${this.race.athletes ?? []}
-                    .lang=${this.context?.lang ?? "nb"}
-                    @sprint-change=${(event: CustomEvent<SprintConfig>) => {
-                      this.#sprint = event.detail; this.#markDirty("competition");
-                    }}></t0-sprint-editor>` : null}
                 ${this.#competition === "ideal"
                   ? html`
                     <div class="t0-setup-grid-2">

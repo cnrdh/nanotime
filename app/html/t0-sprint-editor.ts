@@ -1,70 +1,99 @@
+import "../css/sprint.css";
 import { html, LitElement } from "lit";
-import { customElement, property } from "lit/decorators.js";
-import type { Starter } from "t0/server/types.ts";
-import type { SprintConfig, SprintHeat, SprintEntry } from "t0/server/timing/sprint_types.ts";
+import { customElement, property, state } from "lit/decorators.js";
+import type { Race } from "t0/server/types.ts";
+import type { SprintHeat } from "t0/server/timing/sprint_types.ts";
 
+/** A flat schedule. Finish order and actual starts are edited beside the results. */
 @customElement("t0-sprint-editor")
 export class T0SprintEditor extends LitElement {
-  @property({ attribute: false }) accessor config: SprintConfig = { classes: [] };
-  @property({ attribute: false }) accessor athletes: Starter[] = [];
+  @property({ attribute: false }) accessor race!: Race;
   @property() accessor lang = "nb";
+  @state() accessor #drafts = new Map<string, { value: string; expected: string }>();
+  @state() accessor #saving = "";
+  @state() accessor #error = "";
+  #pendingSave: Promise<boolean> | null = null;
   override createRenderRoot() { return this; }
-  #change(edit: (draft: SprintConfig) => void) {
-    const draft = structuredClone(this.config); edit(draft);
-    this.dispatchEvent(new CustomEvent("sprint-change", { detail: draft, bubbles: true, composed: true }));
+  async flushPendingChanges(): Promise<boolean> {
+    if (this.#pendingSave && !await this.#pendingSave) return false;
+    while (this.#drafts.size) {
+      const id = this.#drafts.keys().next().value!;
+      const heat = this.race.sprint?.classes.flatMap(c => c.heats).find(h => h.id === id);
+      if (!heat) {
+        this.#error = this.lang === "en" ? "The heat changed. Reload its schedule." : "Heatet er endret. Last inn planen på nytt.";
+        return false;
+      }
+      if (!await this.#save(heat)) return false;
+    }
+    return true;
   }
+  async #save(heat: SprintHeat): Promise<boolean> {
+    while (this.#pendingSave) if (!await this.#pendingSave) return false;
+    if (!this.#drafts.has(heat.id)) return true;
+    const pending = this.#saveOnce(heat);
+    this.#pendingSave = pending;
+    let saved: boolean;
+    try { saved = await pending; }
+    finally { if (this.#pendingSave === pending) this.#pendingSave = null; }
+    if (!saved) return false;
+    return this.#drafts.has(heat.id) ? this.#save(heat) : true;
+  }
+  async #saveOnce(heat: SprintHeat): Promise<boolean> {
+    const draft = this.#drafts.get(heat.id)!;
+    if (!draft.value) {
+      this.#error = this.lang === "en" ? "Enter a scheduled start." : "Fyll inn planlagt start.";
+      return false;
+    }
+    this.#saving = heat.id; this.#error = "";
+    try {
+      const res = await fetch(`/api/race/${encodeURIComponent(this.race.id)}`, {
+        method: "PATCH", credentials: "same-origin", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sprintHeatSchedule: { heatId: heat.id, plannedStart: draft.value, expectedPlannedStart: draft.expected } }),
+      });
+      const data = await res.json() as { race?: Race; error?: string };
+      if (!res.ok || !data.race) throw new Error(data.error || "Could not save planned start");
+      this.dispatchEvent(new CustomEvent("t0-race-updated", { detail: { race: data.race }, bubbles: true, composed: true }));
+      if (this.#drafts.get(heat.id) === draft) this.#cancel(heat.id);
+      else {
+        // Typing during the request remains dirty, based on the newly saved time.
+        const next = this.#drafts.get(heat.id)!;
+        const saved = data.race.sprint?.classes.flatMap(c => c.heats).find(h => h.id === heat.id);
+        this.#drafts = new Map(this.#drafts).set(heat.id, { ...next, expected: saved!.plannedStart });
+      }
+      return true;
+    } catch (error) { this.#error = error instanceof Error ? error.message : String(error); return false; }
+    finally { this.#saving = ""; }
+  }
+  #cancel(heatId: string) { const next = new Map(this.#drafts); next.delete(heatId); this.#drafts = next; }
   override render() {
-    const en = this.lang === "en";
-    const label = (nb: string, english: string) => en ? english : nb;
-    const roundName = (r: SprintHeat["round"]) => r === "quarterfinal" ? label("Kvartfinale", "Quarterfinal") : r === "semifinal" ? label("Semifinale", "Semifinal") : label("Finale", "Final");
-    const cats = [...new Set(this.athletes.map(a => a.cat))].filter(c => !this.config.classes.some(x => x.cat === c));
-    return html`<div class="grid gap-4">
-      <p class="text-sm text-muted-foreground">${label("Prolog → 30 utøvere → 5 kvartfinaler → 2 semifinaler → finale. Topp 2 + de 2 raskeste på plass 3–4 går videre. Neste heat settes opp etter kontroll.", "Prologue → 30 athletes → 5 quarterfinals → 2 semifinals → final. Top 2 plus the 2 fastest in places 3–4 advance. Review before assigning the next heat.")}</p>
-      ${this.config.classes.map((c, ci) => html`<section class="t0-setup-item-card grid gap-4">
-        <div class="flex justify-between items-center gap-2"><h3 class="font-bold">${c.cat}</h3>
-          <button type="button" class="t0-btn-secondary" @click=${() => this.#change(d => d.classes.splice(ci, 1))}>${label("Fjern klasse", "Remove class")}</button></div>
-        <label class="t0-field"><span class="t0-label">${label("Prologen slutter før", "Prologue evidence ends before")}</span>
-          <input type="time" step="0.001" class="t0-setup-input mono" .value=${c.prologueEnd}
-            @change=${(e: Event) => this.#change(d => { d.classes[ci].prologueEnd = (e.target as HTMLInputElement).value; })}></label>
-        ${c.heats.map((h, hi) => {
-          const patch = (values: Partial<SprintHeat>) => this.#change(d => Object.assign(d.classes[ci].heats[hi], values));
-          const entry = (i: number, values: Partial<SprintEntry>) => patch({ entries: h.entries.map((x, j) => j === i ? { ...x, ...values } : x) });
-          return html`<details class="t0-setup-item-card" open>
-            <summary class="font-medium">${roundName(h.round)} ${h.number} · ${h.plannedStart || "—"} · ${h.entries.length}/6</summary>
-            <div class="grid gap-4 mt-4">
-              <div class="t0-setup-grid-2">
-                <label class="t0-field"><span class="t0-label">${label("Runde", "Round")}</span><select class="t0-setup-input" .value=${h.round} @change=${(e: Event) => patch({ round: (e.target as HTMLSelectElement).value as SprintHeat["round"] })}>
-                  ${(["quarterfinal", "semifinal", "final"] as const).map(r => html`<option value=${r}>${roundName(r)}</option>`)}</select></label>
-                <label class="t0-field"><span class="t0-label">Heat</span><input class="t0-setup-input" type="number" min="1" max="5" .value=${String(h.number)} @change=${(e: Event) => patch({ number: Number((e.target as HTMLInputElement).value) })}></label>
-                ${(["plannedStart", "end", "gun"] as const).map(field => html`<label class="t0-field"><span class="t0-label">${field === "plannedStart" ? label("Planlagt start", "Scheduled start") : field === "end" ? label("Siste mulige målpassering (før)", "Finish window ends before") : label("Faktisk skuddtid (felles)", "Actual gun time (shared)")}</span>
-                  <input type="time" step="0.001" class="t0-setup-input mono" .value=${h[field] ?? ""} .placeholder=${field === "gun" ? h.plannedStart : ""} @change=${(e: Event) => patch({ [field]: (e.target as HTMLInputElement).value, ...(field === "gun" ? { gunEventId: undefined, gunEstimated: undefined } : {}) })}></label>`)}
-              </div>
-              <p class="text-xs text-muted-foreground">${label("Planlagt start gir ingen heattid. Registrer skuddet for å beregne resultater. Plass er kun for kontrollert målrekkefølge; la feltet stå tomt for tidsrekkefølge.", "The scheduled start does not create a heat time. Record the gun to calculate results. Place is for reviewed finish order; leave blank to rank by time.")}</p>
-              ${h.entries.map((x, i) => html`<div class="grid gap-2 t0-setup-item-card">
-                <label class="t0-field"><span class="t0-label">${label("Utøver", "Athlete")}</span><select class="t0-setup-input" .value=${x.athleteId} @change=${(e: Event) => entry(i, { athleteId: (e.target as HTMLSelectElement).value })}>
-                  <option value="">${label("Velg utøver", "Select athlete")}</option>
-                  ${this.athletes.filter(a => a.cat === c.cat).map(a => html`<option value=${a.id}>${a.bib} · ${a.gn} ${a.fn}</option>`)}</select></label>
-                <div class="t0-setup-grid-2">
-                  <label class="t0-field"><span class="t0-label">${label("Startnummer i heat", "Heat bib")}</span><input type="number" min="1" class="t0-setup-input mono" .value=${String(x.bib || "")} @change=${(e: Event) => entry(i, { bib: Number((e.target as HTMLInputElement).value) })}></label>
-                  <label class="t0-field"><span class="t0-label">${label("Kontrollert plass", "Reviewed place")}</span><input type="number" min="1" max="6" class="t0-setup-input mono" .value=${String(x.place ?? "")} @change=${(e: Event) => entry(i, { place: Number((e.target as HTMLInputElement).value) || undefined })}></label>
-                  <label class="t0-field"><span class="t0-label">Status</span><select class="t0-setup-input" .value=${x.status ?? ""} @change=${(e: Event) => entry(i, { status: ((e.target as HTMLSelectElement).value || undefined) as SprintEntry["status"] })}><option value="">${label("Automatisk", "Automatic")}</option>${["DNS", "DNF", "DSQ"].map(s => html`<option>${s}</option>`)}</select></label>
-                </div>
-                <button type="button" class="t0-btn-secondary" @click=${() => patch({ entries: h.entries.filter((_, j) => j !== i) })}>${label("Fjern utøver", "Remove athlete")}</button>
-              </div>`)}
-              <div class="flex flex-wrap gap-2"><button type="button" class="t0-btn-secondary" ?disabled=${h.entries.length >= 6} @click=${() => patch({ entries: [...h.entries, { athleteId: "", bib: 0 }] })}>${label("Legg til utøver", "Add athlete")}</button>
-              <button type="button" class="t0-btn-secondary" @click=${() => this.#change(d => d.classes[ci].heats.splice(hi, 1))}>${label("Fjern heat", "Remove heat")}</button></div>
-            </div>
-          </details>`;
+    const label = (nb: string, en: string) => this.lang === "en" ? en : nb;
+    const heatName = (h: SprintHeat) => h.round === "final" ? label("Finale", "Final")
+      : `${h.round === "quarterfinal" ? label("Kvartfinale", "Quarterfinal") : label("Semifinale", "Semifinal")} ${h.number}`;
+    const classes = this.race?.sprint?.classes ?? [];
+    return html`<div class="t0-sprint-schedule grid gap-4">
+      ${this.#error ? html`<p class="t0-form-error" role="alert">${this.#error}</p>` : null}
+      ${classes.length ? classes.map(c => html`<section class="grid gap-2">
+        <h3 class="font-medium">${c.cat}</h3>
+        ${c.heats.map(heat => {
+          const draft = this.#drafts.get(heat.id);
+          return html`<div class="t0-sprint-schedule-row">
+            <label for=${`schedule-${heat.id}`}>${heatName(heat)}</label>
+            <input id=${`schedule-${heat.id}`} type="time" step="1" class="t0-sprint-input mono"
+              aria-label=${`${label("Planlagt start", "Scheduled start")} · ${c.cat} · ${heatName(heat)}`}
+              .value=${draft?.value ?? heat.plannedStart}
+              @input=${(e: InputEvent) => {
+                const value = (e.target as HTMLInputElement).value;
+                this.#error = "";
+                if (!this.#pendingSave && value === heat.plannedStart) this.#cancel(heat.id);
+                else this.#drafts = new Map(this.#drafts).set(heat.id, { expected: draft?.expected ?? heat.plannedStart, value });
+              }}
+              @blur=${() => this.#save(heat)}
+              @keydown=${(e: KeyboardEvent) => { if (e.key === "Enter") { e.preventDefault(); void this.#save(heat); } }}>
+            ${this.#saving === heat.id ? html`<span class="t0-sprint-schedule-actions text-xs text-muted-foreground" role="status">${label("Lagrer…", "Saving…")}</span>` : null}
+          </div>`;
         })}
-        <button type="button" class="t0-btn-secondary" ?disabled=${c.heats.length >= 8} @click=${() => this.#change(d => {
-          const round = c.heats.length < 5 ? "quarterfinal" : c.heats.length < 7 ? "semifinal" : "final";
-          d.classes[ci].heats.push({ id: crypto.randomUUID(), round, number: c.heats.filter(h => h.round === round).length + 1, plannedStart: "", end: "", entries: [] });
-        })}>${label("Legg til heat", "Add heat")}</button>
-      </section>`)}
-      <label class="t0-field"><span class="t0-label">${label("Legg til sprintklasse", "Add sprint class")}</span><select class="t0-setup-input" .value=${""} @change=${(e: Event) => {
-        const cat = (e.target as HTMLSelectElement).value;
-        if (cat) this.#change(d => d.classes.push({ cat, prologueEnd: "", heats: [] }));
-      }}><option value="">${label("Velg klasse", "Select class")}</option>${cats.map(c => html`<option>${c}</option>`)}</select></label>
+      </section>`) : html`<p class="text-sm text-muted-foreground">${label("Ingen heat satt opp ennå.", "No heats configured yet.")}</p>`}
+      <p class="text-xs text-muted-foreground">${label("Faktisk skuddtid endres ved heatet i resultatlisten.", "Edit the actual gun time beside the heat results.")}</p>
     </div>`;
   }
 }

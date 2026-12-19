@@ -1,3 +1,4 @@
+import { sprintFinishOrderSnapshot } from "./sprint_finish_order.ts";
 import "../helpers/temporal_polyfill.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -5,7 +6,7 @@ import type { Race, Starter } from "../types.ts";
 import type { TimeSignalEvent } from "./signal_event.ts";
 import type { SprintHeat } from "./sprint_types.ts";
 import { reduceRaceState } from "./reduce_race.ts";
-import { parseSprintConfig, validateSprintRace, updateSprintHeatStart, updateSprintQualification } from "./sprint_config.ts";
+import { parseSprintConfig, validateSprintRace, updateSprintHeatStart, updateSprintQualification, updateSprintFinishOrder, updateSprintHeatSchedule } from "./sprint_config.ts";
 import { qualifySprintRound, type SprintHeatResult } from "./sprint.ts";
 import { RaceStateMachine } from "../../app/timing/race_machine.ts";
 import { encodeSignalFrame } from "./signal_binary.ts";
@@ -346,4 +347,90 @@ test("estimated receiver gun admits all six finishes, remains provisional and ca
   assert.equal(cleared.classes[0].heats[0].gunEstimated, undefined);
   delete r.sprint!.classes[0].heats[0].gun;
   assert.throws(() => parseSprintConfig(r.sprint, r), /estimated start requires gun time/);
+});
+
+
+const orderRequest = (r: Race) => {
+  const h = r.sprint!.classes[0].heats[0];
+  return { heatId: h.id, expectedEntries: sprintFinishOrderSnapshot(h),
+    places: h.entries.map((e, i) => ({ athleteId: e.athleteId, place: 6 - i })) };
+};
+
+test("reviewed heat places preserve measured times, prologue, other heats and raw events through live/replay", async (t) => {
+  t.mock.method(Temporal.Now, "instant", () => Temporal.Instant.from("2026-12-19T15:00:00Z"));
+  const r = withGun();
+  r.sprint!.classes[0].heats.push({ ...structuredClone(heat), id: "s1", round: "semifinal", number: 1, plannedStart: "14:26:00", gun: "14:26:00", end: "14:30:00" });
+  const events = [...prologue, ...heatReads, pass("semi-order-test", "14:28:20", athletes[0].tags[0])];
+  const originalEvents = structuredClone(events), originalRace = structuredClone(r);
+  const before = run(r, events);
+  const sprint = updateSprintFinishOrder(r, orderRequest(r));
+  const updated = { ...r, sprint }, after = run(updated, events);
+  const q = after.sprint!.classes[0].heats[0];
+  assert.deepEqual(q.rows.map(row => row.athlete.id), ["a5", "a4", "a3", "a2", "a1", "a0"]);
+  assert.deepEqual(q.rows.filter(row => row.qualification === "Q").map(row => row.athlete.id), ["a5", "a4"]);
+  assert.equal(q.complete, true);
+  for (const row of q.rows) assert.deepEqual(row.result, before.sprint!.classes[0].heats[0].rows.find(old => old.athlete.id === row.athlete.id)!.result);
+  assert.deepEqual(after.resultsByAthleteId, before.resultsByAthleteId);
+  assert.deepEqual(after.sprint!.classes[0].heats[1], before.sprint!.classes[0].heats[1]);
+  assert.deepEqual(r, originalRace); assert.deepEqual(events, originalEvents);
+  const machine = new RaceStateMachine(r, athletes);
+  machine.applySignalBinary(encodeSignalFrame(events));
+  await machine.syncOnce({ fetchChunkManifest: async () => ({ raceId: r.id, status: "live", chunks: [], competitionConfig: { competition: "sprint", startType: "individual", sprint } }) });
+  const replay = new RaceStateMachine(updated, athletes);
+  replay.applySignalBinary(encodeSignalFrame([...events].reverse()));
+  replay.applySignalBinary(encodeSignalFrame(events));
+  assert.deepEqual(machine.getSprintResults(), replay.getSprintResults());
+  const restored = updateSprintFinishOrder(updated, { heatId: "q1", places: null, expectedEntries: sprintFinishOrderSnapshot(sprint.classes[0].heats[0]) });
+  assert.deepEqual(restored, r.sprint);
+  assert.deepEqual(run({ ...r, sprint: restored }, events).sprint, before.sprint);
+});
+
+test("finish-order edits reject stale rosters/orders, duplicate or incomplete places and allow idempotent retries", () => {
+  const r = withGun(), request = orderRequest(r), config = updateSprintFinishOrder(r, request);
+  const updated = { ...r, sprint: config };
+  assert.deepEqual(updateSprintFinishOrder(updated, request), config);
+  assert.throws(() => updateSprintFinishOrder(updated, { ...request, places: null }), /changed/);
+  for (const places of [request.places.slice(1), request.places.map(e => ({ ...e, place: 1 })),
+    request.places.map((e, i) => i === 0 ? { ...e, place: null } : e),
+    request.places.map((e, i) => i === 0 ? { ...e, athleteId: "missing" } : e),
+    request.places.map((e, i) => i === 0 ? { ...e, place: 1.5 } : e)]) {
+    assert.throws(() => updateSprintFinishOrder(r, { ...request, places }));
+  }
+  assert.throws(() => updateSprintFinishOrder(r, { ...request, expectedEntries: undefined }));
+  assert.throws(() => updateSprintFinishOrder(r, { ...request, heatId: "missing" }), /not found/);
+  const changed = structuredClone(r);
+  changed.sprint!.classes[0].heats[0].entries[0].bib = 799;
+  assert.throws(() => updateSprintFinishOrder(changed, request), /roster/);
+  changed.sprint!.classes[0].heats[0].entries[0].bib = 701;
+  changed.sprint!.classes[0].heats[0].entries[0].status = "DSQ";
+  assert.throws(() => updateSprintFinishOrder(changed, request), /status/);
+  const dsq = { ...request, expectedEntries: sprintFinishOrderSnapshot(changed.sprint!.classes[0].heats[0]) };
+  assert.throws(() => updateSprintFinishOrder(changed, dsq), /non-finisher/);
+  const places = dsq.places.map((e, i) => ({ ...e, place: i === 0 ? null : 6 - i }));
+  const accepted = updateSprintFinishOrder(changed, { ...dsq, places });
+  assert.equal(accepted.classes[0].heats[0].entries[0].place, undefined);
+  assert.equal(accepted.classes[0].heats[0].entries[0].status, "DSQ");
+  const concurrent = structuredClone(r);
+  concurrent.sprint!.classes[0].heats[0].entries[0].qualification = false;
+  concurrent.sprint!.classes[0].heats[0].gun = "13:50:02";
+  const merged = updateSprintFinishOrder(concurrent, request);
+  assert.equal(merged.classes[0].heats[0].entries[0].qualification, false);
+  assert.equal(merged.classes[0].heats[0].gun, "13:50:02");
+});
+
+test("planned-start edits shift unstarted windows, preserve actual timing, and reject stale or invalid schedules", (t) => {
+  t.mock.method(Temporal.Now, "instant", () => Temporal.Instant.from("2026-12-19T15:00:00Z"));
+  const request = { heatId: "q1", plannedStart: "14:00:00", expectedPlannedStart: "13:50:00" };
+  const moved = updateSprintHeatSchedule(race, request);
+  assert.equal(moved.classes[0].heats[0].plannedStart, "14:00:00");
+  assert.equal(moved.classes[0].heats[0].end, "14:04:00");
+  assert.equal(moved.classes[0].heats[0].gun, undefined);
+  assert.deepEqual(updateSprintHeatSchedule({ ...race, sprint: moved }, request), moved);
+  assert.throws(() => updateSprintHeatSchedule({ ...race, sprint: moved }, { ...request, plannedStart: "14:05:00" }), /changed/);
+  for (const plannedStart of ["", "not a time", "12:00:00", "17:00:00"]) assert.throws(() => updateSprintHeatSchedule(race, { ...request, plannedStart }));
+  const started = withGun();
+  const corrected = updateSprintHeatSchedule(started, { ...request, plannedStart: "13:49:00" });
+  assert.equal(corrected.classes[0].heats[0].end, started.sprint!.classes[0].heats[0].end);
+  assert.equal(corrected.classes[0].heats[0].gun, started.sprint!.classes[0].heats[0].gun);
+  assert.deepEqual(run({ ...started, sprint: corrected }).sprint!.classes[0].heats[0].rows, run(started).sprint!.classes[0].heats[0].rows);
 });

@@ -11,7 +11,15 @@ import type { SprintRound, SprintEntry, SprintHeat } from "t0/server/timing/spri
 import { sprintRows } from "./sprint_rows.ts";
 import { t0Icon } from "./icon.ts";
 import { filterSprintResults } from "../helpers/sprint_filter.ts";
-import type { SprintClassResult } from "t0/server/timing/sprint.ts";
+import type { SprintClassResult, SprintHeatResult, SprintRow } from "t0/server/timing/sprint.ts";
+
+import { sprintFinishOrderSnapshot, type SprintFinishOrderSnapshot, type SprintFinishPlace } from "t0/server/timing/sprint_finish_order.ts";
+
+interface FinishOrderDraft {
+  expectedEntries: SprintFinishOrderSnapshot;
+  values: Record<string, string>;
+  rowOrder: string[];
+}
 
 /** Shared heat board on results and startlists. Prologue remains in the normal views. */
 @customElement("t0-sprint")
@@ -23,6 +31,54 @@ export class T0Sprint extends LitElement {
   @state() accessor #editingStart = "";
   @state() accessor #heatExpansion = new Map<string, boolean>();
   @state() accessor #error = "";
+  @state() accessor #orderDrafts = new Map<string, FinishOrderDraft>();
+  #setPlace(heat: SprintHeatResult, athleteId: string, value: string) {
+    const draft = this.#orderDrafts.get(heat.heat.id) ?? {
+      expectedEntries: sprintFinishOrderSnapshot(heat.heat),
+      values: Object.fromEntries(heat.rows.map(row => [row.athlete.id, row.place?.toString() ?? ""])),
+      rowOrder: heat.rows.map(row => row.athlete.id),
+    };
+    this.#orderDrafts = new Map(this.#orderDrafts).set(heat.heat.id, { ...draft, values: { ...draft.values, [athleteId]: value } });
+  }
+  #clearOrderDraft(heatId: string) {
+    const next = new Map(this.#orderDrafts); next.delete(heatId); this.#orderDrafts = next;
+  }
+  #orderProblem(heat: SprintHeatResult, draft: FinishOrderDraft): string {
+    const en = this.context?.lang === "en";
+    if (JSON.stringify(sprintFinishOrderSnapshot(heat.heat)) !== JSON.stringify(draft.expectedEntries)) {
+      return en ? "The heat changed. Cancel and review the current order." : "Heatet er endret. Avbryt og kontroller den nye rekkefølgen.";
+    }
+    const places = draft.expectedEntries.filter(e => !e.status).map(e => draft.values[e.athleteId]);
+    const ordered = places.map(Number).sort((a, b) => a - b);
+    if (!places.length || places.some(p => !/^[1-6]$/.test(p)) || ordered.some((p, i) => p !== i + 1)) {
+      return en ? "Give each finisher a unique place, starting at 1." : "Gi hver fullførende en unik plass, fra 1 og oppover.";
+    }
+    return "";
+  }
+  async #saveOrder(heat: SprintHeatResult) {
+    const draft = this.#orderDrafts.get(heat.heat.id);
+    if (!draft || this.#orderProblem(heat, draft)) return;
+    const places: SprintFinishPlace[] = draft.expectedEntries.map(e => ({
+      athleteId: e.athleteId, place: e.status ? null : Number(draft.values[e.athleteId]),
+    }));
+    if (await this.#patchRace(heat.heat.id, { sprintFinishOrder: {
+      heatId: heat.heat.id, places, expectedEntries: draft.expectedEntries,
+    } })) this.#clearOrderDraft(heat.heat.id);
+  }
+  #placeInput(heat: SprintHeatResult, row: SprintRow) {
+    const en = this.context?.lang === "en", draft = this.#orderDrafts.get(heat.heat.id);
+    const excluded = !!heat.heat.entries.find(e => e.athleteId === row.athlete.id)?.status;
+    const saved = heat.heat.entries.some(e => e.place !== undefined);
+    return html`<input type="text" inputmode="numeric" pattern="[1-6]" maxlength="1" class="t0-sprint-input t0-sprint-place mono"
+      data-athlete-id=${row.athlete.id}
+      aria-label=${`${en ? "Finish place" : "Målplass"} · #${row.athlete.bib} ${row.athlete.gn} ${row.athlete.fn}`}
+      title=${excluded ? row.status : en ? "Reviewed finish place" : "Kontrollert målplass"}
+      aria-describedby=${`order-${heat.heat.id}`}
+      .value=${excluded ? "" : draft?.values[row.athlete.id] ?? (saved ? heat.heat.entries.find(e => e.athleteId === row.athlete.id)?.place?.toString() ?? "" : row.place?.toString() ?? "")}
+      placeholder="–" ?disabled=${!!this.#saving || excluded}
+      @focus=${(e: FocusEvent) => (e.target as HTMLInputElement).select()}
+      @input=${(e: InputEvent) => this.#setPlace(heat, row.athlete.id, (e.target as HTMLInputElement).value)}>`;
+  }
   #isHeatOpen(heat: Pick<SprintHeat, "id" | "round">): boolean {
     return this.#heatExpansion.get(heat.id) ?? heat.round === "final";
   }
@@ -117,7 +173,10 @@ export class T0Sprint extends LitElement {
               </form>` : null}
               ${rows.length ? html`<div id=${`rows-${heat.id}`}>
                 ${sprintRows({
-                  heat, rows: rows.filter(row => this.#isHeatOpen(heat) || row.qualification),
+                  heat, allRows: fullHeats.get(heat.id)?.rows ?? rows, rows: this.#orderDrafts.has(heat.id)
+                    ? [...(fullHeats.get(heat.id)?.rows ?? rows)].sort((a, b) => this.#orderDrafts.get(heat.id)!.rowOrder.indexOf(a.athlete.id) - this.#orderDrafts.get(heat.id)!.rowOrder.indexOf(b.athlete.id))
+                    : rows.filter(row => this.#isHeatOpen(heat) || row.qualification),
+                  placeInput: canEdit && fullHeats.has(heat.id) ? row => this.#placeInput(fullHeats.get(heat.id)!, row) : undefined,
                   compact, lang: this.context?.lang ?? "nb", resolution,
                   leaderNs: fullHeats.get(heat.id)?.rows.find(row => row.place === 1)?.result?.usedNs ?? null,
                   openAthlete: row => this.dispatchEvent(new CustomEvent("t0-open-athlete", {
@@ -144,6 +203,20 @@ export class T0Sprint extends LitElement {
                 })}
                 ${!this.#isHeatOpen(heat) && !rows.some(r => r.qualification) ? html`<p class="text-xs text-muted-foreground">${round === "final" ? label("Vis resultater", "Show results") : qualification?.ready ? label("Ingen kvalifiserte i utvalget", "No qualifiers in this selection") : label("Ingen kvalifiserte ennå · åpne heatet", "No qualifiers yet · expand the heat")}</p>` : null}
               </div>` : html`<p id=${`rows-${heat.id}`} class="text-sm text-muted-foreground">${label("Startfelt ikke satt opp", "Start field not assigned")}</p>`}
+              ${canEdit && rows.length ? (() => {
+                const full = fullHeats.get(heat.id)!, draft = this.#orderDrafts.get(heat.id);
+                const problem = draft ? this.#orderProblem(full, draft) : "";
+                const reviewed = heat.entries.some(e => e.place !== undefined);
+                return html`<div class="t0-sprint-order-actions" id=${`order-${heat.id}`}>
+                  <span class="text-xs text-muted-foreground" role="status">${draft
+                    ? problem || label("Alle i heatet · Ulagrede plasser", "Full heat · Unsaved places")
+                    : reviewed ? label("Kontrollert målrekkefølge", "Reviewed finish order") : label("Målplass kan endres direkte", "Edit finish places directly")}</span>
+                  ${draft ? html`<button type="button" class="t0-btn-primary" ?disabled=${!!this.#saving || !!problem}
+                    @click=${() => this.#saveOrder(full)}>${label("Lagre rekkefølge", "Save order")}</button>
+                    <button type="button" class="t0-btn-secondary" ?disabled=${!!this.#saving}
+                      @click=${() => this.#clearOrderDraft(heat.id)}>${label("Avbryt", "Cancel")}</button>` : null}
+                </div>`;
+              })() : null}
               ${this.#isHeatOpen(heat) && (issues.includes("incomplete-finish-order") || issues.includes("finish-order-gap")) ? html`<p class="text-sm">${label("Målrekkefølgen må kontrolleres", "Finish order needs review")}</p>` : null}
             </article>`)}</div>
           </section>`;

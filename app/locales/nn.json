@@ -43,6 +43,7 @@
     "nations": "Nasjonar"
   },
   "nav": {
+    "raceTools": "Tidtaking",
     "results": "Resultat",
     "live": "Direkte",
     "startlist": "Startliste",
@@ -241,6 +242,7 @@
     "errorGeneric": "Kunne ikkje opprette renn. Sjekk felta og prøv igjen."
   },
   "tagGuess": {
+    "startWithoutTag": "Start registrert · Utan brikke",
     "shortLabel": "Antatt",
     "timingSettings": "Tidtaking",
     "setting": "Kople brikker ut frå startport",

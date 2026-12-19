@@ -1,3 +1,4 @@
+import { sprintFinishOrderSnapshot } from "../timing/sprint_finish_order.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
@@ -1000,4 +1001,36 @@ it("Sprint qualification switches require an authorized operator, persist throug
   assert.equal((await patchRace(race.id, { sprintQualification: { ...decision, qualification: null, expectedQualification: "Q" } }, { cookie: cookies.opA })).status, 200);
   assert.deepEqual((await storage.getRace(race.id))?.sprint, config);
   assert.equal((await storage.listRaceAthletes(race.id))[0].bib, 1);
+});
+
+
+it("Sprint order and schedule patches require authorization, validate edits and publish them to live clients", async () => {
+  const { race, storage, patchRace, cookies, app } = await createSetupHarness();
+  const athletes: Starter[] = Array.from({ length: 6 }, (_, i) => ({ id: `review-${i}`, gn: "Review", fn: String(i), bib: i + 1, tags: [`review-tag-${i}`], cat: "Junior", gender: "m", startplanned: "12:00:00" }));
+  await storage.saveRaceAthletes(race.id, athletes);
+  const sprint: NonNullable<Race["sprint"]> = { classes: [{ cat: "Junior", prologueEnd: "13:20:00", heats: [{ id: "f1", round: "final", number: 1, plannedStart: "14:50:00", end: "15:00:00", entries: athletes.map((a, i) => ({ athleteId: a.id, bib: 701 + i })) }] }] };
+  await storage.saveRace({ ...race, competition: "sprint", startType: "individual", sprint, active: { from: "2026-12-19T09:00:00+01:00[Europe/Oslo]", until: "2026-12-19T23:59:00+01:00[Europe/Oslo]", timeZone: "Europe/Oslo" } });
+  const heat = sprint.classes[0].heats[0];
+  const order = { heatId: heat.id, expectedEntries: sprintFinishOrderSnapshot(heat), places: heat.entries.map((e, i) => ({ athleteId: e.athleteId, place: 6 - i })) };
+  const schedule = { heatId: heat.id, plannedStart: "14:51:00", expectedPlannedStart: heat.plannedStart };
+  for (const patch of [{ sprintFinishOrder: order }, { sprintHeatSchedule: schedule }]) {
+    assert.equal((await patchRace(race.id, patch)).status, 401);
+    assert.equal((await patchRace(race.id, patch, { cookie: cookies.opB })).status, 403);
+    assert.equal((await patchRace(race.id, patch, { cookie: cookies.opA })).status, 200);
+    assert.equal((await patchRace(race.id, patch, { cookie: cookies.opA })).status, 200);
+  }
+  assert.equal((await patchRace(race.id, { sprintFinishOrder: { ...order, places: null } }, { cookie: cookies.opA })).status, 400);
+  assert.equal((await patchRace(race.id, { sprintFinishOrder: order, sprintHeatSchedule: schedule }, { cookie: cookies.opA })).status, 400);
+  assert.equal((await patchRace(race.id, { sprintFinishOrder: order, sprint }, { cookie: cookies.opA })).status, 400);
+  assert.equal((await patchRace(race.id, { sprintHeatSchedule: { ...schedule, plannedStart: "14:52:00" } }, { cookie: cookies.opA })).status, 400);
+  const response = await app.request(`https://nanotime.app/api/race/${race.id}/chunks?after=0`, { headers: { cookie: cookies.opA } });
+  const manifest = await response.json();
+  const published = manifest.competitionConfig.sprint.classes[0].heats[0];
+  assert.deepEqual(published.entries.map(e => e.place), [6, 5, 4, 3, 2, 1]);
+  assert.equal(published.plannedStart, "14:51:00");
+  assert.equal(published.end, "15:01:00");
+  const saved = (await storage.getRace(race.id))!.sprint!.classes[0].heats[0];
+  assert.equal((await patchRace(race.id, { sprintFinishOrder: { ...order, expectedEntries: sprintFinishOrderSnapshot(saved), places: null } }, { cookie: cookies.opA })).status, 200);
+  assert.ok((await storage.getRace(race.id))!.sprint!.classes[0].heats[0].entries.every(e => e.place === undefined));
+  assert.deepEqual(await storage.listRaceAthletes(race.id), athletes);
 });

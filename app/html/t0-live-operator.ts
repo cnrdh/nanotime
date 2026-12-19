@@ -15,10 +15,8 @@ const copy = (lang: string) => {
   const isNo = lang === "nb" || lang === "nn" || lang === "no";
   return isNo
     ? {
-      ariaLabel: "Registrer manuell eller kameratid",
-      title: "Registrer manuell / kameratid",
-      summary: "Mål- eller mellomtid for valgt deltaker",
-      badge: "Operatør",
+      ariaLabel: "Manuell tidtaking",
+      title: "Manuell tidtaking",
       athleteLabel: "Deltaker / startnr.",
       athletePlaceholder: "Velg deltaker…",
       station: "Stasjon",
@@ -31,10 +29,8 @@ const copy = (lang: string) => {
       errInvalidClock: "Ugyldig klokkeslett (forventet TT:MM:SS eller TT:MM:SS.sss).",
     }
     : {
-      ariaLabel: "Record manual or camera time",
-      title: "Record manual / camera time",
-      summary: "Punch a finish or split pass for any starter",
-      badge: "Operator",
+      ariaLabel: "Manual timing",
+      title: "Manual timing",
       athleteLabel: "Athlete / Bib",
       athletePlaceholder: "Select athlete / bib…",
       station: "Station",
@@ -160,24 +156,22 @@ export class T0LiveOperator extends LitElement {
 
     return html`
       <section
-        class="t0-oplive-card${this.#open ? " t0-oplive-task-open" : ""}"
+        class="t0-oplive-task${this.#open ? " t0-oplive-task-open" : ""}"
         aria-label="${msg.ariaLabel}"
       >
         <button
           type="button"
-          class="t0-oplive-task-trigger t0-oplive-card-trigger"
+          class="t0-oplive-task-trigger"
           aria-expanded="${this.#open}"
           @click="${() => {
             this.#error = "";
             this.#open = !this.#open;
           }}"
         >
-          <span class="t0-oplive-task-icon">${t0Icon("activity")}</span>
+          <span class="t0-oplive-task-icon">${t0Icon("stopwatch")}</span>
           <span class="t0-oplive-task-meta">
             <span class="t0-oplive-task-title">${msg.title}</span>
-            <span class="t0-oplive-task-summary">${msg.summary}</span>
           </span>
-          <span class="t0-oplive-badge">${msg.badge}</span>
           <span class="t0-oplive-task-chevron" aria-hidden="true">
             ${t0Icon("chevron-down")}
           </span>

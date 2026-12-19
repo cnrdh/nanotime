@@ -49,30 +49,38 @@ t0-sprint form button { min-height: 2.75rem; }
 .t0-sprint-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.45rem; }
 .t0-sprint-rank { font-size: 0.8125rem; }
 .t0-sprint-times { display: grid; justify-items: end; gap: 0.08rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.t0-sprint-compact-wrap { min-width: 0; }
-.t0-sprint-compact-name { display: flex; align-items: baseline; gap: 0.35rem; min-width: 0; font-weight: 500; }
-.t0-sprint-compact-name .t0-sprint-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.t0-sprint-compact-name .t0-bib-badge { flex: none; }
-.t0-sprint-compact-meta { flex-wrap: nowrap; overflow: hidden; }
-.t0-sprint-compact-meta .t0-sprint-club { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.t0-sprint-compact-meta .t0-tag-badge { flex: none; }
-.t0-sprint-compact .t0-sprint-qualification { justify-content: end; flex-wrap: wrap; gap: 0; }
+.t0-sprint-compact-wrap { min-width: 0; container-type: inline-size; }
+.t0-sprint-compact-name { display: flex; align-items: center; gap: 0.35rem; min-width: 0; font-weight: 500; }
+.t0-sprint-compact-name .t0-sprint-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t0-sprint-compact-name .t0-bib-badge,
+.t0-sprint-compact-name .t0-tag-badge { flex: none; }
+.t0-sprint-compact-club { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t0-sprint-compact .t0-sprint-qualification { justify-content: end; flex-wrap: nowrap; gap: 0; }
 .t0-sprint-col-rank { width: 2.75rem; }
-.t0-sprint-col-time { width: 5.75rem; }
-.t0-sprint-col-qualify { width: 4rem; }
+.t0-sprint-col-club { width: 25%; }
+.t0-sprint-col-behind { width: 6.25rem; }
+.t0-sprint-col-time { width: 6.25rem; }
+.t0-sprint-col-qualify { width: 4.5rem; }
+.t0-sprint-pinned-qualification .t0-sprint-col-qualify { width: 7.25rem; }
 .t0-sprint-col-open { width: 2.75rem; }
+.t0-table.t0-sprint-compact tbody tr.t0-table-row td { padding-block: 0; white-space: nowrap; }
+@container (max-width: 900px) {
+  .t0-sprint-compact-club, .t0-sprint-col-club { display: none; width: 0; }
+}
+@container (max-width: 480px) {
+  .t0-sprint-compact-behind, .t0-sprint-col-behind { display: none; width: 0; }
+}
 .t0-sprint-row-actions { display: flex; align-items: center; gap: 0.25rem; }
 .t0-sprint-open { display: inline-flex; align-items: center; justify-content: center; width: 2.75rem; min-height: 2.75rem; color: var(--muted-foreground); cursor: pointer; }
 .t0-sprint-open .t0-icon { width: 1.125rem; height: 1.125rem; transform: rotate(-90deg); }
 .t0-sprint-open:hover { color: var(--foreground); }
-.t0-sprint-compact td.t0-sprint-open-cell { padding: 0; }
+.t0-table.t0-sprint-compact tbody tr.t0-table-row td.t0-sprint-open-cell { padding: 0; }
+.t0-table.t0-sprint-compact tbody tr.t0-table-row td:first-child { padding-inline: 0; text-align: center; }
 .t0-sprint-heat { min-width: 0; align-content: start; }
 @media (max-width: 640px) {
   .t0-sprint-cards .t0-sprint-row { gap: 0.5rem; padding: 0.5rem; grid-template-columns: 2.5ch minmax(0, 1fr) auto; }
   .t0-sprint-col-rank { width: 2rem; }
-  .t0-sprint-col-time { width: 5rem; }
-  .t0-sprint-col-qualify { width: 3.5rem; }
-  .t0-sprint-compact-meta .t0-sprint-club { display: none; }
+  .t0-sprint-col-time { width: 5.75rem; }
 }
 
 .t0-sprint-heat-header {
@@ -160,3 +168,30 @@ t0-sprint form button { min-height: 2.75rem; }
 .t0-sprint-auto { font-size: 0.6875rem; color: var(--muted-foreground); text-decoration: underline; }
 .t0-sprint-qualify:focus-visible, .t0-sprint-auto:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .t0-sprint-qualify:disabled, .t0-sprint-auto:disabled { opacity: 0.5; cursor: default; }
+
+/* The operator edits the place where spectators see the rank. */
+.t0-sprint-place {
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0.25rem;
+  text-align: center;
+  font-size: 0.875rem;
+}
+.t0-sprint-place:disabled { opacity: 0.5; }
+.t0-sprint-cards.t0-sprint-editable-places .t0-sprint-row { grid-template-columns: 2.75rem minmax(0, 1fr) auto; }
+.t0-sprint-editable-places .t0-sprint-col-rank { width: 3.5rem; }
+.t0-sprint-order-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+.t0-sprint-order-actions > span { flex: 1 1 10rem; }
+.t0-sprint-order-actions button { min-height: 2.75rem; }
+
+.t0-sprint-schedule-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem 1rem; }
+.t0-sprint-schedule-row > input { width: 9rem; }
+.t0-sprint-schedule-actions { grid-column: 1 / -1; display: flex; justify-content: end; gap: 0.5rem; }
+.t0-sprint-schedule-actions button { min-height: 2.75rem; }
+
+.t0-sprint-settings { display: block; }
+.t0-sprint-settings > summary { list-style: none; }
+.t0-sprint-settings > summary::-webkit-details-marker { display: none; }
+.t0-sprint-settings[open] > summary .t0-task-chevron { transform: rotate(180deg); color: var(--foreground); }
+
+.t0-sprint-time-warning { margin-inline-start: 0.2rem; color: var(--color-warn); font-weight: 700; }

@@ -2,7 +2,7 @@ import { html, LitElement, type PropertyValueMap } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { ref } from "lit/directives/ref.js";
 import {
-  WindowVirtualizerController,
+  VirtualizerController,
   defaultRangeExtractor,
   type Range,
 } from "@tanstack/lit-virtual";
@@ -575,15 +575,16 @@ export class T0Debug extends LitElement {
   #observedTable: HTMLTableElement | null = null;
   #lastWidth = 0;
   #layoutFrame = 0;
-  #viewport = new WindowVirtualizerController<HTMLTableRowElement, string>(this, {
+  #viewport = new VirtualizerController<HTMLElement, HTMLTableRowElement, string>(this, {
     count: 0,
+    getScrollElement: () => this.closest<HTMLElement>(".t0-race-sheet-body"),
     estimateSize: () => 36,
     overscan: 20,
     gap: this.#rowGap,
     // Preserve fractional row heights so table spacing stays aligned while scrolling.
     measureElement: (row, entry) => entry?.borderBoxSize?.[0]?.blockSize ?? row.getBoundingClientRect().height,
     // The global page style enables smooth scroll; measurement corrections must be instant.
-    scrollToFn: (top, { adjustments = 0, behavior }) => window.scrollTo({
+    scrollToFn: (top, { adjustments = 0, behavior }, instance) => instance.scrollElement?.scrollTo({
       top: top + adjustments,
       behavior: behavior === "smooth" ? "smooth" : "instant",
     }),
@@ -621,7 +622,9 @@ export class T0Debug extends LitElement {
       ? firstRow.getBoundingClientRect().top - headRect.bottom
       : Number.parseFloat(getComputedStyle(table).borderSpacing.split(" ").at(-1)!) || 0;
     const width = table.getBoundingClientRect().width;
-    const margin = headRect.bottom + window.scrollY + gap;
+    const scrollElement = this.#viewport.getVirtualizer().scrollElement;
+    const margin = headRect.bottom - (scrollElement?.getBoundingClientRect().top ?? 0)
+      + (scrollElement?.scrollTop ?? 0) + gap;
     if (this.#observedTable !== table) {
       this.#resizeObserver?.disconnect();
       this.#resizeObserver = new ResizeObserver(this.#scheduleLayout);
@@ -649,7 +652,7 @@ export class T0Debug extends LitElement {
 
   #beforePrint = () => {
     if (this.#printing) return;
-    this.#printScroll = window.scrollY;
+    this.#printScroll = this.#viewport.getVirtualizer().scrollElement?.scrollTop ?? 0;
     // Disabling the virtualizer clears its measurements; restore them after printing.
     this.#viewport.setOptions({
       initialMeasurementsCache: this.#viewport.getVirtualizer().takeSnapshot(),
@@ -783,7 +786,7 @@ export class T0Debug extends LitElement {
     const visible = this.#view.select(this.#rows, filters);
     if (visible !== this.#visible) {
       const virtualizer = this.#viewport.getVirtualizer();
-      const reading = window.scrollY > virtualizer.options.scrollMargin + 4;
+      const reading = (virtualizer.scrollElement?.scrollTop ?? 0) > virtualizer.options.scrollMargin + 4;
       const changedFilters = key !== this.#filterKey;
       this.#visible = visible;
       this.#focusedIndex = this.#focusedId ? visible.findIndex(r => r.id === this.#focusedId) : -1;

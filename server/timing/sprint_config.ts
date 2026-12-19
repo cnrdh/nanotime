@@ -1,3 +1,4 @@
+import { sprintFinishOrderSnapshot } from "./sprint_finish_order.ts";
 import type { Race, Starter } from "../types.ts";
 import type { SprintConfig, SprintHeat } from "./sprint_types.ts";
 import { resolveLocalClockOrIsoNs } from "./ideal.ts";
@@ -140,5 +141,84 @@ export function updateSprintQualification(race: Race, value: unknown): SprintCon
   if (current !== request.expectedQualification && current !== request.qualification) fail("qualification changed; reload before correcting it");
   if (request.qualification === null) delete entry!.qualification;
   else entry!.qualification = request.qualification as "Q" | "q" | false;
+  return parseSprintConfig(config, race);
+}
+
+/** Save a whole reviewed order, or restore automatic ranking with places: null.
+ * Only places are changed. A retry is safe; an intervening roster/status/order edit is rejected.
+ */
+export function updateSprintFinishOrder(race: Race, value: unknown): SprintConfig {
+  const request = object(value, "finish order");
+  keys(request, ["heatId", "places", "expectedEntries"], "finish order");
+  if (race.competition !== "sprint" || !race.sprint) fail("race is not configured for sprint");
+  const heatId = text(request.heatId, "heat id");
+  const config = structuredClone(race.sprint!);
+  const heat = config.classes.flatMap(c => c.heats).find(h => h.id === heatId);
+  if (!heat) fail("heat not found");
+  const current = sprintFinishOrderSnapshot(heat!);
+  if (!Array.isArray(request.expectedEntries) || request.expectedEntries.length !== current.length) fail("heat roster changed; reload before correcting it");
+  const expected = (request.expectedEntries as unknown[]).map(raw => {
+    const e = object(raw, "expected entry");
+    keys(e, ["athleteId", "bib", "status", "place"], "expected entry");
+    if (e.status !== null && !["DNS", "DNF", "DSQ"].includes(String(e.status))) fail("invalid expected status");
+    return { athleteId: text(e.athleteId, "athlete id"), bib: integer(e.bib, 999999, "bib"),
+      status: e.status, place: e.place === null ? null : integer(e.place, 6, "expected place") };
+  }).sort((a, b) => a.athleteId.localeCompare(b.athleteId));
+  if (expected.some((e, i) => e.athleteId !== current[i].athleteId || e.bib !== current[i].bib || e.status !== current[i].status)) fail("heat roster or status changed; reload before correcting it");
+
+  const places = new Map<string, number | null>();
+  if (request.places === null) {
+    for (const entry of current) places.set(entry.athleteId, null);
+  } else {
+    if (!Array.isArray(request.places) || request.places.length !== current.length) fail("include every athlete in the heat");
+    for (const raw of request.places as unknown[]) {
+      const e = object(raw, "finish place");
+      keys(e, ["athleteId", "place"], "finish place");
+      const athleteId = text(e.athleteId, "athlete id"), entry = current.find(e => e.athleteId === athleteId);
+      if (!entry || places.has(athleteId)) fail("unknown or duplicate athlete in finish order");
+      const place = e.place === null ? null : integer(e.place, current.length, "place");
+      if (entry!.status && place !== null) fail("a non-finisher cannot have a place");
+      if (!entry!.status && place === null) fail("enter a place for every finisher");
+      places.set(athleteId, place);
+    }
+    const ordered = [...places.values()].filter((p): p is number => p !== null).sort((a, b) => a - b);
+    if (!ordered.length || ordered.some((p, i) => p !== i + 1)) fail("finish places must be unique and consecutive from 1");
+  }
+  const unchanged = current.every((e, i) => e.place === expected[i].place);
+  const alreadySaved = current.every(e => e.place === places.get(e.athleteId));
+  if (!unchanged && !alreadySaved) fail("finish order changed; reload before correcting it");
+  for (const entry of heat!.entries) {
+    const place = places.get(entry.athleteId)!;
+    if (place === null) delete entry.place;
+    else entry.place = place;
+  }
+  return parseSprintConfig(config, race);
+}
+
+/** Move a planned start. An unstarted heat keeps its capture-window duration;
+ * a heat with a recorded gun keeps its actual clock and finish window unchanged.
+ */
+export function updateSprintHeatSchedule(race: Race, value: unknown): SprintConfig {
+  const request = object(value, "heat schedule");
+  keys(request, ["heatId", "plannedStart", "expectedPlannedStart"], "heat schedule");
+  if (race.competition !== "sprint" || !race.sprint) fail("race is not configured for sprint");
+  const heatId = text(request.heatId, "heat id");
+  const plannedStart = text(request.plannedStart, "planned start");
+  const expected = text(request.expectedPlannedStart, "expected planned start");
+  const config = structuredClone(race.sprint!);
+  const heat = config.classes.flatMap(c => c.heats).find(h => h.id === heatId);
+  if (!heat) fail("heat not found");
+  if (heat!.plannedStart !== expected && heat!.plannedStart !== plannedStart) fail("planned start changed; reload before correcting it");
+  if (heat!.plannedStart === plannedStart) return parseSprintConfig(config, race);
+  if (!heat!.gun) {
+    const oldStart = resolveLocalClockOrIsoNs(heat!.plannedStart, race);
+    const nextStart = resolveLocalClockOrIsoNs(plannedStart, race);
+    const oldEnd = resolveLocalClockOrIsoNs(heat!.end, race);
+    if (oldStart === null || nextStart === null || oldEnd === null) fail("invalid planned start");
+    const end = Temporal.Instant.fromEpochNanoseconds(oldEnd! + nextStart! - oldStart!).toZonedDateTimeISO(race.active.timeZone || "Europe/Oslo");
+    const date = Temporal.ZonedDateTime.from(String(race.active.from)).toPlainDate().toString();
+    heat!.end = end.toPlainDate().toString() === date ? end.toPlainTime().toString() : end.toString();
+  }
+  heat!.plannedStart = plannedStart;
   return parseSprintConfig(config, race);
 }

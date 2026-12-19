@@ -786,6 +786,7 @@ const startlistRow = (
   const hh_mm_ss = formatStartClock(startplanned, start, timeZone);
   const gate = formatGateDiff(startplanned, start, timeZone);
   const guessed = hasTagGuess(starter);
+  const withoutTag = starterTags(starter).length === 0;
 
   const subtitle = groupBy === "club"
     ? html`
@@ -812,7 +813,7 @@ const startlistRow = (
       </span>
     `;
 
-  const startTip = [gate?.diff, guessed ? t("tagGuess.reviewHint", lang) : ""].filter(Boolean).join(" · ");
+  const startTip = [gate?.diff, gate && withoutTag ? t("tagGuess.startWithoutTag", lang) : "", guessed ? t("tagGuess.reviewHint", lang) : ""].filter(Boolean).join(" · ");
 
   const card = html`
     <div
@@ -845,7 +846,7 @@ const startlistRow = (
             ? html`${
               t0Icon("clock", {
                 style: `font-size: 0.9rem; color: ${
-                  guessed ? "var(--color-warn)" : gate ? "var(--color-live)" : "var(--muted-foreground)"
+                  (guessed || (gate && withoutTag)) ? "var(--color-warn)" : gate ? "var(--color-live)" : "var(--muted-foreground)"
                 }; opacity: ${gate ? "0.9" : "0.65"};`,
               })
             }<span class="text-sm sm:text-base">${hh_mm_ss}</span>`
@@ -872,7 +873,8 @@ const startlistCompactRow = (
   const hh_mm_ss = formatStartClock(startplanned, start, timeZone);
   const gate = formatGateDiff(startplanned, start, timeZone);
   const guessed = hasTagGuess(starter);
-  const startTip = [gate?.diff, guessed ? t("tagGuess.reviewHint", lang) : ""].filter(Boolean).join(" · ");
+  const withoutTag = starterTags(starter).length === 0;
+  const startTip = [gate?.diff, gate && withoutTag ? t("tagGuess.startWithoutTag", lang) : "", guessed ? t("tagGuess.reviewHint", lang) : ""].filter(Boolean).join(" · ");
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const metaCell = groupBy === "club"
     ? html`${[cat, group].filter(Boolean).join(" · ")} ${tagBadge(starter, lang, timing)}`
@@ -918,7 +920,7 @@ const startlistCompactRow = (
                 "clock",
                 {
                   style: `font-size: 0.82rem; color: ${
-                    guessed ? "var(--color-warn)" : gate ? "var(--color-live)" : "var(--muted-foreground)"
+                    (guessed || (gate && withoutTag)) ? "var(--color-warn)" : gate ? "var(--color-live)" : "var(--muted-foreground)"
                   }; opacity: ${gate ? "0.9" : "0.65"};`,
                 },
               )}<span>${hh_mm_ss}</span></span>

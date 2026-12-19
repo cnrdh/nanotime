@@ -695,7 +695,7 @@ export class T0StartlistEditor extends LitElement {
             type="text"
             required
             class="t0-op-input"
-            placeholder="${nb ? "Martine" : "Ada"}"
+            placeholder="${nb ? "Fornavn" : "First name"}"
             .value="${this.#gn}"
             @input="${(e: InputEvent) => {
               this.#gn = (e.target as HTMLInputElement).value;
@@ -709,7 +709,7 @@ export class T0StartlistEditor extends LitElement {
             name="fn"
             type="text"
             class="t0-op-input"
-            placeholder="${nb ? "Nitteberg" : "Lovelace"}"
+            placeholder="${nb ? "Etternavn" : "Last name"}"
             .value="${this.#fn}"
             @input="${(e: InputEvent) => {
               this.#fn = (e.target as HTMLInputElement).value;
@@ -751,7 +751,7 @@ export class T0StartlistEditor extends LitElement {
             name="club"
             type="text"
             class="t0-op-input"
-            placeholder="Tromsø SK"
+            placeholder="${nb ? "Klubbnavn" : "Club name"}"
             .value="${this.#club}"
             @input="${(e: InputEvent) => {
               this.#club = (e.target as HTMLInputElement).value;
@@ -765,7 +765,7 @@ export class T0StartlistEditor extends LitElement {
             name="emiTag"
             type="text"
             class="t0-op-input mono"
-            placeholder="4383071"
+            placeholder="${nb ? "Brikkenummer" : "Tag ID"}"
             .value="${this.#emiTag}"
             @input="${(e: InputEvent) => {
               this.#emiTag = (e.target as HTMLInputElement).value;
@@ -1047,7 +1047,7 @@ export class T0StartlistEditor extends LitElement {
               <textarea
                 name="bulkText"
                 class="t0-op-textarea"
-                placeholder="bib,gn,fn,startplanned,cat,club,emiTag&#10;101,Ada,Lovelace,10:00:00,K Senior,Tromsø SK,4383071"
+                placeholder="bib,gn,fn,startplanned,cat,club,emiTag&#10;101,Example,Skier,10:00:00,K Senior,Example club,1234567"
                 .value="${this.#bulkText}"
                 @input="${(e: InputEvent) => {
                   this.#clearMessages();

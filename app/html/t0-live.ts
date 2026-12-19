@@ -214,10 +214,6 @@ export class T0Live extends LitElement {
   @state()
   accessor #replayDone = false;
 
-  @state()
-  accessor #operatorReady = false;
-
-  #operatorLoadPromise: Promise<void> | null = null;
   #standaloneOperatorMode = false;
 
   override createRenderRoot() {
@@ -226,20 +222,6 @@ export class T0Live extends LitElement {
 
   #canEdit(): boolean {
     return canEditRace(this.context?.auth?.user, this.race);
-  }
-
-  #maybeLoadOperator() {
-    if (!this.#canEdit() || this.#operatorReady || this.#operatorLoadPromise) {
-      return;
-    }
-    this.#operatorLoadPromise = import("./t0-live-operator.ts")
-      .then(() => {
-        this.#operatorReady = true;
-      })
-      .catch((err) => {
-        this.#operatorLoadPromise = null;
-        console.error("[t0-live] Failed to load operator toolbar:", err);
-      });
   }
 
   #isPastRace(): boolean {
@@ -255,7 +237,6 @@ export class T0Live extends LitElement {
   }
 
   override willUpdate(_p: PropertyValueMap<this>) {
-    this.#maybeLoadOperator();
     if (this.race?.id && this.#startedRaceId !== this.race.id) {
       this.#startedRaceId = this.race.id;
       this.#mode = this.#isPastRace() ? "sim" : "live";
@@ -1177,9 +1158,6 @@ export class T0Live extends LitElement {
             : null}
         `
         : html`<div style="margin-bottom: 0.75rem;"></div>`}
-      ${canEdit && this.#operatorReady
-        ? html`<t0-live-operator .race="${race}" .lang="${lang}"></t0-live-operator>`
-        : null}
       ${idealDiag
         ? html`
           <section class="t0-ideal-diag" aria-label="${t("ideal.diagnosticsTitle", lang)}">
@@ -1256,14 +1234,15 @@ export class T0Live extends LitElement {
       ${this.#groupBy === "flat"
         ? (this.#viewMode === "compact"
           ? html`
-            <div class="t0-table-wrap">
-              <table class="t0-table t0-compact-table">
+            <div class="t0-table-wrap t0-live-list">
+              <table class="t0-table t0-compact-table t0-live-compact">
                 <colgroup>
                   <col class="t0-compact-col-rank" />
                   <col class="t0-compact-col-name" />
                   <col class="t0-compact-col-station" />
                   <col class="t0-compact-col-behind" />
                   <col class="t0-compact-col-time" />
+                  <col class="t0-live-col-clock" />
                 </colgroup>
                 <tbody>
                   ${repeat(
@@ -1283,7 +1262,7 @@ export class T0Live extends LitElement {
             </div>
           `
           : html`
-            <div class="t0-athlete-list text-sm sm:text-base">
+            <div class="t0-athlete-list t0-live-list text-sm sm:text-base">
               ${repeat(
                 flatRows,
                 (m) => m.id,
@@ -1338,14 +1317,15 @@ export class T0Live extends LitElement {
               </div>
               ${this.#viewMode === "compact"
                 ? html`
-                  <div class="t0-table-wrap">
-                    <table class="t0-table t0-compact-table">
+                  <div class="t0-table-wrap t0-live-list">
+                    <table class="t0-table t0-compact-table t0-live-compact">
                       <colgroup>
                         <col class="t0-compact-col-rank" />
                         <col class="t0-compact-col-name" />
                         <col class="t0-compact-col-station" />
                         <col class="t0-compact-col-behind" />
                         <col class="t0-compact-col-time" />
+                        <col class="t0-live-col-clock" />
                       </colgroup>
                       <tbody>
                         ${repeat(
@@ -1365,7 +1345,7 @@ export class T0Live extends LitElement {
                   </div>
                 `
                 : html`
-                  <div class="t0-athlete-list text-sm sm:text-base">
+                  <div class="t0-athlete-list t0-live-list text-sm sm:text-base">
                     ${repeat(
                       rows,
                       (m) => m.id,
@@ -1419,13 +1399,17 @@ const handleAthleteLinkClick = (
 };
 
 // IncidentTimeStamp is already formatted in the race's timezone by the reducer.
-const liveClock = (time: string, usedFormatted: string, lang: string) =>
-  time && time !== usedFormatted
-    ? html`<span class="t0-live-clock text-xs text-muted-foreground"
-        title="${t("segment.clock", lang)}" aria-label="${t("segment.clock", lang)}: ${time}">
-        ${t0Icon("clock")}<time datetime="${time}">${time}</time>
+const liveClock = (time: string, lang: string) => {
+  const parts = /^(\d{2}:\d{2}:\d{2})(\.\d+)?$/.exec(time);
+  return time
+    ? html`<span class="t0-live-clock mono text-xs text-muted-foreground"
+        title="${t("segment.clock", lang)}: ${time}" aria-label="${t("segment.clock", lang)}: ${time}">
+        ${t0Icon("clock")}<time datetime="${time}">${parts
+          ? html`${parts[1]}<span class="t0-live-clock-fraction">${parts[2] ?? ""}</span>`
+          : time}</time>
       </span>`
     : null;
+};
 
 const liveEmitRow = (
   lang: string,
@@ -1433,76 +1417,46 @@ const liveEmitRow = (
   standing: StationStanding | null = null,
   raceId?: string,
   timing?: TagReadEvidence,
-) =>
-(
-  m: LiveMessage,
-  i: number,
-) => {
+) => (m: LiveMessage, i: number) => {
   const { isNew, time, usedFormatted, station, athlete, ideal } = m;
   const rank = standing?.rank ?? null;
   const behind = standing?.behind ?? null;
   const { bib, cat, gn, fn, club, country } = athlete;
   const isFinish = station.role === "finish";
   const stationLabel = ideal ? formatIdealRunsPair(ideal) : station.name;
+  const name = [gn, fn].filter(Boolean).join(" ");
   const rankDisplay = (isFinish || Boolean(ideal)) && rank !== null && rank >= 1 && rank <= 3
     ? medalIcon(rank)
-    : rank !== null
-    ? String(rank)
-    : "—";
+    : rank !== null ? String(rank) : "—";
   return html`
     <div
-      class="t0-athlete-card ${isNew ? "t0-debug-row-new" : ""}"
+      class="t0-athlete-card t0-live-card ${isNew ? "t0-debug-row-new" : ""}"
       ?data-last="${i === 0}"
-      style="grid-template-columns: 3ch 1fr auto auto;"
       @click="${(e: Event) => openAthlete(e, athlete, rank)}"
     >
-      <div
-        class="${isFinish && rank !== null && rank <= 3
-          ? "text-base"
-          : "mono text-xs sm:text-sm text-muted-foreground"}"
-        title="${rank !== null ? `${rank}.` : ""}"
-      >${rankDisplay}</div>
-      <div
-        style="display: grid; grid-template-columns: 1fr; gap: 0.1rem; min-width: 0;">
-        <span
-          class="text-sm sm:text-base font-medium"
-          style="display: inline-grid; grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 0.45rem;"
-        >
-          <a href="${raceAthleteHref(
-            raceId,
-            athlete,
-          )}" style="text-decoration: none; color: inherit;"
-            @click="${(e: MouseEvent) =>
-              handleAthleteLinkClick(e, athlete, rank)}">${gn ?? ""} <span class="font-bold">${fn ??
-              ""}</span></a>
-        </span>
-        <span
-          class="text-xs sm:text-sm text-muted-foreground"
-          style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.45rem;"
-        >
-          ${bib !== undefined
-            ? html`
-              <span class="t0-bib-badge mono"
-                title="${t("athlete.bib", lang)} ${bib}">${bib}</span>
-            `
-            : null}
-          <span>${country ? flagIcon(country) : null} ${club ||
-            (country ? countryName(country, lang) : "")}</span>
-          ${showCat && cat ? html`<span>${cat}</span>` : null}
-          ${tagBadge(athlete, lang, timing)}
-        </span>
-      </div>
-      <div class="text-xs sm:text-sm text-muted-foreground ${ideal ? "mono" : ""}">${stationLabel}</div>
-      <div
-        class="mono text-sm sm:text-base"
-        title="${time}"
-        style="display: grid; justify-items: end; gap: 0.05rem; font-variant-numeric: tabular-nums;"
-      >
-        <span>${usedFormatted}</span>
-        ${liveClock(time, usedFormatted, lang)}
-        ${behind
-          ? html`<span class="text-xs text-muted-foreground">${behind}</span>`
+      <div class="t0-live-card-rank ${isFinish && rank !== null && rank <= 3
+        ? "text-base" : "mono text-xs sm:text-sm text-muted-foreground"}"
+        title="${rank !== null ? `${rank}.` : ""}">${rankDisplay}</div>
+      <a class="t0-live-card-name text-sm sm:text-base font-medium"
+        title="${name}" href="${raceAthleteHref(raceId, athlete)}"
+        @click="${(e: MouseEvent) => handleAthleteLinkClick(e, athlete, rank)}"
+      >${gn ?? ""} <span class="font-bold">${fn ?? ""}</span></a>
+      <div class="t0-live-card-meta text-xs text-muted-foreground">
+        ${bib !== undefined
+          ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
           : null}
+        <span class="t0-live-club" title="${club ?? ""}">${country ? flagIcon(country) : null} ${club ||
+          (country ? countryName(country, lang) : "")}</span>
+        ${tagBadge(athlete, lang, timing)}
+        ${showCat && cat ? html`<span class="t0-live-category">${cat}</span>` : null}
+      </div>
+      <div class="t0-live-card-elapsed mono" title="${behind ?? ""}">
+        ${behind ? html`<span class="t0-live-card-gap text-xs t0-result-behind">${behind}</span>` : null}
+        <span class="text-sm sm:text-base">${m.usedMs === null ? "—" : usedFormatted}</span>
+      </div>
+      <div class="t0-live-card-details text-xs text-muted-foreground">
+        <span class="t0-live-card-station ${ideal ? "mono" : ""}" title="${stationLabel}">${stationLabel}</span>
+        ${liveClock(time, lang)}
       </div>
     </div>
   `;
@@ -1514,72 +1468,43 @@ const liveCompactRow = (
   standing: StationStanding | null = null,
   raceId?: string,
   timing?: TagReadEvidence,
-) =>
-(
-  m: LiveMessage,
-) => {
+) => (m: LiveMessage) => {
   const { isNew, time, usedFormatted, station, athlete, ideal } = m;
   const rank = standing?.rank ?? null;
   const behind = standing?.behind ?? null;
   const { bib, cat, gn, fn } = athlete;
   const isFinish = station.role === "finish";
   const stationLabel = ideal ? formatIdealRunsPair(ideal) : station.name;
+  const name = [gn, fn].filter(Boolean).join(" ");
   const rankDisplay = (isFinish || Boolean(ideal)) && rank !== null && rank >= 1 && rank <= 3
     ? medalIcon(rank)
-    : rank !== null
-    ? String(rank)
-    : "—";
+    : rank !== null ? String(rank) : "—";
   return html`
-    <tr
-      class="t0-table-row ${isNew ? "t0-debug-row-new" : ""}"
-      @click="${(e: Event) => openAthlete(e, athlete, rank)}"
-    >
-      <td
-        class="mono t0-col-nowrap text-muted-foreground"
-        style="font-variant-numeric: tabular-nums;"
-        title="${rank !== null ? `${rank}.` : ""}"
-      >${rankDisplay}</td>
+    <tr class="t0-table-row ${isNew ? "t0-debug-row-new" : ""}"
+      title="${[stationLabel, behind].filter(Boolean).join(" · ")}"
+      @click="${(e: Event) => openAthlete(e, athlete, rank)}">
+      <td class="mono t0-col-nowrap text-muted-foreground"
+        title="${rank !== null ? `${rank}.` : ""}">${rankDisplay}</td>
       <td class="t0-col-grow font-medium">
         <span class="t0-compact-name">
           ${bib !== undefined
-            ? html`
-              <span class="t0-bib-badge mono"
-                title="${t("athlete.bib", lang)} ${bib}">${bib}</span>
-            `
+            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", lang)} ${bib}">${bib}</span>`
             : null}
-          <a href="${raceAthleteHref(
-            raceId,
-            athlete,
-          )}" style="text-decoration: none; color: inherit;" @click="${(
-            e: MouseEvent,
-          ) => handleAthleteLinkClick(e, athlete, rank)}">${gn ?? ""} <span class="font-bold">${fn ??
-            ""}</span></a>
+          <a href="${raceAthleteHref(raceId, athlete)}" title="${name}"
+            @click="${(e: MouseEvent) => handleAthleteLinkClick(e, athlete, rank)}"
+          >${gn ?? ""} <span class="font-bold">${fn ?? ""}</span></a>
+          ${tagBadge(athlete, lang, timing)}
           ${showCat && cat
-            ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
+            ? html`<span class="t0-live-category text-xs text-muted-foreground">${cat}</span>`
             : null}
         </span>
-        ${tagBadge(athlete, lang, timing)}
-        <span class="t0-live-mobile-only text-xs text-muted-foreground">${stationLabel}</span>
       </td>
       <td class="t0-live-station t0-col-nowrap text-xs text-muted-foreground ${ideal ? "mono" : ""}"
-        style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-        ${stationLabel}
-      </td>
-      <td
-        class="t0-live-behind mono t0-col-num t0-col-nowrap t0-result-behind"
-        style="font-variant-numeric: tabular-nums;"
-      >${behind ?? ""}</td>
-      <td
-        class="mono t0-col-num t0-col-nowrap ${behind
-          ? "t0-result-time-sub"
-          : "font-medium"}"
-        title="${time}"
-        style="font-variant-numeric: tabular-nums;"
-      ><span class="t0-live-time">
-        <span>${usedFormatted}</span>
-        ${liveClock(time, usedFormatted, lang)}
-        ${behind ? html`<span class="t0-live-mobile-only t0-result-behind text-xs">${behind}</span>` : null}
-      </span></td>
+        title="${stationLabel}">${stationLabel}</td>
+      <td class="t0-live-behind mono t0-col-num t0-col-nowrap t0-result-behind">${behind ?? ""}</td>
+      <td class="mono t0-col-num t0-col-nowrap ${behind ? "t0-result-time-sub" : "font-medium"}"
+        title="${behind ?? ""}">${m.usedMs === null ? "—" : usedFormatted}</td>
+      <td class="t0-live-clock-cell mono t0-col-num t0-col-nowrap">${liveClock(time, lang)}</td>
     </tr>
   `;
 };

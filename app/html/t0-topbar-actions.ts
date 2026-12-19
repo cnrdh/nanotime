@@ -165,7 +165,7 @@ export class T0TopbarActions extends LitElement {
             ? html`
               <details class="t0-user-menu">
                 <summary
-                  class="t0-avatar-btn"
+                  class="t0-icon-btn t0-avatar-btn"
                   aria-label="${user.name}"
                   title="${user.name} (${user.role})"
                 >
