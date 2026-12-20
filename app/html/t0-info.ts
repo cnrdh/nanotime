@@ -14,8 +14,9 @@ import {
   safeExternalHref,
 } from "../helpers/race_links.ts";
 import { canEditRace } from "../helpers/race_auth.ts";
+import { buildRaceSchedule } from "../helpers/race_schedule.ts";
 import { t0Icon } from "./icon.ts";
-import type { EmitStation, Org, Race, RaceLink } from "t0/server/types.ts";
+import type { Org, Race, RaceLink } from "t0/server/types.ts";
 
 interface LinkDraft {
   uid: string;
@@ -49,6 +50,14 @@ const copy = (lang: string) => {
   const isNo = lang === "nb" || lang === "nn" || lang === "no";
   return isNo
     ? {
+      scheduleTitle: "Tidsplan",
+      firstStart: "Første start",
+      classSingular: "klasse",
+      classPlural: "klasser",
+      starterSingular: "deltaker",
+      starterPlural: "deltakere",
+      tbd: "Ikke publisert",
+      viewStartlist: "Vis i startliste",
       editLinks: "Rediger",
       addLink: "Legg til lenke",
       noLinks: "Ingen lenker lagt til ennå.",
@@ -70,6 +79,14 @@ const copy = (lang: string) => {
       errSave: "Kunne ikke lagre lenker.",
     }
     : {
+      scheduleTitle: "Schedule",
+      firstStart: "First start",
+      classSingular: "class",
+      classPlural: "classes",
+      starterSingular: "starter",
+      starterPlural: "starters",
+      tbd: "TBD",
+      viewStartlist: "View in startlist",
       editLinks: "Edit",
       addLink: "Add link",
       noLinks: "No links added yet.",
@@ -227,6 +244,20 @@ export class T0Info extends LitElement {
     }
   };
 
+  #openStartlistFor(groupKey: string, catKey: string) {
+    this.dispatchEvent(
+      new CustomEvent("t0-navigate-filter", {
+        bubbles: true,
+        composed: true,
+        detail: {
+          group: groupKey,
+          cat: catKey,
+          tab: "startlist",
+        },
+      }),
+    );
+  }
+
   override render() {
     const { race } = this;
     const lang = this.context?.lang ?? "nb";
@@ -242,12 +273,14 @@ export class T0Info extends LitElement {
     const athletes = race.athletes ?? [];
     const groups = race.groups ?? [];
     const runs = race.runs ?? [];
-    const timers = (race.timers ?? []) as Partial<EmitStation>[];
+    const schedule = buildRaceSchedule(race, athletes);
 
     const competitionText = (() => {
       switch (race.competition) {
         case "ideal":
           return t("info.competitionIdeal", lang);
+        case "sprint":
+          return "Sprint";
         case "standard":
           return t("info.competitionStandard", lang);
         default:
@@ -266,6 +299,23 @@ export class T0Info extends LitElement {
       }
     })();
 
+    const classTotal = new Set(athletes.map((a) => a.cat).filter(Boolean)).size ||
+      (race.categories?.length ?? 0);
+    const metaSummary = [
+      competitionText,
+      startTypeText,
+      athletes.length > 0
+        ? `${athletes.length} ${athletes.length === 1 ? msg.starterSingular : msg.starterPlural}`
+        : "",
+      classTotal > 0
+        ? `${classTotal} ${classTotal === 1 ? msg.classSingular : msg.classPlural}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    const coursesWithSplits = groups.filter((g) => (g.timers?.length ?? 0) > 0);
+
     const resolvedLinks: RaceLink[] = Array.isArray(race.links)
       ? race.links
       : defaultRaceLinks(race, lang);
@@ -276,69 +326,137 @@ export class T0Info extends LitElement {
 
     return html`
       <div class="t0-info-root">
-        <!-- Race Details -->
-        <section class="t0-info-section">
-          <div class="t0-section-header">
-            <t0-header heading="${t("info.raceDetails", lang)}" subheading=""></t0-header>
+        <!-- Essentials: Name, Venue, Time -->
+        <section class="t0-info-hero">
+          <div class="t0-info-hero-head">
+            <h2 class="t0-info-hero-title">${race.name}</h2>
+            ${orgName
+              ? html`<p class="t0-info-hero-org text-sm text-muted-foreground">${orgName}</p>`
+              : null}
           </div>
 
-          <dl class="t0-info-dl">
-            ${detailRow(
-              t("info.dateTime", lang),
-              `${formatFullDate(race.active?.from, tz, lang)} (${tz})`,
-            )}
-            ${venue ? detailRow(t("info.venue", lang), venue) : null}
-            ${orgName ? detailRow(t("info.organizer", lang), orgName) : null}
-            ${athletes.length > 0
-              ? detailRow(t("info.starters", lang), String(athletes.length))
-              : null}
-            ${race.categories?.length
-              ? detailRow(
-                t("info.classes", lang),
-                String(race.categories.length),
-              )
-              : null}
-            ${competitionText
-              ? detailRow(t("info.competition", lang), competitionText)
-              : null}
-            ${startTypeText
-              ? detailRow(t("info.startType", lang), startTypeText)
-              : null}
-          </dl>
-
-          ${runs.length > 0
-            ? html`
-              <div class="t0-info-sublist">
-                <span class="text-xs text-muted-foreground font-medium">
-                  ${t("info.runs", lang)}
-                </span>
-                ${runs.map((r) => {
-                  const windowParts = [
-                    r.start,
-                    r.durationMinutes !== undefined
-                      ? `${r.durationMinutes} min`
-                      : r.end ?? "",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
-                  return html`
-                    <div class="t0-info-course-row text-sm">
-                      <strong class="mono text-xs">${r.label || `Run ${r.run}`}</strong>
-                      <span class="mono text-xs text-muted-foreground">${windowParts}</span>
-                    </div>
-                  `;
-                })}
+          <div class="t0-info-essentials">
+            <div class="t0-info-essential">
+              <span class="t0-info-essential-icon" aria-hidden="true">${t0Icon("calendar-event")}</span>
+              <div class="t0-info-essential-body">
+                <span class="text-xs text-muted-foreground">${t("info.dateTime", lang)}</span>
+                <span class="text-sm font-medium">${formatFullDate(race.active?.from, tz, lang)}</span>
               </div>
-            `
-            : null}
+            </div>
+            ${venue
+              ? html`
+                <div class="t0-info-essential">
+                  <span class="t0-info-essential-icon" aria-hidden="true">${t0Icon("map-pin")}</span>
+                  <div class="t0-info-essential-body">
+                    <span class="text-xs text-muted-foreground">${t("info.venue", lang)}</span>
+                    <span class="text-sm font-medium">${venue}</span>
+                  </div>
+                </div>
+              `
+              : null}
+          </div>
 
-          ${groups.length > 0
-            ? html`
+          ${metaSummary
+            ? html`<p class="t0-info-hero-meta text-xs text-muted-foreground">${metaSummary}</p>`
+            : null}
+        </section>
+
+        <!-- Schedule (Tidsplan): First start per øvelse/distance, accordion to classes -->
+        ${schedule.length > 0 || runs.length > 1
+          ? html`
+            <section class="t0-info-section">
+              <div class="t0-section-header">
+                <t0-header heading="${msg.scheduleTitle}" subheading=""></t0-header>
+              </div>
+
+              ${runs.length > 1
+                ? html`
+                  <div class="t0-schedule-runs">
+                    ${runs.map((r) => {
+                      const windowParts = [
+                        r.start,
+                        r.durationMinutes !== undefined
+                          ? `${r.durationMinutes} min`
+                          : r.end ?? "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
+                      return html`
+                        <div class="t0-schedule-run-row text-sm">
+                          <span class="mono font-medium">${r.start || "—"}</span>
+                          <span>${r.label || `${t("info.runs", lang)} ${r.run}`}</span>
+                          <span class="mono text-xs text-muted-foreground">${windowParts}</span>
+                        </div>
+                      `;
+                    })}
+                  </div>
+                `
+                : null}
+
+              ${schedule.length > 0
+                ? html`
+                  <div class="t0-schedule-list">
+                    ${schedule.map((ev) => {
+                      const classLabel = `${ev.classes.length} ${
+                        ev.classes.length === 1 ? msg.classSingular : msg.classPlural
+                      }`;
+                      const starterLabel = `${ev.starterCount} ${
+                        ev.starterCount === 1 ? msg.starterSingular : msg.starterPlural
+                      }`;
+                      const timeText = ev.firstStartClock || "—";
+                      return html`
+                        <details class="t0-schedule-item" ?open=${schedule.length === 1}>
+                          <summary class="t0-schedule-trigger">
+                            <span class="t0-schedule-clock mono" title="${msg.firstStart}">
+                              ${timeText}
+                            </span>
+                            <span class="t0-schedule-meta">
+                              <span class="t0-schedule-name">${ev.name}</span>
+                              <span class="t0-schedule-sub text-xs text-muted-foreground">
+                                ${classLabel} · ${starterLabel}
+                              </span>
+                            </span>
+                            <span class="t0-schedule-chevron" aria-hidden="true">
+                              ${t0Icon("chevron-down")}
+                            </span>
+                          </summary>
+                          <div class="t0-schedule-classes">
+                            ${ev.classes.map((cls) => html`
+                              <button
+                                type="button"
+                                class="t0-schedule-class-row"
+                                title="${msg.viewStartlist}"
+                                @click="${() => this.#openStartlistFor(ev.groupKey, cls.catKey)}"
+                              >
+                                <span class="t0-schedule-class-clock mono">
+                                  ${cls.firstStartClock || "—"}
+                                </span>
+                                <span class="t0-schedule-class-name">${cls.name}</span>
+                                <span class="t0-schedule-class-count mono text-xs text-muted-foreground">
+                                  ${cls.starterCount}
+                                </span>
+                              </button>
+                            `)}
+                          </div>
+                        </details>
+                      `;
+                    })}
+                  </div>
+                `
+                : null}
+            </section>
+          `
+          : null}
+
+        <!-- Courses / Splits -->
+        ${coursesWithSplits.length > 0
+          ? html`
+            <section class="t0-info-section">
+              <div class="t0-section-header">
+                <t0-header heading="${t("info.courses", lang)}" subheading=""></t0-header>
+              </div>
               <div class="t0-info-sublist">
-                <span class="text-xs text-muted-foreground font-medium">
-                  ${t("info.courses", lang)}
-                </span>
-                ${groups.map((g) => {
+                ${coursesWithSplits.map((g) => {
                   const pts = (g.timers ?? []).map((pt) => pt.name).join(" → ");
                   return html`
                     <div class="t0-info-course-row text-sm">
@@ -348,28 +466,9 @@ export class T0Info extends LitElement {
                   `;
                 })}
               </div>
-            `
-            : null}
-
-          ${timers.length > 0
-            ? html`
-              <div class="t0-info-sublist">
-                <span class="text-xs text-muted-foreground font-medium">
-                  ${t("info.timingStations", lang)}
-                </span>
-                ${timers.map((tm) =>
-                  html`
-                    <div class="mono text-xs text-muted-foreground">
-                      ${tm.name ?? tm.id} · serial ${tm.serial ?? tm.id}${tm.code
-                        ? ` (code ${tm.code})`
-                        : ""}
-                    </div>
-                  `
-                )}
-              </div>
-            `
-            : null}
-        </section>
+            </section>
+          `
+          : null}
 
         <!-- Useful Links -->
         ${canEdit || safeLinks.length > 0
@@ -584,11 +683,3 @@ export class T0Info extends LitElement {
     `;
   }
 }
-
-const detailRow = (label: string, value: string) =>
-  html`
-    <div class="t0-info-detail-row">
-      <dt class="text-xs text-muted-foreground">${label}</dt>
-      <dd class="text-sm" style="margin: 0;">${value}</dd>
-    </div>
-  `;

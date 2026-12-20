@@ -161,7 +161,7 @@ const resolveVisibleTab = (
   return requested;
 };
 
-type RaceSheetTab = "info" | "setup" | "timing" | "debug";
+type RaceSheetTab = "setup" | "timing" | "debug";
 
 const sheetNav = (lang: string, canEdit: boolean, showDebug: boolean) => [
   ...(canEdit ? [
@@ -169,7 +169,6 @@ const sheetNav = (lang: string, canEdit: boolean, showDebug: boolean) => [
     { key: "timing" as const, text: t("nav.timing", lang), icon: "stopwatch" },
   ] : []),
   ...(showDebug ? [{ key: "debug" as const, text: t("nav.debug", lang), icon: "bug" }] : []),
-  { key: "info" as const, text: t("nav.info", lang), icon: "info-circle" },
 ];
 
 const nav = (
@@ -190,11 +189,13 @@ const nav = (
     : opts.beforeStart
     ? [
       { key: "startlist", text: t("nav.startlist", lang), icon: "clock" },
+      { key: "info", text: t("nav.info", lang), icon: "info-circle" },
     ]
     : [
       { key: "results", text: t("nav.results", lang), icon: "trophy" },
       { key: "live", text: t("nav.live", lang), icon: "building-broadcast-tower" },
       { key: "startlist", text: t("nav.startlist", lang), icon: "clock" },
+      { key: "info", text: t("nav.info", lang), icon: "info-circle" },
     ];
   return items;
 };
@@ -233,7 +234,7 @@ export class T0Race extends LitElement {
   #changingSheet = false;
 
   @state()
-  accessor #sheetTab: RaceSheetTab = "info";
+  accessor #sheetTab: RaceSheetTab = "setup";
 
   @state()
   accessor #setupLoaded = typeof customElements !== "undefined" &&
@@ -724,7 +725,7 @@ export class T0Race extends LitElement {
   }
 
   #openSheet() {
-    this.#sheetTab = canEditRace(this.context?.auth?.user, this.race) ? "setup" : "info";
+    this.#sheetTab = canEditRace(this.context?.auth?.user, this.race) ? "setup" : "debug";
     this.#sheetOpen = true;
     this.#syncUrl();
   }
@@ -947,7 +948,7 @@ export class T0Race extends LitElement {
     const publicTabs = nav(lang, { hasAthletes: athletesPresent, beforeStart: startlistOnly });
     const toolsTabs = sheetNav(lang, canEdit, showDebug);
     // Keep the access/sign-in message for direct setup/timing links; never render Debug without access.
-    const sheetTab = this.#sheetTab === "debug" && !showDebug ? "info" : this.#sheetTab;
+    const sheetTab: RaceSheetTab = this.#sheetTab === "debug" && !showDebug ? "setup" : this.#sheetTab;
 
     return html`
       <div class="t0-race-shell">
@@ -1356,13 +1357,17 @@ const raceHeader = ({
           style="letter-spacing: -0.015em; line-height: 1.3; margin: 0; min-width: 0;">
           ${race?.name}
         </h1>
-        <button type="button" class="t0-race-tools-btn"
-          aria-label=${t(showOperatorTools ? "nav.raceTools" : "info.raceDetails", lang)}
-          title=${t(showOperatorTools ? "nav.raceTools" : "info.raceDetails", lang)}
-          aria-haspopup="dialog" aria-controls="t0-race-sheet" aria-expanded=${sheetOpen}
-          @click=${onOpenSheet}>
-          ${t0Icon(showOperatorTools ? "stopwatch" : "info-circle")}
-        </button>
+        ${showOperatorTools
+          ? html`
+            <button type="button" class="t0-race-tools-btn"
+              aria-label=${t("nav.raceTools", lang)}
+              title=${t("nav.raceTools", lang)}
+              aria-haspopup="dialog" aria-controls="t0-race-sheet" aria-expanded=${sheetOpen}
+              @click=${onOpenSheet}>
+              ${t0Icon("stopwatch")}
+            </button>
+          `
+          : null}
         ${isOffline
           ? html`<span class="t0-badge t0-badge-offline">${t("home.offline", lang)}</span>`
           : null}

@@ -2519,12 +2519,220 @@ t0-debug-details {
   border: 1px dashed var(--border);
 }
 
-/* Race Info tab & editable links (pure CSS Grid only) */
+/* Race Info tab, Tidsplan accordion & editable links (pure CSS Grid only) */
 .t0-info-root {
   display: grid;
   grid-template-columns: 1fr;
   gap: 1.5rem;
   align-items: start;
+}
+
+.t0-info-hero {
+  display: grid;
+  gap: 0.9rem;
+  padding: 1rem 1.1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.t0-info-hero-head {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.t0-info-hero-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  color: var(--foreground);
+}
+
+.t0-info-hero-org,
+.t0-info-hero-meta {
+  margin: 0;
+}
+
+.t0-info-essentials {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.75rem 1.25rem;
+}
+
+.t0-info-essential {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 0.65rem;
+}
+
+.t0-info-essential-icon {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted-foreground);
+}
+
+.t0-info-essential-body {
+  display: grid;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.t0-info-hero-meta {
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+
+.t0-schedule-list,
+.t0-schedule-runs {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.t0-schedule-run-row {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.6rem 0.9rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.t0-schedule-item {
+  display: grid;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+  overflow: hidden;
+  transition: border-color 140ms ease;
+}
+
+.t0-schedule-item[open] {
+  border-color: var(--ring);
+}
+
+.t0-schedule-trigger {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  cursor: pointer;
+  list-style: none;
+  color: var(--foreground);
+  transition: background-color 140ms ease;
+}
+
+.t0-schedule-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.t0-schedule-trigger:hover {
+  background: var(--secondary);
+}
+
+.t0-schedule-trigger:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.t0-schedule-clock {
+  font-size: 0.95rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.t0-schedule-meta {
+  display: grid;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.t0-schedule-name {
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t0-schedule-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t0-schedule-chevron {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  color: var(--muted-foreground);
+  transition: transform 160ms ease, color 140ms ease;
+}
+
+.t0-schedule-item[open] .t0-schedule-chevron {
+  transform: rotate(180deg);
+  color: var(--foreground);
+}
+
+.t0-schedule-classes {
+  display: grid;
+  border-top: 1px solid var(--border);
+  background: var(--background);
+}
+
+.t0-schedule-class-row {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.55rem 1rem;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 0.86rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.t0-schedule-class-row:last-child {
+  border-bottom: 0;
+}
+
+.t0-schedule-class-row:hover {
+  background: var(--secondary);
+}
+
+.t0-schedule-class-clock {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+
+.t0-schedule-class-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t0-schedule-class-count {
+  font-variant-numeric: tabular-nums;
 }
 
 .t0-info-section {
