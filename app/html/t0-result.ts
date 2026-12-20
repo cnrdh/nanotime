@@ -600,6 +600,9 @@ export class T0Result extends LitElement {
                 "common.gender",
                 lang,
               )}">
+                <span class="t0-facet-icon" title="${t("common.gender", lang)}">
+                  ${t0Icon("yin-yang")}
+                </span>
                 <button
                   type="button"
                   class="t0-chip"
