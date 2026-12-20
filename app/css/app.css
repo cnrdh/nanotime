@@ -3201,6 +3201,11 @@ html.t0-race-sheet-open {
   overflow: hidden;
 }
 
+.t0-dialog.t0-race-sheet.t0-race-sheet-wide {
+  width: 100vw;
+  border-left-width: 0;
+}
+
 .t0-race-sheet[open] {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);

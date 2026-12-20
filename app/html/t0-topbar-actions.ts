@@ -1,9 +1,15 @@
 import { html, LitElement } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
 import { consume } from "@lit/context";
-import { context, type T0AppContext } from "./context.ts";
+import {
+  context,
+  raceContext,
+  type T0AppContext,
+  type T0RaceContext,
+} from "./context.ts";
 import { T0LangEvent } from "./events.ts";
 import { SUPPORTED_LANGUAGES, t } from "../helpers/language.ts";
+import { canEditRace } from "../helpers/race_auth.ts";
 import { t0Icon } from "./icon.ts";
 
 const initialsFor = (name?: string, email?: string): string => {
@@ -28,6 +34,10 @@ export class T0TopbarActions extends LitElement {
   @consume({ context, subscribe: true })
   @state()
   accessor context!: T0AppContext;
+
+  @consume({ context: raceContext, subscribe: true })
+  @state()
+  accessor race: T0RaceContext | undefined = undefined;
 
   @state()
   accessor #signInOpen = false;
@@ -68,6 +78,18 @@ export class T0TopbarActions extends LitElement {
     this.#closeUserMenu();
     this.dispatchEvent(
       new CustomEvent("t0-auth-logout", { bubbles: true, composed: true }),
+    );
+  }
+
+  #openTiming() {
+    this.#closeUserMenu();
+    const opener = this.querySelector<HTMLElement>("details.t0-user-menu > summary");
+    this.dispatchEvent(
+      new CustomEvent("t0-open-race-sheet", {
+        bubbles: true,
+        composed: true,
+        detail: { tab: "timing", opener },
+      }),
     );
   }
 
@@ -127,6 +149,7 @@ export class T0TopbarActions extends LitElement {
     const activeLabel = SUPPORTED_LANGUAGES.find((l) => l.code === lang)?.label ?? lang;
     const auth = this.context?.auth;
     const user = auth?.user ?? null;
+    const canTimeCurrentRace = Boolean(this.race?.id) && canEditRace(user, this.race);
     const signInTitle = t("auth.signIn", lang);
     const signInWithGoogle = t("auth.signInWithGoogle", lang);
     const signOutLabel = t("auth.signOut", lang);
@@ -190,6 +213,20 @@ export class T0TopbarActions extends LitElement {
                     ${t0Icon("user", { style: "font-size: 0.95rem;" })}
                     <span>${t("auth.account", lang)}</span>
                   </a>
+                  ${canTimeCurrentRace
+                    ? html`
+                      <button
+                        type="button"
+                        class="t0-user-menu-btn"
+                        aria-haspopup="dialog"
+                        aria-controls="t0-race-sheet"
+                        @click="${() => this.#openTiming()}"
+                      >
+                        ${t0Icon("stopwatch", { style: "font-size: 0.95rem;" })}
+                        <span>${t("nav.timing", lang)}</span>
+                      </button>
+                    `
+                    : null}
                   ${user.canCreateRace || user.role === "admin"
                     ? html`
                       <a
