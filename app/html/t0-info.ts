@@ -404,9 +404,6 @@ export class T0Info extends LitElement {
                         .map((c) => c.name)
                         .filter((n) => n && n !== "—")
                         .join(", ");
-                      const closedSummary = classNames
-                        ? `${starterLabel} · ${classNames}`
-                        : starterLabel;
                       const timeText = ev.firstStartClock || "—";
                       return html`
                         <details class="t0-schedule-item" ?open=${schedule.length === 1}>
@@ -416,9 +413,16 @@ export class T0Info extends LitElement {
                             </span>
                             <span class="t0-schedule-meta">
                               <span class="t0-schedule-name">${ev.name}</span>
-                              <span class="t0-schedule-sub text-xs text-muted-foreground" title="${closedSummary}">
-                                ${closedSummary}
+                              <span class="t0-schedule-sub text-xs text-muted-foreground">
+                                ${starterLabel}
                               </span>
+                              ${classNames
+                                ? html`
+                                  <span class="t0-schedule-sub text-xs text-muted-foreground" title="${classNames}">
+                                    ${classNames}
+                                  </span>
+                                `
+                                : null}
                             </span>
                             <span class="t0-schedule-chevron" aria-hidden="true">
                               ${t0Icon("chevron-down")}
