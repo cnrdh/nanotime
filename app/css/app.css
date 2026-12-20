@@ -3358,6 +3358,53 @@ t0-startlist .t0-compact-table .t0-bib-badge { min-width: calc(3ch + 1rem); }
 .t0-startlist-club { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .t0-startlist-meta .t0-tag-badge { min-width: 0; max-width: 100%; }
 
+.t0-athlete-warnings {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in oklch, var(--color-warn) 45%, var(--border));
+  background: color-mix(in oklch, var(--color-warn) 10%, var(--card));
+}
+
+.t0-athlete-warnings-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.t0-athlete-warnings-icon {
+  display: inline-grid;
+  place-items: center;
+  color: var(--color-warn);
+  font-size: 1rem;
+}
+
+.t0-athlete-warnings-title {
+  font-size: 0.82rem;
+  font-weight: 650;
+  color: var(--foreground);
+}
+
+.t0-athlete-warnings-list {
+  display: grid;
+  gap: 0.2rem;
+  margin: 0;
+  padding-inline-start: 1.5rem;
+  font-size: 0.82rem;
+  color: var(--foreground);
+}
+
+.t0-warn-badge-icon {
+  display: inline-grid;
+  place-items: center;
+  color: var(--color-warn);
+  font-size: 0.9rem;
+  vertical-align: -0.12em;
+  margin-inline-start: 0.3rem;
+}
+
 .t0-section-tags { display: inline-grid; grid-auto-flow: column; grid-auto-columns: max-content; align-items: center; gap: 0.25rem; margin-inline-start: 0.4rem; }
 
 /* Race tools share the athlete sheet's full-height, right-hand layout. */

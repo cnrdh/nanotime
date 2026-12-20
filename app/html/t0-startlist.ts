@@ -24,6 +24,11 @@ import { canEditRace } from "../helpers/race_auth.ts";
 import type { ClientAthleteTimeEntry } from "../timing/race_machine.ts";
 import { starterTags } from "../helpers/starter_tags.ts";
 import {
+  countAthletesWithWarnings,
+  detectAthleteWarnings,
+  formatAthleteWarning,
+} from "../helpers/athlete_warnings.ts";
+import {
   chipCheck,
   compareClassByAge,
   compareDistance,
@@ -75,6 +80,9 @@ export class T0Startlist extends LitElement {
 
   @state()
   accessor #guessOnly = false;
+
+  @state()
+  accessor #warningsOnly = false;
 
   @state()
   accessor #editorModalTab: "add" | "import" | null = null;
@@ -242,7 +250,8 @@ export class T0Startlist extends LitElement {
     };
 
     const matchesVisible = (a: Starter) => matchesQuery(a) &&
-      (!this.#noTagOnly || starterTags(a).length === 0);
+      (!this.#noTagOnly || starterTags(a).length === 0) &&
+      (!canEdit || !this.#warningsOnly || detectAthleteWarnings(a).length > 0);
 
     const baseAthletes = this.#selectedCat
       ? distanceAthletes.filter((a) => a.cat === this.#selectedCat)
@@ -282,8 +291,12 @@ export class T0Startlist extends LitElement {
     const nb = lang === "nb";
     if (canEdit && this.#guessOnly) activeFilters.push(t("tagGuess.suggestions", lang, { count: guessCount }));
     if (this.#noTagOnly) activeFilters.push(t("common.withoutTag", lang));
+    if (canEdit && this.#warningsOnly) activeFilters.push(t("athleteWarn.filterLabel", lang));
     const withoutTagCount =
       baseAthletes.filter((a) => matchesQuery(a) && starterTags(a).length === 0).length;
+    const warningCount = canEdit
+      ? countAthletesWithWarnings(baseAthletes.filter(matchesQuery))
+      : 0;
 
     return html`
       ${sprintSwitch}
@@ -475,6 +488,31 @@ export class T0Startlist extends LitElement {
                     `
                     : null}
 
+                  ${canEdit && (warningCount > 0 || this.#warningsOnly)
+                    ? html`
+                      <span class="t0-facet-group" role="group" aria-label="${t(
+                        "athleteWarn.filterLabel",
+                        lang,
+                      )}">
+                        <button
+                          type="button"
+                          class="t0-chip"
+                          aria-pressed="${this.#warningsOnly}"
+                          @click="${() => {
+                            this.#warningsOnly = !this.#warningsOnly;
+                          }}"
+                        >
+                          <span style="color: var(--color-warn); display: inline-grid; place-items: center;">
+                            ${t0Icon("alert-triangle")}
+                          </span>
+                          <span>${t("athleteWarn.filterLabel", lang)}</span>
+                          <span class="t0-facet-count mono">${warningCount}</span>
+                          ${chipCheck(this.#warningsOnly)}
+                        </button>
+                      </span>
+                    `
+                    : null}
+
                   <!-- Mobile class select -->
                   ${this.#groupBy === "cat"
                     ? html`
@@ -628,6 +666,7 @@ export class T0Startlist extends LitElement {
                               this.race?.active?.timeZone ?? "Europe/Oslo",
                               this.race?.id,
                               timingByAthlete?.get(m.id),
+                              canEdit,
                             )
                           )}
                         </tbody>
@@ -645,6 +684,7 @@ export class T0Startlist extends LitElement {
                           this.race?.active?.timeZone ?? "Europe/Oslo",
                           this.race?.id,
                           timingByAthlete?.get(m.id),
+                          canEdit,
                         )
                       )}
                     </div>
@@ -781,6 +821,7 @@ const startlistRow = (
   timeZone = "Europe/Oslo",
   raceId?: string,
   timing?: ClientAthleteTimeEntry,
+  showWarnings = false,
 ) => {
   const { bib, gn, fn, club, team, country, cat, group, startplanned, start } =
     starter;
@@ -788,6 +829,8 @@ const startlistRow = (
   const gate = formatGateDiff(startplanned, start, timeZone);
   const guessed = hasTagGuess(starter);
   const withoutTag = starterTags(starter).length === 0;
+  const warnings = showWarnings ? detectAthleteWarnings(starter) : [];
+  const warnTip = warnings.map((w) => formatAthleteWarning(w, lang, t)).join(" ");
 
   const subtitle = groupBy === "club"
     ? html`
@@ -834,6 +877,9 @@ const startlistRow = (
           )}" style="text-decoration: none; color: inherit;" @click="${(
             e: MouseEvent,
           ) => handleAthleteLinkClick(e, starter)}">${gn ?? ""} <span class="font-bold">${fn ?? ""}</span></a>
+          ${warnings.length > 0
+            ? html`<span class="t0-warn-badge-icon" title="${warnTip}" aria-label="${warnTip}">${t0Icon("alert-triangle")}</span>`
+            : null}
         </span>
         ${subtitle}
       </div>
@@ -868,6 +914,7 @@ const startlistCompactRow = (
   timeZone = "Europe/Oslo",
   raceId?: string,
   timing?: ClientAthleteTimeEntry,
+  showWarnings = false,
 ) => {
   const { bib, gn, fn, club, team, country, cat, group, startplanned, start } =
     starter;
@@ -875,6 +922,8 @@ const startlistCompactRow = (
   const gate = formatGateDiff(startplanned, start, timeZone);
   const guessed = hasTagGuess(starter);
   const withoutTag = starterTags(starter).length === 0;
+  const warnings = showWarnings ? detectAthleteWarnings(starter) : [];
+  const warnTip = warnings.map((w) => formatAthleteWarning(w, lang, t)).join(" ");
   const startTip = [gate?.diff, gate && withoutTag ? t("tagGuess.startWithoutTag", lang) : "", guessed ? t("tagGuess.reviewHint", lang) : ""].filter(Boolean).join(" · ");
   const clubText = [club, team].filter((s) => s?.length).join(" / ");
   const metaCell = groupBy === "club"
@@ -908,6 +957,9 @@ const startlistCompactRow = (
         )}" style="text-decoration: none; color: inherit;"
           @click="${(e: MouseEvent) =>
             handleAthleteLinkClick(e, starter)}">${gn ?? ""} <span class="font-bold">${fn ?? ""}</span></a>
+        ${warnings.length > 0
+          ? html`<span class="t0-warn-badge-icon" title="${warnTip}" aria-label="${warnTip}">${t0Icon("alert-triangle")}</span>`
+          : null}
       </td>
       <td class="t0-compact-club text-xs text-muted-foreground">
         ${metaCell}
