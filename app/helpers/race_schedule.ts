@@ -60,9 +60,7 @@ export const formatScheduleClock = (
     );
     const hh = String(zdt.hour).padStart(2, "0");
     const mm = String(zdt.minute).padStart(2, "0");
-    if (zdt.second === 0) return `${hh}:${mm}`;
-    const ss = String(zdt.second).padStart(2, "0");
-    return `${hh}:${mm}:${ss}`;
+    return `${hh}:${mm}`;
   } catch {
     return "";
   }

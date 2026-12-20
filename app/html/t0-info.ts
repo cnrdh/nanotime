@@ -373,17 +373,19 @@ export class T0Info extends LitElement {
                 ? html`
                   <div class="t0-schedule-runs">
                     ${runs.map((r) => {
+                      const startMin = r.start?.trim().slice(0, 5) || "";
+                      const endMin = r.end?.trim().slice(0, 5) || "";
                       const windowParts = [
-                        r.start,
+                        startMin,
                         r.durationMinutes !== undefined
                           ? `${r.durationMinutes} min`
-                          : r.end ?? "",
+                          : endMin,
                       ]
                         .filter(Boolean)
                         .join(" · ");
                       return html`
                         <div class="t0-schedule-run-row text-sm">
-                          <span class="mono font-medium">${r.start || "—"}</span>
+                          <span class="mono font-medium">${startMin || "—"}</span>
                           <span>${r.label || `${t("info.runs", lang)} ${r.run}`}</span>
                           <span class="mono text-xs text-muted-foreground">${windowParts}</span>
                         </div>

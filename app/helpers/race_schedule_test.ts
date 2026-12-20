@@ -35,8 +35,8 @@ describe("buildRaceSchedule", () => {
   it("orders øvelser/distances chronologically by earliest start and nests classes by earliest start", () => {
     const race = makeRace();
     const athletes: Starter[] = [
-      ath("1", "10 km F", "Menn senior", "11:00:30"),
-      ath("2", "10 km F", "Menn senior", "11:01:00"),
+      ath("1", "10 km F", "Menn senior", "11:59:30"),
+      ath("2", "10 km F", "Menn senior", "12:00:00"),
       ath("3", "10 km F", "Kvinner senior", "10:30:00"),
       ath("4", "5 km F", "G 15 år", "09:45:00"),
       ath("5", "5 km F", "J 15 år", "09:30:00"),
@@ -78,7 +78,7 @@ describe("buildRaceSchedule", () => {
       })),
       [
         { name: "Kvinner senior", first: "10:30", count: 1 },
-        { name: "Menn senior", first: "11:00:30", count: 2 },
+        { name: "Menn senior", first: "11:59", count: 2 },
       ],
     );
   });
