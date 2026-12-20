@@ -46,69 +46,6 @@ const formatFullDate = (raw: unknown, timeZone: string, lang: string): string =>
   }
 };
 
-const copy = (lang: string) => {
-  const isNo = lang === "nb" || lang === "nn" || lang === "no";
-  return isNo
-    ? {
-      scheduleTitle: "Tidsplan",
-      firstStart: "Første start",
-      classSingular: "klasse",
-      classPlural: "klasser",
-      starterSingular: "deltager",
-      starterPlural: "deltagere",
-      tbd: "Ikke publisert",
-      viewStartlist: "Vis i startliste",
-      editLinks: "Rediger",
-      addLink: "Legg til lenke",
-      noLinks: "Ingen lenker lagt til ennå.",
-      label: "Etikett (label)",
-      labelPlaceholder: "f.eks. Værmelding (Yr)",
-      href: "URL (href)",
-      hrefPlaceholder: "https://…",
-      title: "Tittel / beskrivelse (title)",
-      titlePlaceholder: "Valgfri beskrivelse",
-      hreflang: "Språk (hreflang)",
-      hreflangPlaceholder: "f.eks. nb eller en",
-      edit: "Rediger",
-      done: "Ferdig",
-      remove: "Fjern",
-      save: "Lagre lenker",
-      saving: "Lagrer…",
-      cancel: "Avbryt",
-      errHref: "Alle lenker må ha en gyldig http://- eller https://-adresse.",
-      errSave: "Kunne ikke lagre lenker.",
-    }
-    : {
-      scheduleTitle: "Schedule",
-      firstStart: "First start",
-      classSingular: "class",
-      classPlural: "classes",
-      starterSingular: "starter",
-      starterPlural: "starters",
-      tbd: "TBD",
-      viewStartlist: "View in startlist",
-      editLinks: "Edit",
-      addLink: "Add link",
-      noLinks: "No links added yet.",
-      label: "Label",
-      labelPlaceholder: "e.g. Weather (Yr)",
-      href: "URL (href)",
-      hrefPlaceholder: "https://…",
-      title: "Title / description",
-      titlePlaceholder: "Optional description",
-      hreflang: "Language (hreflang)",
-      hreflangPlaceholder: "e.g. nb or en",
-      edit: "Edit",
-      done: "Done",
-      remove: "Remove",
-      save: "Save links",
-      saving: "Saving…",
-      cancel: "Cancel",
-      errHref: "Every link requires a valid http:// or https:// URL.",
-      errSave: "Could not save links.",
-    };
-};
-
 @customElement("t0-info")
 export class T0Info extends LitElement {
   @consume({ context: context, subscribe: true })
@@ -189,14 +126,13 @@ export class T0Info extends LitElement {
     e.preventDefault();
     if (this.#saving || !this.race?.id) return;
     const lang = this.context?.lang ?? "nb";
-    const msg = copy(lang);
     this.#error = "";
 
     const links: RaceLink[] = [];
     for (const d of this.#drafts) {
       const safe = safeExternalHref(d.href);
       if (!safe) {
-        this.#error = msg.errHref;
+        this.#error = t("info.errLinkHref", lang);
         this.#activeUid = d.uid;
         return;
       }
@@ -225,7 +161,7 @@ export class T0Info extends LitElement {
         race?: Race;
       };
       if (!res.ok || !data.race) {
-        this.#error = data.error || msg.errSave;
+        this.#error = data.error || t("info.errLinkSave", lang);
         return;
       }
       this.#editingLinks = false;
@@ -238,7 +174,7 @@ export class T0Info extends LitElement {
         }),
       );
     } catch {
-      this.#error = msg.errSave;
+      this.#error = t("info.errLinkSave", lang);
     } finally {
       this.#saving = false;
     }
@@ -263,7 +199,6 @@ export class T0Info extends LitElement {
     const lang = this.context?.lang ?? "nb";
     if (!race?.id) return null;
 
-    const msg = copy(lang);
     const canEdit = canEditRace(this.context?.auth?.user, race);
     const tz = race.active?.timeZone || "Europe/Oslo";
     const org = (race.orgs?.[0] as (Partial<Org> & { homepage?: string }) | undefined) ??
@@ -304,10 +239,10 @@ export class T0Info extends LitElement {
       competitionText,
       startTypeText,
       athletes.length > 0
-        ? `${athletes.length} ${athletes.length === 1 ? msg.starterSingular : msg.starterPlural}`
+        ? `${athletes.length} ${t(athletes.length === 1 ? "info.starterSingular" : "info.starterPlural", lang)}`
         : "",
       classTotal > 0
-        ? `${classTotal} ${classTotal === 1 ? msg.classSingular : msg.classPlural}`
+        ? `${classTotal} ${t(classTotal === 1 ? "info.classSingular" : "info.classPlural", lang)}`
         : "",
     ]
       .filter(Boolean)
@@ -365,7 +300,7 @@ export class T0Info extends LitElement {
           ? html`
             <section class="t0-info-section">
               <div class="t0-section-header">
-                <t0-header heading="${msg.scheduleTitle}" subheading=""></t0-header>
+                <t0-header heading="${t("info.scheduleTitle", lang)}" subheading=""></t0-header>
               </div>
 
               <div class="t0-schedule-list">
@@ -374,7 +309,7 @@ export class T0Info extends LitElement {
                   if (ev.rows.length === 0) {
                     return html`
                       <div class="t0-schedule-item t0-schedule-static">
-                        <span class="t0-schedule-clock mono" title="${msg.firstStart}">
+                        <span class="t0-schedule-clock mono" title="${t("info.firstStart", lang)}">
                           ${timeText}
                         </span>
                         <span class="t0-schedule-meta">
@@ -395,7 +330,7 @@ export class T0Info extends LitElement {
                   return html`
                     <details class="t0-schedule-item" ?open=${schedule.length === 1}>
                       <summary class="t0-schedule-trigger">
-                        <span class="t0-schedule-clock mono" title="${msg.firstStart}">
+                        <span class="t0-schedule-clock mono" title="${t("info.firstStart", lang)}">
                           ${timeText}
                         </span>
                         <span class="t0-schedule-meta">
@@ -437,7 +372,7 @@ export class T0Info extends LitElement {
                               <button
                                 type="button"
                                 class="t0-schedule-class-row"
-                                title="${msg.viewStartlist}"
+                                title="${t("info.viewStartlist", lang)}"
                                 @click="${() => this.#openStartlistFor(groupKey, catKey)}"
                               >
                                 <span class="t0-schedule-class-clock mono">
@@ -504,7 +439,7 @@ export class T0Info extends LitElement {
                       class="t0-btn-secondary"
                       @click="${() => this.#startEditLinks(safeLinks)}"
                     >
-                      ${msg.editLinks}
+                      ${t("info.editLinks", lang)}
                     </button>
                   `
                   : null}
@@ -518,7 +453,7 @@ export class T0Info extends LitElement {
                         <div class="t0-info-link-drafts">
                           ${this.#drafts.map((d, idx) => {
                             const isOpen = this.#activeUid === d.uid;
-                            const primary = d.label.trim() || d.title.trim() || d.href.trim() || msg.hrefPlaceholder;
+                            const primary = d.label.trim() || d.title.trim() || d.href.trim() || t("info.linkHrefPlaceholder", lang);
                             const secondary = [d.href.trim(), d.hreflang.trim()]
                               .filter(Boolean)
                               .join(" · ");
@@ -539,14 +474,14 @@ export class T0Info extends LitElement {
                                         this.#activeUid = isOpen ? null : d.uid;
                                       }}"
                                     >
-                                      ${isOpen ? msg.done : msg.edit}
+                                      ${t(isOpen ? "info.done" : "info.edit", lang)}
                                     </button>
                                     <button
                                       type="button"
                                       class="t0-info-btn-danger"
                                       @click="${() => this.#removeLink(d.uid)}"
                                     >
-                                      ${msg.remove}
+                                      ${t("info.remove", lang)}
                                     </button>
                                   </div>
                                 </div>
@@ -556,13 +491,13 @@ export class T0Info extends LitElement {
                                     <div class="t0-info-link-fields">
                                       <div class="t0-field">
                                         <label class="t0-label" for="t0-info-lnk-label-${idx}">
-                                          ${msg.label}
+                                          ${t("info.linkLabel", lang)}
                                         </label>
                                         <input
                                           id="t0-info-lnk-label-${idx}"
                                           type="text"
                                           class="t0-input"
-                                          placeholder="${msg.labelPlaceholder}"
+                                          placeholder="${t("info.linkLabelPlaceholder", lang)}"
                                           .value="${d.label}"
                                           @input="${(e: InputEvent) =>
                                             this.#updateLink(d.uid, {
@@ -573,14 +508,14 @@ export class T0Info extends LitElement {
 
                                       <div class="t0-field">
                                         <label class="t0-label" for="t0-info-lnk-href-${idx}">
-                                          ${msg.href}
+                                          ${t("info.linkHref", lang)}
                                         </label>
                                         <input
                                           id="t0-info-lnk-href-${idx}"
                                           type="url"
                                           class="t0-input mono"
                                           required
-                                          placeholder="${msg.hrefPlaceholder}"
+                                          placeholder="${t("info.linkHrefPlaceholder", lang)}"
                                           .value="${d.href}"
                                           @input="${(e: InputEvent) =>
                                             this.#updateLink(d.uid, {
@@ -591,13 +526,13 @@ export class T0Info extends LitElement {
 
                                       <div class="t0-field">
                                         <label class="t0-label" for="t0-info-lnk-title-${idx}">
-                                          ${msg.title}
+                                          ${t("info.linkTitle", lang)}
                                         </label>
                                         <input
                                           id="t0-info-lnk-title-${idx}"
                                           type="text"
                                           class="t0-input"
-                                          placeholder="${msg.titlePlaceholder}"
+                                          placeholder="${t("info.linkTitlePlaceholder", lang)}"
                                           .value="${d.title}"
                                           @input="${(e: InputEvent) =>
                                             this.#updateLink(d.uid, {
@@ -608,13 +543,13 @@ export class T0Info extends LitElement {
 
                                       <div class="t0-field">
                                         <label class="t0-label" for="t0-info-lnk-lang-${idx}">
-                                          ${msg.hreflang}
+                                          ${t("info.linkHreflang", lang)}
                                         </label>
                                         <input
                                           id="t0-info-lnk-lang-${idx}"
                                           type="text"
                                           class="t0-input mono"
-                                          placeholder="${msg.hreflangPlaceholder}"
+                                          placeholder="${t("info.linkHreflangPlaceholder", lang)}"
                                           .value="${d.hreflang}"
                                           @input="${(e: InputEvent) =>
                                             this.#updateLink(d.uid, {
@@ -644,14 +579,14 @@ export class T0Info extends LitElement {
                         @click="${this.#addLink}"
                       >
                         ${t0Icon("plus")}
-                        <span>${msg.addLink}</span>
+                        <span>${t("info.addLink", lang)}</span>
                       </button>
                       <button
                         type="submit"
                         class="t0-btn-primary"
                         ?disabled="${this.#saving}"
                       >
-                        ${this.#saving ? msg.saving : msg.save}
+                        ${t(this.#saving ? "info.saving" : "info.saveLinks", lang)}
                       </button>
                       <button
                         type="button"
@@ -659,7 +594,7 @@ export class T0Info extends LitElement {
                         ?disabled="${this.#saving}"
                         @click="${this.#cancelEditLinks}"
                       >
-                        ${msg.cancel}
+                        ${t("info.cancel", lang)}
                       </button>
                     </div>
                   </form>

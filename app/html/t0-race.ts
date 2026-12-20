@@ -1343,7 +1343,7 @@ const raceHeader = ({
   sheetOpen: boolean;
   onOpenSheet: () => void;
 }) => {
-  const isOffline = race?.public === false;
+  const isPrivate = race?.public === false;
   return html`
     <div style="display: grid; gap: 0.35rem;">
       <div
@@ -1368,8 +1368,17 @@ const raceHeader = ({
             </button>
           `
           : null}
-        ${isOffline
-          ? html`<span class="t0-badge t0-badge-offline">${t("home.offline", lang)}</span>`
+        ${isPrivate
+          ? html`
+            <span
+              class="t0-private-indicator"
+              role="img"
+              aria-label="${t("home.private", lang)}"
+              title="${t("home.private", lang)}"
+            >
+              ${t0Icon("lock")}
+            </span>
+          `
           : null}
       </div>
     </div>

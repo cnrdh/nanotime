@@ -167,6 +167,13 @@ export const t = (
   params?: Record<string, string | number>,
 ): string => {
   const dict = fallbackDictFor(lang);
-  const raw = dict.get(key) ?? dictionaries.get(defaultLang)!.get(key) ?? key;
+  const norwegianFallback =
+    lang === "nn" || lang === "se"
+      ? dictionaries.get(defaultNorwegian)?.get(key)
+      : undefined;
+  const raw = dict.get(key) ??
+    norwegianFallback ??
+    dictionaries.get(defaultLang)!.get(key) ??
+    key;
   return interpolate(raw, params);
 };

@@ -18,6 +18,7 @@ export type IconName =
   | "layout-list"
   | "layout-rows"
   | "list"
+  | "lock"
   | "logout"
   | "map-pin"
   | "plus"

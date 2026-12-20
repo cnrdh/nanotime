@@ -584,7 +584,16 @@ const raceRow = ({ race, lang }: { race: Race; lang: string }) => {
           ${shortDate} ${year}
         </span>
         ${race.public === false
-          ? html`<span class="t0-badge t0-badge-offline">${t("home.offline", lang)}</span>`
+          ? html`
+            <span
+              class="t0-private-indicator"
+              role="img"
+              aria-label="${t("home.private", lang)}"
+              title="${t("home.private", lang)}"
+            >
+              ${t0Icon("lock")}
+            </span>
+          `
           : statusLabel(status, lang)}
       </div>
     </a>

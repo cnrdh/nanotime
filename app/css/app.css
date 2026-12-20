@@ -2513,10 +2513,15 @@ t0-debug-details {
   gap: 0.55rem;
 }
 
-.t0-badge-offline {
+.t0-private-indicator {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 999px;
   background: var(--secondary);
   color: var(--muted-foreground);
-  border: 1px dashed var(--border);
+  font-size: 0.85rem;
 }
 
 /* Race Info tab, Tidsplan accordion & editable links (pure CSS Grid only) */

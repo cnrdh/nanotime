@@ -3,6 +3,7 @@ import { html, LitElement, type PropertyValueMap } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import type { Starter } from "t0/server/types.ts";
 import type { T0RaceContext } from "./context.ts";
+import { type MessageKey, t } from "../helpers/language.ts";
 import { t0Icon } from "./icon.ts";
 import {
   clockStringToEpochNs,
@@ -11,38 +12,20 @@ import {
   postRaceSignal,
 } from "../helpers/operator_signal.ts";
 
-const copy = (lang: string) => {
-  const isNo = lang === "nb" || lang === "nn" || lang === "no";
-  return isNo
-    ? {
-      ariaLabel: "Manuell tidtaking",
-      title: "Manuell tidtaking",
-      athleteLabel: "Deltaker / startnr.",
-      athletePlaceholder: "Velg deltaker…",
-      station: "Stasjon",
-      source: "Kilde",
-      clock: "Klokkeslett (TT:MM:SS.sss)",
-      nowPlaceholder: "Nå hvis tom",
-      now: "Nå",
-      punch: "Registrer",
-      errSelectAthlete: "Velg en deltaker før du registrerer tid.",
-      errInvalidClock: "Ugyldig klokkeslett (forventet TT:MM:SS eller TT:MM:SS.sss).",
-    }
-    : {
-      ariaLabel: "Manual timing",
-      title: "Manual timing",
-      athleteLabel: "Athlete / Bib",
-      athletePlaceholder: "Select athlete / bib…",
-      station: "Station",
-      source: "Source",
-      clock: "Clock (HH:MM:SS.sss)",
-      nowPlaceholder: "Now if blank",
-      now: "Now",
-      punch: "Record",
-      errSelectAthlete: "Select an athlete / bib before recording.",
-      errInvalidClock: "Invalid clock time (expected HH:MM:SS or HH:MM:SS.sss).",
-    };
-};
+type LiveOpKey = Extract<MessageKey, `liveOp.${string}`> extends
+  `liveOp.${infer K}` ? K
+  : never;
+
+const copy = (
+  lang: string,
+): Readonly<Record<LiveOpKey | "ariaLabel", string>> =>
+  new Proxy({} as Record<LiveOpKey | "ariaLabel", string>, {
+    get: (_target, prop) =>
+      t(
+        (prop === "ariaLabel" ? "liveOp.title" : `liveOp.${String(prop)}`) as MessageKey,
+        lang,
+      ),
+  });
 
 @customElement("t0-live-operator")
 export class T0LiveOperator extends LitElement {
