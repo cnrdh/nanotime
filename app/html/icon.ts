@@ -33,7 +33,8 @@ export type IconName =
   | "trophy"
   | "user"
   | "users"
-  | "world";
+  | "world"
+  | "yin-yang";
 
 /**
  * Renders a zero-overhead SVG icon referencing the `<symbol id="i-...">` sprite
