@@ -155,4 +155,64 @@ describe("browser-direct Emit timing fetch", () => {
     assert.equal(retry.errors.length, 0);
     assert.ok(emitUrls.filter((u) => u === initialUrl).length >= 2);
   });
+
+  it("skips re-uploading knownEventIds and sends 1 checkpoint-only POST when cursors advance, then 0 POSTs on idle", async () => {
+    clearBrowserEmitFetchCache();
+    const posts: Array<{ body: string; checkpoints?: Array<{ serial: number; nextRequest: string }> }> = [];
+
+    const apiFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith(`/api/race/${raceId}/emit-checkpoints`)) {
+        return Response.json({
+          ok: true,
+          raceId,
+          from: "2026-12-20",
+          until: "2026-12-20",
+          serials: [serial],
+          checkpoints: [],
+        });
+      }
+      const headers = new Headers(init?.headers);
+      const rawCp = headers.get("x-emit-checkpoints");
+      posts.push({
+        body: String(init?.body ?? ""),
+        checkpoints: rawCp ? JSON.parse(rawCp) : undefined,
+      });
+      return Response.json({ ok: true, raceId, received: 0, inserted: 0, signalsInserted: 0 });
+    };
+
+    const emitTransport = {
+      async fetchPage(url: string): Promise<EmitIncidentApiV1> {
+        return {
+          Incidents: url === initialUrl ? [makeRow(1), makeRow(2)] : [],
+          NextRequest: nextUrl,
+          NextSet: nextF,
+        } as EmitIncidentApiV1;
+      },
+    };
+
+    const knownEventIds = new Set([`emit:${serial}:1`, `emit:${serial}:2`]);
+    const first = await fetchRaceTimingInBrowser({
+      raceId,
+      knownEventIds,
+      apiFetch,
+      emitTransport,
+      now: () => 3_000_000,
+    });
+    assert.equal(first.uploadedBatches, 1);
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].body, "");
+    assert.equal(posts[0].checkpoints?.[0]?.nextRequest, nextUrl);
+
+    // Subsequent idle tick sends 0 POSTs
+    const idle = await fetchRaceTimingInBrowser({
+      raceId,
+      knownEventIds,
+      apiFetch,
+      emitTransport,
+      now: () => 3_010_000,
+    });
+    assert.equal(idle.uploadedBatches, 0);
+    assert.equal(posts.length, 1);
+  });
 });

@@ -1754,11 +1754,15 @@ export class T0RaceSetup extends LitElement {
       let rounds = 0;
       do {
         rounds += 1;
+        const knownEventIds = this.race.machine
+          ? new Set(this.race.machine.signalLog.map((ev) => ev.id))
+          : undefined;
         const summary = await fetchRaceTimingInBrowser({
           raceId,
           signal: ac.signal,
           maxPagesPerStation: 2,
           forceRefreshPlan: rounds === 1 && !this.#autoFetch,
+          knownEventIds,
         });
 
         if (ac.signal.aborted || !this.isConnected || this.race.id !== raceId) return;
@@ -1779,7 +1783,7 @@ export class T0RaceSetup extends LitElement {
         this.#lastFetchSummary = summary;
         this.#fetchError = summary.errors.join(" · ");
 
-        if (summary.uploadedBatches > 0 && this.race.machine) {
+        if ((summary.inserted > 0 || summary.signalsInserted > 0) && this.race.machine) {
           await this.race.machine.refreshFromServer();
         }
       } while (

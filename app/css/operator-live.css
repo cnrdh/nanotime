@@ -163,6 +163,37 @@ t0-live-operator {
   background: var(--background);
 }
 
+/* Match .t0-task-card metrics inside the Timing setup accordion stack */
+.t0-setup-stack t0-live-operator .t0-oplive-task-trigger {
+  gap: 0.85rem;
+  min-height: 3.6rem;
+  padding: 0.8rem 1rem;
+}
+
+.t0-setup-stack t0-live-operator .t0-oplive-task-icon {
+  width: 2.15rem;
+  height: 2.15rem;
+}
+
+.t0-setup-stack t0-live-operator .t0-oplive-task-meta {
+  gap: 0.15rem;
+}
+
+.t0-setup-stack t0-live-operator .t0-oplive-task-title {
+  font-size: 0.94rem;
+}
+
+.t0-setup-stack t0-live-operator .t0-oplive-task-chevron {
+  width: 1.75rem;
+  height: 1.75rem;
+  font-size: 1rem;
+}
+
+.t0-setup-stack t0-live-operator .t0-oplive-task-body {
+  gap: 0.95rem;
+  padding: 1rem;
+}
+
 .t0-oplive-task-form {
   display: grid;
   gap: 0.7rem;

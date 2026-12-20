@@ -145,10 +145,11 @@ function validateAndNormalizeBatch(
     throw new HTTPException(400, { message: "Invalid checkpoints array" });
   }
 
+  const hasCheckpoints = Array.isArray(body.checkpoints) && body.checkpoints.length > 0;
   let incidents: EmitIncident[];
   if (hasLines) {
     const lines = body.lines!;
-    if (lines.length === 0 || lines.length > EMIT_BATCH_LIMIT) {
+    if ((lines.length === 0 && !hasCheckpoints) || lines.length > EMIT_BATCH_LIMIT) {
       throw new HTTPException(400, { message: "Invalid Emit batch (1–500 lines required)" });
     }
     try {
@@ -161,7 +162,7 @@ function validateAndNormalizeBatch(
     }
   } else {
     incidents = body.incidents!;
-    if (incidents.length === 0 || incidents.length > EMIT_BATCH_LIMIT) {
+    if ((incidents.length === 0 && !hasCheckpoints) || incidents.length > EMIT_BATCH_LIMIT) {
       throw new HTTPException(400, { message: "Invalid Emit batch (1–500 incidents required)" });
     }
   }
@@ -210,7 +211,9 @@ async function persistValidatedBatch(
   until: string,
   r2?: R2BucketLike,
 ) {
-  const result = await ingestRaceTimingBatch(storage, race, incidents, { r2 });
+  const result = incidents.length > 0
+    ? await ingestRaceTimingBatch(storage, race, incidents, { r2 })
+    : { inserted: 0, signalsInserted: 0 };
   const scope = raceEmitPollScope(race.id, from, until);
   const nowIso = new Date().toISOString();
   for (const cp of checkpoints) {

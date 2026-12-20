@@ -414,12 +414,18 @@ const isIncidentAfterMaxDate = (
   return day !== null && day > maxDate;
 };
 
+interface GapQueueItem extends IncidentIdGap {
+  /** Monotonic run context from the immediately preceding tail page. */
+  prevRun?: { day: string; lastM: number };
+}
+
 const findMessageTypeIdGaps = (
   incidents: readonly EmitIncident[],
   messageType: "PortMessage" | "TagPassMessage",
   pageSize: number,
   maxDate?: string,
   floorId?: number,
+  prevRun?: { day: string; lastM: number },
 ): IncidentIdGap[] => {
   const maxDay = extractDayKey(maxDate);
   const rows = incidents.filter(
@@ -433,7 +439,7 @@ const findMessageTypeIdGaps = (
   if (rows.length < pageSize) return [];
 
   const sorted = [...rows].sort((a, b) => a.Id - b.Id);
-  const runs: { day: string; minId: number; maxId: number; lastM: number }[] = [];
+  const runs: { day: string; minId: number; maxId: number; firstM: number; lastM: number }[] = [];
   for (const x of sorted) {
     const day = x.ServerTimeStamp.slice(0, 10);
     const m = typeof x.IncidentNumber === "number" && Number.isSafeInteger(x.IncidentNumber)
@@ -447,7 +453,7 @@ const findMessageTypeIdGaps = (
       m <= prev.lastM &&
       x.Id > prev.maxId;
     if (!prev || prev.day !== day || sameDayReset) {
-      runs.push({ day, minId: x.Id, maxId: x.Id, lastM: m });
+      runs.push({ day, minId: x.Id, maxId: x.Id, firstM: m, lastM: m });
     } else {
       if (x.Id > prev.maxId) prev.maxId = x.Id;
       if (m > prev.lastM) prev.lastM = m;
@@ -455,8 +461,19 @@ const findMessageTypeIdGaps = (
   }
   if (runs.length === 0) return [];
 
+  // On a sequential tail continuation within the same calendar day where M
+  // continues strictly monotonically (firstM > prevRun.lastM) with no reset,
+  // Emit's ORDER BY IncidentNumber ASC guarantees [floorId, runs[0].minId - 1]
+  // contains only global IDs belonging to other Emit units — skip probing it.
+  const monotonicTailContinuation =
+    prevRun !== undefined &&
+    runs.length === 1 &&
+    runs[0].day === prevRun.day &&
+    prevRun.lastM > 0 &&
+    runs[0].firstM > prevRun.lastM;
+
   const gaps: IncidentIdGap[] = [];
-  if (floorId !== undefined && floorId < runs[0].minId) {
+  if (!monotonicTailContinuation && floorId !== undefined && floorId < runs[0].minId) {
     gaps.push({ minId: floorId, maxId: runs[0].minId - 1 });
   }
   for (let i = 0; i < runs.length - 1; i++) {
@@ -715,10 +732,10 @@ export const pollEmitIncidents = async (
           );
           if (initialGaps.length === 0) return;
 
-          const gapQueue: IncidentIdGap[] = [];
+          const gapQueue: GapQueueItem[] = [];
           const seenRanges = new Set<string>();
           const enqueueGap = (
-            next: IncidentIdGap,
+            next: GapQueueItem,
             parent?: IncidentIdGap,
             front = false,
           ): void => {
@@ -778,6 +795,7 @@ export const pollEmitIncidents = async (
                 pageSize,
                 maxDay ?? undefined,
                 range.minId,
+                range.prevRun,
               );
               if (gapInWindow > 0) {
                 for (let i = subGaps.length - 1; i >= 0; i--) {
@@ -792,8 +810,19 @@ export const pollEmitIncidents = async (
                   maxRow.Id >= range.minId &&
                   maxRow.Id < range.maxId
                 ) {
+                  const maxRowDay = extractDayKey(maxRow.ServerTimeStamp);
+                  const maxRowM = typeof maxRow.IncidentNumber === "number" &&
+                      Number.isSafeInteger(maxRow.IncidentNumber)
+                    ? maxRow.IncidentNumber
+                    : 0;
                   enqueueGap(
-                    { minId: maxRow.Id + 1, maxId: range.maxId },
+                    {
+                      minId: maxRow.Id + 1,
+                      maxId: range.maxId,
+                      ...(maxRowDay && maxRowM > 0
+                        ? { prevRun: { day: maxRowDay, lastM: maxRowM } }
+                        : {}),
+                    },
                     range,
                     false,
                   );

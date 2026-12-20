@@ -59,6 +59,11 @@ export const clearBrowserEmitFetchCache = (raceId?: string): void => {
 const incidentDedupKey = (row: EmitIncident): string =>
   `${row.UnitId}:${row.ServerTimeStamp.slice(0, 10)}:${row.MessageType || ""}:${row.Id}`;
 
+const incidentKnownEventId = (row: EmitIncident): string =>
+  row.MessageType === "PortMessage"
+    ? `emit:${row.UnitId}:gate:${row.Id}`
+    : `emit:${row.UnitId}:${row.Id}`;
+
 const utf8ByteLength = (text: string): number => new TextEncoder().encode(text).byteLength;
 
 export interface BrowserEmitFetchOptions {
@@ -66,6 +71,8 @@ export interface BrowserEmitFetchOptions {
   signal?: AbortSignal;
   maxPagesPerStation?: number;
   forceRefreshPlan?: boolean;
+  /** Already-loaded canonical Emit event IDs (`emit:<serial>:<id>` / `emit:<serial>:gate:<id>`) to avoid re-uploading. */
+  knownEventIds?: ReadonlySet<string>;
   /** Override fetch for unit tests. Defaults to globalThis.fetch. */
   apiFetch?: typeof fetch;
   /** Override Emit transport for unit tests. */
@@ -186,7 +193,11 @@ export const fetchRaceTimingInBrowser = async (
           },
           saveIncident: async (row: EmitIncident) => {
             const key = incidentDedupKey(row);
-            if (entry!.ackedKeys.has(key) || stagedKeySet.has(key)) {
+            if (
+              entry!.ackedKeys.has(key) ||
+              stagedKeySet.has(key) ||
+              opts.knownEventIds?.has(incidentKnownEventId(row))
+            ) {
               return { inserted: false };
             }
             stagedKeySet.add(key);
@@ -198,7 +209,11 @@ export const fetchRaceTimingInBrowser = async (
           saveIncidents: async (rows: EmitIncident[]) =>
             rows.map((row) => {
               const key = incidentDedupKey(row);
-              if (entry!.ackedKeys.has(key) || stagedKeySet.has(key)) {
+              if (
+                entry!.ackedKeys.has(key) ||
+                stagedKeySet.has(key) ||
+                opts.knownEventIds?.has(incidentKnownEventId(row))
+              ) {
                 return { inserted: false };
               }
               stagedKeySet.add(key);
@@ -226,8 +241,8 @@ export const fetchRaceTimingInBrowser = async (
           saveCheckpoint: true,
           once: true,
           maxPages: maxPagesPerStation,
-          maxPortGapPages: 25,
-          maxTagPassGapPages: 25,
+          maxPortGapPages: 100,
+          maxTagPassGapPages: 50,
           signal: opts.signal,
           onError: (err) => {
             errors.push(`Y${serial}: ${formatEmitError(err)}`);
@@ -242,11 +257,16 @@ export const fetchRaceTimingInBrowser = async (
     );
   }
 
-  // Idle path: ZERO POST requests to Nanotime!
-  if (stagedLines.length === 0) {
-    for (const [serial, cp] of nextCheckpoints) {
-      entry.checkpoints.set(serial, cp);
+  const advancedCheckpoints: PollCheckpoint[] = [];
+  for (const [serial, cp] of nextCheckpoints) {
+    const prev = entry.checkpoints.get(serial);
+    if (!prev || prev.nextRequest !== cp.nextRequest) {
+      advancedCheckpoints.push(cp);
     }
+  }
+
+  // True idle path (no new lines and no checkpoint cursor advanced): ZERO POST requests!
+  if (stagedLines.length === 0 && advancedCheckpoints.length === 0) {
     return {
       raceId: opts.raceId,
       serials: plan.serials,
@@ -258,6 +278,51 @@ export const fetchRaceTimingInBrowser = async (
       complete: pendingSerials.length === 0 && errors.length === 0,
       pendingSerials,
       uploadedBatches: 0,
+      polledAt: new Date(now()).toISOString(),
+    };
+  }
+
+  // Checkpoint-only advance (e.g., all fetched lines were already loaded in the race):
+  // send 1 tiny header-only POST so future reloads resume directly from `&f=...`.
+  if (stagedLines.length === 0 && advancedCheckpoints.length > 0) {
+    const res = await apiFetch(
+      `/api/race/${encodeURIComponent(opts.raceId)}/emit-batches`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "X-Emit-Checkpoints": JSON.stringify(advancedCheckpoints),
+        },
+        body: "",
+        signal: opts.signal,
+      },
+    );
+    const ack = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      message?: string;
+    };
+    let uploadedBatches = 0;
+    if (!res.ok || ack.ok !== true) {
+      errors.push(ack.error || ack.message || `HTTP ${res.status}`);
+    } else {
+      uploadedBatches = 1;
+      for (const cp of advancedCheckpoints) {
+        entry.checkpoints.set(cp.serial, cp);
+      }
+    }
+    return {
+      raceId: opts.raceId,
+      serials: plan.serials,
+      pages,
+      fetched,
+      inserted: 0,
+      signalsInserted: 0,
+      errors,
+      complete: pendingSerials.length === 0 && errors.length === 0,
+      pendingSerials,
+      uploadedBatches,
       polledAt: new Date(now()).toISOString(),
     };
   }

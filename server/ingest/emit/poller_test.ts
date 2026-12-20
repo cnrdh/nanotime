@@ -1377,6 +1377,83 @@ test("poller reports failing gapUrl instead of main pageUrl on gap fetch error",
   assertEquals(errorUrls, [expectedGapUrl]);
 });
 
+test("poller drainGaps skips redundant leading floor probes on monotonic same-day tail continuations", async () => {
+  const storage = new InMemoryStorage();
+  const serial = 876100193;
+  const page1Url = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-12-18`;
+  const nextSet1 = btoa("idMmin=0&idPmin=6955613&idRmin=0");
+  const nextUrl1 = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-12-18&f=${nextSet1}`;
+
+  const makePort = (id: number, m: number, day: string): EmitIncident => ({
+    MessageType: "PortMessage",
+    OriginalMessage: `!${id}\tY${serial}\tBP\tF10:00:00.000\tC0\tM${m}\tz${day} 10:00:00\t`,
+    Id: id,
+    UnitId: serial,
+    IncidentTimeStamp: "10:00:00.000",
+    PostCode: 0,
+    IncidentNumber: m,
+    ServerTimeStamp: `${day}T10:00:00`,
+  });
+
+  // Page 1 spans 2 days -> triggers gap [6948916, 6955611]
+  // Gap page 1 returns M=2,3 at IDs 6948937, 6949615 (leaving [6948916..6948936] as first-probe floor, then tail [6949616..6955611] with prevRun {day:"2026-12-18", lastM:3})
+  // Tail page 2 returns M=4,5 at IDs 6949634, 6950569 -> MUST NOT probe [6949616..6949633]!
+  // Tail page 3 returns M=6 at ID 6950573 -> done!
+  const requested: string[] = [];
+  const gap1Url = buildEmitPortGapUrl(page1Url, { idMmin: 0, idPmin: 6948916, idPmax: 6955611, idRmin: 0 });
+  const tail2Url = buildEmitPortGapUrl(page1Url, { idMmin: 0, idPmin: 6949616, idPmax: 6955611, idRmin: 0 });
+  const uselessFloor2Url = buildEmitPortGapUrl(page1Url, { idMmin: 0, idPmin: 6949616, idPmax: 6949633, idRmin: 0 });
+  const tail3Url = buildEmitPortGapUrl(page1Url, { idMmin: 0, idPmin: 6950570, idPmax: 6955611, idRmin: 0 });
+
+  const transport: EmitTransport = {
+    async fetchPage(url) {
+      requested.push(url);
+      if (url === page1Url) {
+        return makePage(
+          [makePort(6948915, 1, "2026-12-18"), makePort(6955612, 1, "2026-12-19")],
+          nextUrl1,
+          nextSet1,
+          serial,
+        );
+      }
+      if (url === gap1Url) {
+        return makePage(
+          [makePort(6948937, 2, "2026-12-18"), makePort(6949615, 3, "2026-12-18")],
+          nextUrl1,
+          nextSet1,
+          serial,
+        );
+      }
+      if (url === tail2Url) {
+        return makePage(
+          [makePort(6949634, 4, "2026-12-18"), makePort(6950569, 5, "2026-12-18")],
+          nextUrl1,
+          nextSet1,
+          serial,
+        );
+      }
+      if (url === tail3Url) {
+        return makePage([makePort(6950573, 6, "2026-12-18")], nextUrl1, nextSet1, serial);
+      }
+      return makePage([], url, "", serial);
+    },
+  };
+
+  const stats = await pollEmitIncidents({
+    serial,
+    storage,
+    transport,
+    from: "2026-12-18",
+    maxDate: "2026-12-18",
+    once: true,
+    portMessagePageSize: 2,
+  });
+
+  assertStrictEquals(stats.stoppedReason, "once_complete");
+  assertStrictEquals(stats.incidentsInserted, 6);
+  assert(!requested.includes(uselessFloor2Url), "must not probe empty global-ID gap before monotonic tail continuation");
+});
+
 test("static check: poller.ts, poll.ts, and to_time_signal.ts have zero Deno.openKv, node:sqlite, or Date.now coupling", async () => {
   const files = [
     new URL("./poller.ts", import.meta.url),
