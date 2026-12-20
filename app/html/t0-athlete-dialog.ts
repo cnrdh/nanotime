@@ -17,6 +17,10 @@ import {
 } from "../helpers/duration.ts";
 import { t } from "../helpers/language.ts";
 import { canEditRace } from "../helpers/race_auth.ts";
+import {
+  detectAthleteWarnings,
+  formatAthleteWarning,
+} from "../helpers/athlete_warnings.ts";
 import { racePhaseTab } from "./t0-race.ts";
 import type {
   AthleteAuditEntry,
@@ -239,6 +243,22 @@ export class T0AthleteDialog extends LitElement {
 
   @state()
   accessor #operatorReady = false;
+
+  @state()
+  accessor #requestedOpTask: "meta" | null = null;
+
+  @state()
+  accessor #requestedOpTaskSeq = 0;
+
+  async #openEditMetadata() {
+    this.#requestedOpTask = "meta";
+    this.#requestedOpTaskSeq += 1;
+    await this.updateComplete;
+    this.querySelector("t0-athlete-operator")?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+  }
 
   @state()
   accessor #voidBusyId = "";
@@ -619,6 +639,7 @@ export class T0AthleteDialog extends LitElement {
         : [];
     const debugCount = auditEntries.length > 0 ? auditEntries.length : allSignals.length;
     const status = this.#sprintHeatId ? td?.status ?? "" : ath?.status ?? td?.status ?? "";
+    const warnings = ath ? detectAthleteWarnings(ath) : [];
     const heat = this.#sprintHeat()?.heat;
     const heatLabel = heat ? heat.round === "final" ? (lang === "en" ? "Final" : "Finale")
       : `${heat.round === "semifinal" ? (lang === "en" ? "Semifinal" : "Semifinale") : (lang === "en" ? "Quarterfinal" : "Kvartfinale")} ${heat.number}` : "";
@@ -715,6 +736,32 @@ export class T0AthleteDialog extends LitElement {
                   ×
                 </button>
               </header>
+
+              ${warnings.length > 0
+                ? html`
+                  <section class="t0-athlete-warnings" role="status" aria-label="${t("athleteWarn.title", lang)}">
+                    <div class="t0-athlete-warnings-head">
+                      <span class="t0-athlete-warnings-icon" aria-hidden="true">${t0Icon("alert-triangle")}</span>
+                      <span class="t0-athlete-warnings-title">${t("athleteWarn.title", lang)}</span>
+                      ${canEdit && this.#operatorReady
+                        ? html`
+                          <button
+                            type="button"
+                            class="t0-btn-secondary"
+                            @click="${() => void this.#openEditMetadata()}"
+                          >
+                            ${t0Icon("pencil")}
+                            <span>${t("athleteWarn.fixAction", lang)}</span>
+                          </button>
+                        `
+                        : null}
+                    </div>
+                    <ul class="t0-athlete-warnings-list">
+                      ${warnings.map((w) => html`<li>${formatAthleteWarning(w, lang, t)}</li>`)}
+                    </ul>
+                  </section>
+                `
+                : null}
 
               <!-- Metadata grouped by topic -->
               <div class="t0-athlete-metadata">
@@ -944,6 +991,8 @@ export class T0AthleteDialog extends LitElement {
                     .race="${this.#race}"
                     .athlete="${ath}"
                     .lang="${lang}"
+                    .requestedTask="${this.#requestedOpTask}"
+                    .requestedTaskSeq="${this.#requestedOpTaskSeq}"
                   ></t0-athlete-operator>
                 `
                 : null}

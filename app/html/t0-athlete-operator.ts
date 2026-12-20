@@ -7,6 +7,7 @@ import type { T0RaceContext } from "./context.ts";
 import type { AthleteAuditEntry } from "../timing/race_machine.ts";
 import { type MessageKey, t } from "../helpers/language.ts";
 import { t0Icon, type IconName } from "./icon.ts";
+import { apiUrl } from "../helpers/t0api.ts";
 import {
   clockStringToEpochNs,
   collectRaceStations,
@@ -15,7 +16,7 @@ import {
   postRaceSignal,
 } from "../helpers/operator_signal.ts";
 
-type AthleteOpTask = "flag" | "chips" | "pass" | "start" | "audit";
+export type AthleteOpTask = "meta" | "flag" | "chips" | "pass" | "start" | "audit";
 
 const STATUS_FLAGS: readonly StarterStatusFlag[] = [
   "DNS",
@@ -87,6 +88,12 @@ export class T0AthleteOperator extends LitElement {
   @property({ type: String })
   accessor lang = "nb";
 
+  @property({ type: String })
+  accessor requestedTask: AthleteOpTask | null = null;
+
+  @property({ type: Number })
+  accessor requestedTaskSeq = 0;
+
   @state()
   accessor #activeTask: AthleteOpTask | null = null;
 
@@ -95,6 +102,42 @@ export class T0AthleteOperator extends LitElement {
 
   @state()
   accessor #error = "";
+
+  @state()
+  accessor #metaSaved = false;
+
+  @state()
+  accessor #metaGn = "";
+
+  @state()
+  accessor #metaFn = "";
+
+  @state()
+  accessor #metaBib = "";
+
+  @state()
+  accessor #metaGender: "" | "f" | "m" = "";
+
+  @state()
+  accessor #metaCat = "";
+
+  @state()
+  accessor #metaGroup = "";
+
+  @state()
+  accessor #metaClub = "";
+
+  @state()
+  accessor #metaTeam = "";
+
+  @state()
+  accessor #metaCountry = "";
+
+  @state()
+  accessor #metaBorn = "";
+
+  @state()
+  accessor #metaStartPlanned = "";
 
   @state()
   accessor #tagInput = "";
@@ -118,9 +161,30 @@ export class T0AthleteOperator extends LitElement {
   accessor #passNote = "";
 
   #lastAthleteId = "";
+  #lastRequestedSeq = 0;
 
   override createRenderRoot() {
     return this;
+  }
+
+  #syncMetaFromAthlete(ath: Starter | null) {
+    this.#metaGn = ath?.gn ?? "";
+    this.#metaFn = ath?.fn ?? "";
+    this.#metaBib = ath?.bib !== undefined && ath?.bib !== null ? String(ath.bib) : "";
+    const g = ath?.gender?.trim().toLowerCase() ?? "";
+    this.#metaGender = g === "f" || g === "m" ? g : "";
+    this.#metaCat = ath?.cat ?? "";
+    this.#metaGroup = ath?.group ?? "";
+    this.#metaClub = ath?.club ?? "";
+    this.#metaTeam = ath?.team ?? "";
+    this.#metaCountry = ath?.country ?? "";
+    this.#metaBorn = ath?.born
+      ? String(ath.born)
+      : ath?.year !== undefined && ath?.year !== null
+      ? String(ath.year)
+      : "";
+    this.#metaStartPlanned = ath?.startplanned ?? "";
+    this.#metaSaved = false;
   }
 
   override willUpdate(_changed: PropertyValueMap<this>) {
@@ -135,6 +199,7 @@ export class T0AthleteOperator extends LitElement {
       this.#passClock = "";
       const tz = this.race?.active?.timeZone || "Europe/Oslo";
       const ath = this.athlete;
+      this.#syncMetaFromAthlete(ath);
       this.#startClock = ath?.start !== undefined && ath?.start !== null
         ? formatNsClock(ath.start, tz)
         : (ath?.startplanned ?? "");
@@ -143,11 +208,100 @@ export class T0AthleteOperator extends LitElement {
         ? "finish"
         : (stations[0]?.value ?? "finish");
     }
+    if (this.requestedTaskSeq !== this.#lastRequestedSeq) {
+      this.#lastRequestedSeq = this.requestedTaskSeq;
+      if (this.requestedTask) {
+        this.#activeTask = this.requestedTask;
+        if (this.requestedTask === "meta") {
+          this.#syncMetaFromAthlete(this.athlete);
+        }
+      }
+    }
   }
 
   #toggleTask(task: AthleteOpTask) {
     this.#error = "";
-    this.#activeTask = this.#activeTask === task ? null : task;
+    this.#metaSaved = false;
+    const next = this.#activeTask === task ? null : task;
+    this.#activeTask = next;
+    if (next === "meta") {
+      this.#syncMetaFromAthlete(this.athlete);
+    }
+  }
+
+  async #saveMetadata(e: SubmitEvent) {
+    e.preventDefault();
+    const raceId = this.race?.id;
+    const ath = this.athlete;
+    if (!raceId || !ath?.id || this.#busy) return;
+    const msg = copy(this.lang);
+    const gn = this.#metaGn.trim();
+    const fn = this.#metaFn.trim();
+    if (!gn && !fn) {
+      this.#error = msg.errMetaName;
+      return;
+    }
+
+    this.#busy = true;
+    this.#error = "";
+    this.#metaSaved = false;
+    try {
+      const bornRaw = this.#metaBorn.trim();
+      const isFourDigitYear = /^\d{4}$/.test(bornRaw);
+      const payload: Record<string, unknown> = {
+        gn,
+        fn,
+        bib: this.#metaBib.trim(),
+        gender: this.#metaGender,
+        cat: this.#metaCat.trim(),
+        group: this.#metaGroup.trim(),
+        club: this.#metaClub.trim(),
+        team: this.#metaTeam.trim(),
+        country: this.#metaCountry.trim(),
+        born: bornRaw,
+        year: isFourDigitYear ? Number(bornRaw) : "",
+        startplanned: this.#metaStartPlanned.trim(),
+      };
+      const res = await fetch(
+        apiUrl(
+          `/race/${encodeURIComponent(raceId)}/athletes/${
+            encodeURIComponent(ath.id)
+          }`,
+        ),
+        {
+          method: "PATCH",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        starter?: Starter;
+      };
+      if (!res.ok || !data.starter) {
+        this.#error = data.error || msg.errMetaSave;
+        return;
+      }
+      const updated = data.starter;
+      const baseAthletes = this.race?.athletes ?? [];
+      const nextAthletes = baseAthletes.map((a) =>
+        a.id === updated.id ? { ...a, ...updated } : a
+      );
+      this.dispatchEvent(
+        new CustomEvent("t0-startlist-updated", {
+          bubbles: true,
+          composed: true,
+          detail: { athletes: nextAthletes },
+        }),
+      );
+      this.#metaSaved = true;
+    } catch {
+      this.#error = msg.errMetaSave;
+    } finally {
+      this.#busy = false;
+    }
   }
 
   async #sendSignal(body: Record<string, unknown>): Promise<boolean> {
@@ -314,7 +468,7 @@ export class T0AthleteOperator extends LitElement {
       machine?.getAthleteAuditEntries(ath.id) ?? [];
 
     const chipsSummary = tags.length > 0
-      ? tags.map((tag) => `#${tag}`).join(" · ")
+      ? tags.map((tag) => `#${tag}`).join(" ")
       : "";
     const startSummary = liveAth.start !== undefined && liveAth.start !== null
       ? formatNsClock(liveAth.start, tz)
@@ -326,8 +480,26 @@ export class T0AthleteOperator extends LitElement {
       ? formatNsClock(latestPass.event.ns, tz)
       : "";
     const auditSummary = auditEntries.length > 0
-      ? `${msg.auditCount(auditEntries.length)} · ${formatNsClock(auditEntries[0].event.ns, tz)}`
+      ? `${msg.auditCount(auditEntries.length)} ${formatNsClock(auditEntries[0].event.ns, tz)}`
       : "";
+
+    const knownCats = [
+      ...new Set([
+        ...(race.categories ?? []).map((c) => c.name).filter(Boolean),
+        ...(race.athletes ?? []).map((a) => a.cat).filter(Boolean),
+      ]),
+    ].sort((a, b) => a.localeCompare(b, this.lang));
+    const knownGroups = [
+      ...new Set([
+        ...(race.groups ?? []).map((g) => g.name).filter(Boolean),
+        ...(race.athletes ?? []).map((a) => a.group).filter(Boolean),
+      ]),
+    ].sort((a, b) => a.localeCompare(b, this.lang));
+    const metaSummary = [
+      liveAth.bib !== undefined ? `#${liveAth.bib}` : "",
+      liveAth.cat || "",
+      liveAth.club || "",
+    ].filter(Boolean).join(" ");
 
     return html`
       <section class="t0-oplive-panel" aria-label="${msg.panelTitle}">
@@ -341,6 +513,205 @@ export class T0AthleteOperator extends LitElement {
           : null}
 
         <div class="t0-oplive-tasks">
+          <!-- 0. Edit athlete metadata -->
+          ${this.#renderTaskCard({
+            task: "meta",
+            icon: "pencil",
+            title: msg.editMetaTitle,
+            summary: metaSummary,
+            body: () => html`
+              <form class="t0-oplive-task-form" @submit="${this.#saveMetadata}" novalidate>
+                <div class="t0-oplive-form-grid-2">
+                  <label class="t0-oplive-field">
+                    <span class="t0-oplive-field-label">${msg.firstName}</span>
+                    <input
+                      type="text"
+                      class="t0-oplive-input"
+                      .value="${this.#metaGn}"
+                      ?disabled="${this.#busy}"
+                      @input="${(e: InputEvent) => {
+                        this.#metaGn = (e.target as HTMLInputElement).value;
+                        this.#metaSaved = false;
+                      }}"
+                    />
+                  </label>
+                  <label class="t0-oplive-field">
+                    <span class="t0-oplive-field-label">${msg.lastName}</span>
+                    <input
+                      type="text"
+                      class="t0-oplive-input"
+                      .value="${this.#metaFn}"
+                      ?disabled="${this.#busy}"
+                      @input="${(e: InputEvent) => {
+                        this.#metaFn = (e.target as HTMLInputElement).value;
+                        this.#metaSaved = false;
+                      }}"
+                    />
+                  </label>
+                </div>
+
+                <div class="t0-oplive-form-grid-2">
+                  <label class="t0-oplive-field">
+                    <span class="t0-oplive-field-label">${msg.bib}</span>
+                    <input
+                      type="text"
+                      inputmode="numeric"
+                      class="t0-oplive-input t0-oplive-input-mono"
+                      .value="${this.#metaBib}"
+                      ?disabled="${this.#busy}"
+                      @input="${(e: InputEvent) => {
+                        this.#metaBib = (e.target as HTMLInputElement).value;
+                        this.#metaSaved = false;
+                      }}"
+                    />
+                  </label>
+                  <label class="t0-oplive-field">
+                    <span class="t0-oplive-field-label">${msg.gender}</span>
+                    <select
+                      class="t0-oplive-select"
+                      .value="${this.#metaGender}"
+                      ?disabled="${this.#busy}"
+                      @change="${(e: Event) => {
+                        const v = (e.target as HTMLSelectElement).value;
+                        this.#metaGender = v === "f" || v === "m" ? v : "";
+                        this.#metaSaved = false;
+                      }}"
+                    >
+                      <option value="">${msg.genderUnset}</option>
+                      <option value="f">${t("common.women", this.lang)}</option>
+                      <option value="m">${t("common.men", this.lang)}</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="t0-oplive-form-grid-2">
+                  <label class="t0-oplive-field">
+                    <span class="t0-oplive-field-label">${msg.classLabel}</span>
+                    <input
+                      type="text"
+                      list="t0-ath-meta-cats"
+                      class="t0-oplive-input"
+                      .value="${this.#metaCat}"
+                      ?disabled="${this.#busy}"
+                      @input="${(e: InputEvent) => {
+                        this.#metaCat = (e.target as HTMLInputElement).value;
+                        this.#metaSaved = false;
+                      }}"
+                    />
+                  </label>
+                  <label class="t0-oplive-field">
+                    <span class="t0-oplive-field-label">${msg.courseLabel}</span>
+                    <input
+                      type="text"
+                      list="t0-ath-meta-groups"
+                      class="t0-oplive-input"
+                      .value="${this.#metaGroup}"
+                      ?disabled="${this.#busy}"
+                      @input="${(e: InputEvent) => {
+                        this.#metaGroup = (e.target as HTMLInputElement).value;
+                        this.#metaSaved = false;
+                      }}"
+                    />
+                  </label>
+                </div>
+
+                <div class="t0-oplive-form-grid-2">
+                  <label class="t0-oplive-field">
+                    <span class="t0-oplive-field-label">${msg.club}</span>
+                    <input
+                      type="text"
+                      class="t0-oplive-input"
+                      .value="${this.#metaClub}"
+                      ?disabled="${this.#busy}"
+                      @input="${(e: InputEvent) => {
+                        this.#metaClub = (e.target as HTMLInputElement).value;
+                        this.#metaSaved = false;
+                      }}"
+                    />
+                  </label>
+                  <label class="t0-oplive-field">
+                    <span class="t0-oplive-field-label">${msg.team}</span>
+                    <input
+                      type="text"
+                      class="t0-oplive-input"
+                      .value="${this.#metaTeam}"
+                      ?disabled="${this.#busy}"
+                      @input="${(e: InputEvent) => {
+                        this.#metaTeam = (e.target as HTMLInputElement).value;
+                        this.#metaSaved = false;
+                      }}"
+                    />
+                  </label>
+                </div>
+
+                <div class="t0-oplive-form-grid-2">
+                  <label class="t0-oplive-field">
+                    <span class="t0-oplive-field-label">${msg.country}</span>
+                    <input
+                      type="text"
+                      class="t0-oplive-input"
+                      .value="${this.#metaCountry}"
+                      ?disabled="${this.#busy}"
+                      @input="${(e: InputEvent) => {
+                        this.#metaCountry = (e.target as HTMLInputElement).value;
+                        this.#metaSaved = false;
+                      }}"
+                    />
+                  </label>
+                  <label class="t0-oplive-field">
+                    <span class="t0-oplive-field-label">${msg.born}</span>
+                    <input
+                      type="text"
+                      inputmode="numeric"
+                      class="t0-oplive-input t0-oplive-input-mono"
+                      .value="${this.#metaBorn}"
+                      ?disabled="${this.#busy}"
+                      @input="${(e: InputEvent) => {
+                        this.#metaBorn = (e.target as HTMLInputElement).value;
+                        this.#metaSaved = false;
+                      }}"
+                    />
+                  </label>
+                </div>
+
+                <label class="t0-oplive-field">
+                  <span class="t0-oplive-field-label">${msg.plannedStart}</span>
+                  <input
+                    type="text"
+                    class="t0-oplive-input t0-oplive-input-mono"
+                    placeholder="HH:MM:SS"
+                    .value="${this.#metaStartPlanned}"
+                    ?disabled="${this.#busy}"
+                    @input="${(e: InputEvent) => {
+                      this.#metaStartPlanned = (e.target as HTMLInputElement).value;
+                      this.#metaSaved = false;
+                    }}"
+                  />
+                </label>
+
+                <datalist id="t0-ath-meta-cats">
+                  ${knownCats.map((c) => html`<option value="${c}"></option>`)}
+                </datalist>
+                <datalist id="t0-ath-meta-groups">
+                  ${knownGroups.map((g) => html`<option value="${g}"></option>`)}
+                </datalist>
+
+                <div class="t0-oplive-form-actions">
+                  <button
+                    type="submit"
+                    class="t0-oplive-btn-primary"
+                    ?disabled="${this.#busy}"
+                  >
+                    ${this.#busy ? msg.saving : msg.saveMeta}
+                  </button>
+                  ${this.#metaSaved
+                    ? html`<span class="text-xs text-muted-foreground" style="align-self: center;">${msg.saved}</span>`
+                    : null}
+                </div>
+              </form>
+            `,
+          })}
+
           <!-- 1. Set status flag -->
           ${this.#renderTaskCard({
             task: "flag",

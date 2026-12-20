@@ -2,6 +2,7 @@ import { html } from "lit";
 
 export type IconName =
   | "activity"
+  | "alert-triangle"
   | "arrow-left"
   | "arrow-up"
   | "bug"
@@ -21,6 +22,7 @@ export type IconName =
   | "lock"
   | "logout"
   | "map-pin"
+  | "pencil"
   | "plus"
   | "printer"
   | "route"
