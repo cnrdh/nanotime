@@ -2436,7 +2436,7 @@ export class T0RaceSetup extends LitElement {
               <!-- Visibility switch -->
               <section class="t0-switch-card">
                 <div class="t0-switch-row">
-                  <span class="t0-task-icon">${t0Icon("world")}</span>
+                  <span class="t0-task-icon">${t0Icon(this.#isPublic ? "world" : "lock")}</span>
                   <span class="t0-task-meta">
                     <span class="t0-task-title-row">
                       <span class="t0-task-title">${msg.visibilityLabel}</span>
@@ -2449,7 +2449,7 @@ export class T0RaceSetup extends LitElement {
                       </span>
                     </span>
                     <span class="t0-task-summary">
-                      ${this.#isPublic ? msg.publicState : msg.offlineState}
+                      ${this.#isPublic ? msg.publicState : msg.privateState}
                     </span>
                   </span>
                   <button

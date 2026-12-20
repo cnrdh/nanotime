@@ -59,6 +59,7 @@
     "upcoming": "Kommande",
     "today": "I dag",
     "ongoing": "Pågår",
+    "private": "Privat",
     "noRaces": "Ingen renn tilgjengeleg",
     "noRacesMatch": "Ingen renn passar med filtera",
     "loadingRaces": "Lastar renn…",
@@ -292,8 +293,8 @@
   "raceSetup": {
     "visibilityLabel": "Synlegheit",
     "publicState": "Offentleg",
-    "offlineState": "Offline",
-    "publicHint": "Berre operatørar ser rennet når det er offline. Krev namn og dato for å publisere.",
+    "privateState": "Privat",
+    "publicHint": "Berre operatørar ser rennet når det er privat. Krev namn og dato for å publisere.",
     "visNeedNameDate": "Fyll ut namn og dato før publisering.",
     "athletesTitle": "Administrer deltakarar",
     "addAthlete": "Legg til deltakar",
