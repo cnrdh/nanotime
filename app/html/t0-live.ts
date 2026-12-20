@@ -45,7 +45,7 @@ import {
 interface LiveMessage {
   id: string;
   order: number;
-  isNew: boolean;
+  highlightUntil: number;
   seq: number;
   time: string;
   used: string | null;
@@ -66,6 +66,8 @@ const durationToMs = (iso: string | null): number | null => {
     return null;
   }
 };
+
+const LIVE_HIGHLIGHT_MS = 8_000;
 
 interface StationStanding {
   rank: number;
@@ -135,6 +137,8 @@ export class T0Live extends LitElement {
   #machineUnsub: (() => void) | null = null;
   #machineCursor = 0;
   #received = new Set<string>();
+  #highlightUntil = new Map<string, number>();
+  #highlightTimer: ReturnType<typeof setTimeout> | null = null;
   #startedRaceId = "";
   #initialBurstDone = false;
   #burstTimer: ReturnType<typeof setTimeout> | null = null;
@@ -266,6 +270,10 @@ export class T0Live extends LitElement {
     }
     this.#machine = null;
     this.#machineCursor = 0;
+    if (this.#highlightTimer !== null) {
+      clearTimeout(this.#highlightTimer);
+      this.#highlightTimer = null;
+    }
     if (this.#burstTimer !== null) {
       clearTimeout(this.#burstTimer);
       this.#burstTimer = null;
@@ -287,23 +295,46 @@ export class T0Live extends LitElement {
     this.#flushRaf = requestAnimationFrame(() => {
       this.#flushRaf = null;
       this.requestUpdate();
+      this.#scheduleHighlightExpiry();
     });
+  }
+
+  #scheduleHighlightExpiry() {
+    if (this.#highlightTimer !== null) clearTimeout(this.#highlightTimer);
+    this.#highlightTimer = null;
+    const now = performance.now();
+    let next = Infinity;
+    for (const [id, until] of this.#highlightUntil) {
+      if (until <= now) this.#highlightUntil.delete(id);
+      else next = Math.min(next, until);
+    }
+    if (Number.isFinite(next)) {
+      this.#highlightTimer = setTimeout(() => {
+        this.#highlightTimer = null;
+        this.#scheduleFlush();
+      }, Math.max(1, next - now));
+    }
   }
 
   #ingestPayload(
     payload: Record<string, unknown>,
     explicitEventId?: string,
+    rebuilding = false,
   ): boolean {
     const evId = explicitEventId ||
       (typeof payload.eventId === "string" ? payload.eventId : "") ||
       `${payload.UnitId ?? ""}:${payload.IncidentNumber ?? ""}:${
         payload.Id ?? ""
       }`;
-    if (evId && this.#received.has(evId)) return false;
-    if (evId) this.#received.add(evId);
+    const seen = this.#received.has(evId);
+    if (seen && !rebuilding) return false;
 
     const athlete = payload.athlete as Starter | undefined;
     if (!athlete || (!athlete.id && athlete.bib === undefined)) return false;
+    if (!seen && this.#initialBurstDone) {
+      this.#highlightUntil.set(evId, performance.now() + LIVE_HIGHLIGHT_MS);
+    }
+    if (evId) this.#received.add(evId);
 
     const used: string | null = (payload.used as string | null) ?? null;
     const station = (payload.station as LiveMessage["station"]) ??
@@ -316,7 +347,7 @@ export class T0Live extends LitElement {
     const msg: LiveMessage = {
       id: evId || String(payload.Id),
       order: this.#total + 1,
-      isNew: this.#initialBurstDone,
+      highlightUntil: this.#highlightUntil.get(evId) ?? 0,
       seq: Number(payload.IncidentNumber ?? 0),
       time,
       used,
@@ -413,6 +444,7 @@ export class T0Live extends LitElement {
   #startLiveMessageSourcing() {
     this.#stopSourcing();
     this.#received.clear();
+    this.#highlightUntil.clear();
     this.#messages = new Map();
     this.#allMessages = [];
     this.#catRanksCache.clear();
@@ -439,12 +471,10 @@ export class T0Live extends LitElement {
         const events = machine.events;
         // If a retroactive void/tag/start/gate or out-of-order pass rebuilt machine.events,
         // reset cursor cleanly even if the event count stayed the same.
-        if (
-          machine.rebuildGeneration !== lastRebuildGen ||
-          events.length < this.#machineCursor
-        ) {
+        const rebuilding = machine.rebuildGeneration !== lastRebuildGen ||
+          events.length < this.#machineCursor;
+        if (rebuilding) {
           lastRebuildGen = machine.rebuildGeneration;
-          this.#received.clear();
           this.#messages = new Map();
           this.#allMessages = [];
           this.#catRanksCache.clear();
@@ -462,6 +492,7 @@ export class T0Live extends LitElement {
             this.#ingestPayload(
               ev as unknown as Record<string, unknown>,
               ev.eventId,
+              rebuilding,
             )
           ) {
             added++;
@@ -492,10 +523,9 @@ export class T0Live extends LitElement {
 
       const syncSimTail = () => {
         const events = sharedForSim.events;
-        if (
-          sharedForSim.rebuildGeneration !== lastRebuildGen ||
-          events.length < this.#machineCursor
-        ) {
+        const rebuilding = sharedForSim.rebuildGeneration !== lastRebuildGen ||
+          events.length < this.#machineCursor;
+        if (rebuilding) {
           lastRebuildGen = sharedForSim.rebuildGeneration;
           if (this.#burstTimer !== null) {
             clearTimeout(this.#burstTimer);
@@ -503,7 +533,6 @@ export class T0Live extends LitElement {
           }
           this.#replayDone = true;
           this.#connected = false;
-          this.#received.clear();
           this.#messages = new Map();
           this.#allMessages = [];
           this.#catRanksCache.clear();
@@ -521,6 +550,7 @@ export class T0Live extends LitElement {
             this.#ingestPayload(
               ev as unknown as Record<string, unknown>,
               ev.eventId,
+              rebuilding,
             )
           ) {
             added++;
@@ -1418,7 +1448,8 @@ const liveEmitRow = (
   raceId?: string,
   timing?: TagReadEvidence,
 ) => (m: LiveMessage, i: number) => {
-  const { isNew, time, usedFormatted, station, athlete, ideal } = m;
+  const { time, usedFormatted, station, athlete, ideal } = m;
+  const isNew = m.highlightUntil > performance.now();
   const rank = standing?.rank ?? null;
   const behind = standing?.behind ?? null;
   const { bib, cat, gn, fn, club, country } = athlete;
@@ -1430,7 +1461,7 @@ const liveEmitRow = (
     : rank !== null ? String(rank) : "—";
   return html`
     <div
-      class="t0-athlete-card t0-live-card ${isNew ? "t0-debug-row-new" : ""}"
+      class="t0-athlete-card t0-live-card ${isNew ? "t0-live-row-new" : ""}"
       ?data-last="${i === 0}"
       @click="${(e: Event) => openAthlete(e, athlete, rank)}"
     >
@@ -1469,7 +1500,8 @@ const liveCompactRow = (
   raceId?: string,
   timing?: TagReadEvidence,
 ) => (m: LiveMessage) => {
-  const { isNew, time, usedFormatted, station, athlete, ideal } = m;
+  const { time, usedFormatted, station, athlete, ideal } = m;
+  const isNew = m.highlightUntil > performance.now();
   const rank = standing?.rank ?? null;
   const behind = standing?.behind ?? null;
   const { bib, cat, gn, fn } = athlete;
@@ -1480,7 +1512,7 @@ const liveCompactRow = (
     ? medalIcon(rank)
     : rank !== null ? String(rank) : "—";
   return html`
-    <tr class="t0-table-row ${isNew ? "t0-debug-row-new" : ""}"
+    <tr class="t0-table-row ${isNew ? "t0-live-row-new" : ""}"
       title="${[stationLabel, behind].filter(Boolean).join(" · ")}"
       @click="${(e: Event) => openAthlete(e, athlete, rank)}">
       <td class="mono t0-col-nowrap text-muted-foreground"

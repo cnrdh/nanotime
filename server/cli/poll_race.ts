@@ -1,4 +1,6 @@
-import { DEFAULT_EMIT_OVERLAP_MS, raceEmitPollScope } from "../ingest/emit/time_cursor.ts";
+import { DEFAULT_POLL_INTERVAL_MS, parsePollIntervalMs } from "./poll_interval.ts";
+import { createPollOutput } from "./poll_output.ts";
+import { raceEmitPollScope } from "../ingest/emit/time_cursor.ts";
 import "../helpers/temporal_polyfill.ts";
 import { pathToFileURL } from "node:url";
 import { emitBaseV1 } from "../ingest/emit/incidents_api.ts";
@@ -33,9 +35,7 @@ export interface PollCliConfig {
   storage: StorageKind;
   kvPath?: string;
   sqlitePath?: string;
-  initialWaitMs?: number;
-  maxWaitMs?: number;
-  backoffFactor?: number;
+  intervalMs: number;
   maxDurationMs?: number;
   matchStartGate: boolean;
   maxGateDeviationMs?: number;
@@ -49,6 +49,7 @@ export interface PollCliDeps {
   eqClient?: EqMetadataClient;
   signal?: AbortSignal;
   log?: (line: string) => void;
+  write?: (text: string) => void;
 }
 
 export interface PollCliResult {
@@ -87,18 +88,6 @@ const parseIntStrict = (raw: string, flag: string): number => {
   const n = Number(trimmed);
   if (!Number.isSafeInteger(n)) {
     throw new Error(`Out-of-range integer for ${flag}: "${raw}"`);
-  }
-  return n;
-};
-
-const parseNumberStrict = (raw: string, flag: string): number => {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    throw new Error(`Missing number for ${flag}`);
-  }
-  const n = Number(trimmed);
-  if (!Number.isFinite(n)) {
-    throw new Error(`Invalid number for ${flag}: "${raw}"`);
   }
   return n;
 };
@@ -150,6 +139,10 @@ export const formatPollCliHelp = (): string =>
 Usage:
   nt emit poll [race-id] [options]
   nt poll [race-id] [options]
+  nt emit poll --env=production --race-id <id> [options]
+
+Local polling waits between checks once caught up; history pages drain immediately.
+For production options: nt emit poll --env=production --help
 
 Options:
   --race-id <id>               Race ID (env: T0_RACE_ID)
@@ -160,9 +153,7 @@ Options:
   --storage <kind>             Storage backend: sqlite | memory | deno-kv | both (default: sqlite, env: T0_STORAGE)
   --kv-path <path>             Deno KV database path (env: T0_KV_PATH)
   --sqlite-path <path>         SQLite database path (env: T0_SQLITE_PATH)
-  --initial-wait-ms <ms>       Initial poll wait ms (env: T0_POLL_INITIAL_WAIT_MS)
-  --max-wait-ms <ms>           Maximum backoff wait ms (env: T0_POLL_MAX_WAIT_MS)
-  --backoff-factor <num>       Backoff multiplier > 1 (env: T0_POLL_BACKOFF_FACTOR)
+  --interval-ms <ms>          Wait between checks (default: ${DEFAULT_POLL_INTERVAL_MS}, min: 500; env: POLL_INTERVAL_MS)
   --max-duration-ms <ms>       Stop polling after duration ms (env: T0_POLL_MAX_DURATION_MS)
   --match-start-gate           Enable BP start-gate TIME-only matching (env: T0_MATCH_START_GATE)
   --max-gate-deviation-ms <ms> Max start-gate deviation ms (env: T0_MAX_GATE_DEVIATION_MS)
@@ -189,15 +180,9 @@ export const parsePollCliConfig = (
       : defaultCliStorageKind(),
     kvPath: env.T0_KV_PATH?.trim() || undefined,
     sqlitePath: env.T0_SQLITE_PATH?.trim() || undefined,
-    initialWaitMs: env.T0_POLL_INITIAL_WAIT_MS?.trim()
-      ? parseIntStrict(env.T0_POLL_INITIAL_WAIT_MS, "T0_POLL_INITIAL_WAIT_MS")
-      : undefined,
-    maxWaitMs: env.T0_POLL_MAX_WAIT_MS?.trim()
-      ? parseIntStrict(env.T0_POLL_MAX_WAIT_MS, "T0_POLL_MAX_WAIT_MS")
-      : undefined,
-    backoffFactor: env.T0_POLL_BACKOFF_FACTOR?.trim()
-      ? parseNumberStrict(env.T0_POLL_BACKOFF_FACTOR, "T0_POLL_BACKOFF_FACTOR")
-      : undefined,
+    intervalMs: env.POLL_INTERVAL_MS?.trim()
+      ? parsePollIntervalMs(env.POLL_INTERVAL_MS)
+      : DEFAULT_POLL_INTERVAL_MS,
     maxDurationMs: env.T0_POLL_MAX_DURATION_MS?.trim()
       ? parseIntStrict(env.T0_POLL_MAX_DURATION_MS, "T0_POLL_MAX_DURATION_MS")
       : undefined,
@@ -304,21 +289,9 @@ export const parsePollCliConfig = (
         i = nextIdx;
         break;
       }
-      case "--initial-wait-ms": {
+      case "--interval-ms": {
         const { val, nextIdx } = takeValue(i, inlineVal, flag);
-        config.initialWaitMs = parseIntStrict(val, flag);
-        i = nextIdx;
-        break;
-      }
-      case "--max-wait-ms": {
-        const { val, nextIdx } = takeValue(i, inlineVal, flag);
-        config.maxWaitMs = parseIntStrict(val, flag);
-        i = nextIdx;
-        break;
-      }
-      case "--backoff-factor": {
-        const { val, nextIdx } = takeValue(i, inlineVal, flag);
-        config.backoffFactor = parseNumberStrict(val, flag);
+        config.intervalMs = parsePollIntervalMs(val);
         i = nextIdx;
         break;
       }
@@ -427,7 +400,8 @@ export const runPollCli = async (
   config: PollCliConfig,
   deps?: PollCliDeps,
 ): Promise<PollCliResult> => {
-  const log = deps?.log ?? ((line: string) => console.log(line));
+  const output = createPollOutput(deps?.log, deps?.write);
+  const log = output.log;
 
   if (config.help) {
     log(formatPollCliHelp());
@@ -553,18 +527,22 @@ export const runPollCli = async (
           transport,
           from, maxDate: until, checkpointScope, saveCheckpoint: true,
           resumeFromCheckpoint: config.from === undefined,
-          timeOverlapMs: DEFAULT_EMIT_OVERLAP_MS,
-          initialWaitMs: config.initialWaitMs,
-          maxWaitMs: config.maxWaitMs,
-          backoffFactor: config.backoffFactor,
+          continuationOnly: true,
+          initialWaitMs: config.intervalMs,
+          maxWaitMs: config.intervalMs,
           maxDurationMs: config.maxDurationMs,
           once: config.once,
           signal: controller.signal,
-          onPage: () => enqueueSignalWork(async () => {
+          onError: () => output.breakLine(),
+          onPage: (page) => enqueueSignalWork(async () => {
             if (needsRecompute) {
               await recomputeRaceResults(resolvedRace, storage);
               needsRecompute = false;
             }
+            if (page.incidentCount === 0) output.dot();
+            else log(JSON.stringify({ event: "poll_page", raceId: resolvedRace.id, serial,
+              received: page.incidentCount, inserted: page.insertedCount, catchingUp: page.urlChanged,
+              at: Temporal.Now.instant().toString() }));
           }),
           onIncident: ({ incident }) =>
             enqueueSignalWork(async () => {
@@ -630,6 +608,7 @@ export const runPollCli = async (
       stats,
     };
   } finally {
+    output.breakLine();
     if (externalSignal) {
       externalSignal.removeEventListener("abort", onExternalAbort);
     }

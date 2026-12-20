@@ -12,7 +12,7 @@ function assertExists<T>(actual: T): asserts actual is NonNullable<T> {
   assert.notEqual(actual, null);
   assert.notEqual(actual, undefined);
 }
-import type { EmitTransport } from "../ingest/emit/poller.ts";
+import { pollEmitIncidents, type EmitTransport } from "../ingest/emit/poller.ts";
 import type { EmitIncident, EmitIncidentApiV1 } from "../ingest/emit/types.ts";
 import type {
   EqContestantInput,
@@ -44,6 +44,7 @@ import {
 } from "./org.ts";
 import {
   parsePollCliConfig,
+  formatPollCliHelp,
   runPollCli,
 } from "./poll_race.ts";
 
@@ -84,7 +85,7 @@ import {
 } from "./remote_cf.ts";
 import { parseSeedR2Args } from "./seed_r2.ts";
 import { parseFlagCliArgs, runFlagCli } from "./set_flag.ts";
-import { parseRemotePollArgs } from "./trigger_remote_poll.ts";
+import { parseEmitRelayArgs } from "./emit_relay.ts";
 import {
   decimalsForResolution,
   formatDurationAtResolution,
@@ -326,9 +327,7 @@ test("parsePollCliConfig: parses defaults, env vars, and CLI flag overrides", ()
     T0_STORAGE: "sqlite",
     T0_SQLITE_PATH: "/tmp/env.sqlite",
     T0_KV_PATH: "/tmp/env.kv",
-    T0_POLL_INITIAL_WAIT_MS: "250",
-    T0_POLL_MAX_WAIT_MS: "5000",
-    T0_POLL_BACKOFF_FACTOR: "2.0",
+    POLL_INTERVAL_MS: "2500",
     T0_POLL_MAX_DURATION_MS: "60000",
     T0_MATCH_START_GATE: "true",
     T0_MAX_GATE_DEVIATION_MS: "3500",
@@ -343,9 +342,7 @@ test("parsePollCliConfig: parses defaults, env vars, and CLI flag overrides", ()
   assertEquals(envConfig.storage, "sqlite");
   assertEquals(envConfig.sqlitePath, "/tmp/env.sqlite");
   assertEquals(envConfig.kvPath, "/tmp/env.kv");
-  assertEquals(envConfig.initialWaitMs, 250);
-  assertEquals(envConfig.maxWaitMs, 5000);
-  assertEquals(envConfig.backoffFactor, 2.0);
+  assertEquals(envConfig.intervalMs, 2500);
   assertEquals(envConfig.maxDurationMs, 60000);
   assertEquals(envConfig.matchStartGate, true);
   assertEquals(envConfig.maxGateDeviationMs, 3500);
@@ -364,12 +361,8 @@ test("parsePollCliConfig: parses defaults, env vars, and CLI flag overrides", ()
       "memory",
       "--timezone",
       "Europe/Stockholm",
-      "--initial-wait-ms",
-      "10",
-      "--max-wait-ms",
-      "100",
-      "--backoff-factor",
-      "1.25",
+      "--interval-ms",
+      "1500",
       "--max-duration-ms",
       "2000",
       "--no-match-start-gate",
@@ -393,9 +386,7 @@ test("parsePollCliConfig: parses defaults, env vars, and CLI flag overrides", ()
   assertEquals(overridden.emitSerials, [111111111, 222222222]);
   assertEquals(overridden.storage, "memory");
   assertEquals(overridden.timeZone, "Europe/Stockholm");
-  assertEquals(overridden.initialWaitMs, 10);
-  assertEquals(overridden.maxWaitMs, 100);
-  assertEquals(overridden.backoffFactor, 1.25);
+  assertEquals(overridden.intervalMs, 1500);
   assertEquals(overridden.maxDurationMs, 2000);
   assertEquals(overridden.matchStartGate, false);
   assertEquals(overridden.maxGateDeviationMs, 1500);
@@ -404,6 +395,79 @@ test("parsePollCliConfig: parses defaults, env vars, and CLI flag overrides", ()
 
   assertThrows(() => parsePollCliConfig(["--storage", "postgres"], {}));
   assertThrows(() => parsePollCliConfig(["--unknown"], {}));
+});
+
+test("polling interval: the same single setting for local and production", () => {
+  assert.equal(parsePollCliConfig([], {}).intervalMs, 3000);
+  assert.equal(parseEmitRelayArgs([], {}).intervalMs, 3000);
+  assert.match(formatPollCliHelp(), /--interval-ms/);
+  assert.doesNotMatch(formatPollCliHelp(), /--initial-wait-ms|--max-wait-ms|--backoff-factor/);
+  for (const args of [["--interval-ms", "1500"], ["--interval-ms=1500"]]) {
+    const env = { POLL_INTERVAL_MS: "5000" };
+    assert.equal(parsePollCliConfig(args, env).intervalMs, 1500);
+    assert.equal(parseEmitRelayArgs(args, env).intervalMs, 1500);
+  }
+  const env = { POLL_INTERVAL_MS: "2000" };
+  assert.equal(parsePollCliConfig([], env).intervalMs, 2000);
+  assert.equal(parseEmitRelayArgs([], env).intervalMs, 2000);
+  for (const value of ["", "0", "-1", "499", "2.5", "abc", "2147483648"]) {
+    assert.throws(() => parsePollCliConfig(["--interval-ms=" + value], {}), /--interval-ms/);
+    assert.throws(() => parseEmitRelayArgs(["--interval-ms=" + value], {}), /--interval-ms/);
+  }
+  for (const flag of ["--initial-wait-ms", "--max-wait-ms", "--backoff-factor"]) {
+    assert.throws(() => parsePollCliConfig([flag, "3000"], {}), /Unknown CLI argument/);
+  }
+});
+
+test("polling interval: idle requests keep the chosen wait and reuse the continuation", async () => {
+  const config = parsePollCliConfig(["--interval-ms", "1500"], {});
+  const waits: number[] = [];
+  const urls: string[] = [];
+  const start = `${emitBaseV1}/incidents/876200541?MinDate=20261220000000`;
+  const stats = await pollEmitIncidents({
+    serial: 876200541, storage: new InMemoryStorage(), initialUrl: start,
+    continuationOnly: true, maxPages: 4,
+    initialWaitMs: config.intervalMs, maxWaitMs: config.intervalMs,
+    transport: { fetchPage: async url => {
+      urls.push(url);
+      return { Incidents: [], NextRequest: url } as EmitIncidentApiV1;
+    } },
+    sleepFn: async ms => { waits.push(ms); },
+  });
+  assert.equal(stats.polls, 4);
+  assert.deepEqual(waits, [1500, 1500, 1500]);
+  assert.deepEqual(urls, [start, start, start, start]);
+});
+
+test("local poll output uses joined dots for empty pages and reports received duplicates", async () => {
+  const chunks: string[] = [];
+  const storage = new InMemoryStorage();
+  const incident = makeBmIncident({
+    id: 1, serial: 876200541, incidentNumber: 1, tag: 1234, code: 248,
+    eTime: "11:12:32.000", zDateTime: "2025-12-13 11:12:32",
+  });
+  let page = 0;
+  try {
+    await runPollCli(parsePollCliConfig([
+      "dot-test", "--emit-serial", "876200541", "--from", "20251213000000", "--once",
+    ], {}), {
+      storage,
+      transport: { fetchPage: async url => {
+        page++;
+        const next = new URL(url);
+        next.searchParams.set("page", String(page));
+        return { Incidents: page === 3 || page === 4 ? [incident] : [],
+          NextRequest: page < 5 ? next.href : url } as EmitIncidentApiV1;
+      } },
+      log: line => { chunks.push(line + "\n"); },
+      write: text => { chunks.push(text); },
+    });
+    const text = chunks.join("");
+    assert.match(text, /^\.\.\n\{/);
+    const records = text.split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+    assert.deepEqual(records.filter(r => r.event === "poll_page").map(r => [r.received, r.inserted]), [[1, 1], [1, 0]]);
+    assert.match(text, /\n\.\n\{"event":"poll_complete"/);
+  } finally { await storage.close(); }
 });
 
 test("parseVerifyCliArgs: parses defaults, env vars, and CLI overrides", () => {
@@ -540,8 +604,8 @@ test("runPollCli end-to-end with SqliteStorage temp file: EQ ingest, multi-stati
       "sqlite",
       "--sqlite-path",
       dbPath,
-      "--initial-wait-ms",
-      "0",
+      "--interval-ms",
+      "500",
       "--match-start-gate",
       "--max-gate-deviation-ms",
       "5000",
@@ -569,7 +633,7 @@ test("runPollCli end-to-end with SqliteStorage temp file: EQ ingest, multi-stati
       assertExists(cpFinish);
       assert(cpFinish.nextRequest.includes("cursor=1"));
       assertEquals(cpFinish.lastIncidentId, 2003);
-      assertEquals(cpFinish.nextSet, undefined);
+      assertEquals(cpFinish.nextSet, "set-2");
       assert.match(new URL(cpFinish.nextRequest).searchParams.get("MinDate")!, /^\d{14}$/);
       assertEquals(
         await verifyStorage.hasIncident(876200564, "2025-12-13T11:12:32", 2002),
@@ -623,8 +687,8 @@ test("runPollCli supports --race-id + --emit-serial directly without --eq-event 
     "876200564",
     "--storage",
     "memory",
-    "--initial-wait-ms",
-    "10",
+    "--interval-ms",
+    "500",
   ], {});
 
   const res = await runPollCli(cfg, {
@@ -1661,11 +1725,11 @@ test("CLI --env=production consistency: local by default, --env=production targe
   assertEquals(seedProd.remote, true);
   assertEquals(seedProd.bucket, "nanotime");
 
-  // 4. emit poll: defaults to https://nanotime.app/api/admin/poll (not localhost!), --env=local switches to localhost
-  const pollProd = parseRemotePollArgs(["--env=production"], {});
-  assertEquals(pollProd.url, "https://nanotime.app/api/admin/poll");
-  const pollLocal = parseRemotePollArgs(["--env=local"], {});
-  assertEquals(pollLocal.url, "http://localhost:8787/api/admin/poll");
+  // 4. emit poll: defaults to https://nanotime.app/api/admin/emit (not localhost!), --env=local switches to localhost
+  const pollProd = parseEmitRelayArgs(["--env=production"], {});
+  assertEquals(pollProd.url, "https://nanotime.app/api/admin/emit");
+  const pollLocal = parseEmitRelayArgs(["--env=local"], {});
+  assertEquals(pollLocal.url, "http://localhost:8787/api/admin/emit");
 
   // 5. race config --env=production reads from remote D1 and writes remote-only races
   const remoteRace = {

@@ -167,7 +167,12 @@ const loadAthleteSignals = async (
   return athleteSignals;
 };
 
-export const matchStartGateSignal = async ({
+export const matchStartGateSignal = async (params: MatchStartGateSignalParams): Promise<StartGateMatchResult> => {
+  const race = await params.storage.getRace(params.race.id) ?? params.race;
+  return matchStartGateSignalWithRace({ ...params, race });
+};
+
+const matchStartGateSignalWithRace = async ({
   race,
   signal,
   storage,
@@ -177,8 +182,7 @@ export const matchStartGateSignal = async ({
 }: MatchStartGateSignalParams): Promise<StartGateMatchResult> => {
   // Reviewed races derive starts from the complete signal log. Never freeze a
   // new first-arriving receiver into the starter or append a legacy assignment.
-  const currentRace = await storage.getRace(race.id) ?? race;
-  if (currentRace.timing?.startGate) return { status: "ignored_signal", reason: "receiver_policy" };
+  if (race.timing?.startGate) return { status: "ignored_signal", reason: "receiver_policy" };
   if (
     signal.matchedAthleteId !== undefined &&
     signal.matchedAthleteId !== null &&
@@ -377,6 +381,7 @@ export const matchStartGateSignalsBatch = async ({
   signals,
   options,
 }: MatchStartGateSignalsBatchParams): Promise<StartGateBatchResult> => {
+  race = await storage.getRace(race.id) ?? race;
   const rawSignals = signals ?? (await storage.listRaceGateSignals(race.id));
   const sortedSignals = [...rawSignals].sort((a, b) =>
     (a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : 0) ||
@@ -409,7 +414,7 @@ export const matchStartGateSignalsBatch = async ({
   };
 
   for (const signal of sortedSignals) {
-    const outcome = await matchStartGateSignal({
+    const outcome = await matchStartGateSignalWithRace({
       race,
       signal,
       storage,

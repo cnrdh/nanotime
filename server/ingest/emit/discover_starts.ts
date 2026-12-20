@@ -34,7 +34,7 @@ export interface StartDiscoveryStation {
   serial: number;
   code: number | null;
   role: "start" | "pass" | "finish";
-  basis: "scheduled-starts" | "shared-start-tags" | "scheduled-gates";
+  basis: "scheduled-starts" | "shared-start-tags" | "scheduled-gates" | "known-tags";
   matches: number;
   considered?: number;
   medianElapsedSec: number | null;
@@ -43,6 +43,7 @@ export interface StartDiscoveryStation {
 }
 
 export interface StartDiscoveryResult {
+  knownTags: number;
   scheduledStarts: number;
   ambiguousStarts: number;
   cohortTags: string[];
@@ -77,6 +78,7 @@ export const discoveryRead = (incident: EmitIncident, timeZone: string): StartDi
 /** Discovery evidence only: no inferred tag-to-athlete assignment is returned or saved. */
 export const matchStationsToStarts = (
   race: Race, starters: readonly Starter[], incidents: readonly EmitIncident[],
+  extraTags: readonly string[] = [],
 ): StartDiscoveryResult => {
   const zone = race.active.timeZone;
   const slots = new Map<bigint, number>();
@@ -86,11 +88,34 @@ export const matchStationsToStarts = (
   }
   const schedule = [...slots.keys()].sort((a, b) => a < b ? -1 : 1);
   const result: StartDiscoveryResult = {
+    knownTags: 0,
     scheduledStarts: starters.filter(s => computePlannedStartNs(race, s) !== null).length,
     ambiguousStarts: [...slots.values()].filter(n => n > 1).reduce((a, b) => a + b, 0),
     cohortTags: [], stations: [], candidates: [],
   };
-  if (!schedule.length) return result;
+  // Linked chips provide independent station evidence, even when the race has
+  // shared starts, incomplete tag registration, or no start-reader signals.
+  // Preserve string identifiers and discard chips with conflicting bearers.
+  const owners = new Map<string, Map<string, bigint | null>>();
+  for (const starter of starters) {
+    for (const raw of [...(starter.tags ?? []), starter.tag1, starter.tag2]) {
+      if (raw == null || !String(raw).trim()) continue;
+      const tag = String(raw).trim();
+      const bearers = owners.get(tag) ?? new Map<string, bigint | null>();
+      bearers.set(starter.id, computePlannedStartNs(race, starter));
+      owners.set(tag, bearers);
+    }
+  }
+  for (const raw of extraTags) {
+    const tag = raw.trim();
+    if (tag && !owners.has(tag)) owners.set(tag, new Map([[`tag:${tag}`, null]]));
+  }
+  const known = new Map([...owners].flatMap(([tag, bearers]) => {
+    if (bearers.size !== 1) return [];
+    const [athleteId, startNs] = [...bearers][0];
+    return [[tag, { athleteId, startNs }] as const];
+  }));
+  result.knownTags = known.size;
   const matchSlot = (ns: bigint): bigint | undefined => {
     const matches = schedule.filter(s => abs(s - ns) <= WINDOW);
     return matches.length === 1 && slots.get(matches[0]) === 1 ? matches[0] : undefined;
@@ -115,7 +140,7 @@ export const matchStationsToStarts = (
   const gateStations: StartDiscoveryStation[] = [];
   for (const [serial, reads] of readsBySerial) {
     for (const kind of ["tag", "start-gate"] as const) {
-      const relevant = reads.filter(r => r.kind === kind &&
+      const relevant = reads.filter(r => schedule.length > 0 && r.kind === kind &&
         (kind === "start-gate" || ((r.code === 0 || r.code === null) && r.elapsedNs === 0n)) &&
         r.ns >= schedule[0] - WINDOW && r.ns <= schedule.at(-1)! + WINDOW);
       if (!relevant.length) continue;
@@ -207,6 +232,28 @@ export const matchStationsToStarts = (
       basis: "shared-start-tags", matches: tags.size, medianElapsedSec: elapsed,
       reads: matched.map(t => t.read), samples: [...tags].slice(-3).map(t => `tag ${t}`) });
   }
+  const fromNs = Temporal.ZonedDateTime.from(String(race.active.from)).epochNanoseconds;
+  const untilNs = Temporal.ZonedDateTime.from(String(race.active.until)).epochNanoseconds;
+  const cohort = new Set(result.cohortTags);
+  for (const [serial, reads] of readsBySerial) {
+    const matched = reads.flatMap(read => {
+      const owner = read.tag ? known.get(read.tag) : undefined;
+      if (!owner || read.kind !== "tag" || read.ns < fromNs - WINDOW || read.ns > untilNs) return [];
+      if (owner.startNs !== null && read.ns < owner.startNs - WINDOW) return [];
+      return [{ read, owner }];
+    });
+    if (!matched.length) continue;
+    for (const { read } of matched) cohort.add(read.tag!);
+    if (result.stations.some(s => s.serial === serial)) continue;
+    const code = matched.find(m => m.read.code !== null)?.read.code ?? null;
+    const elapsed = medianNumber(matched.flatMap(({ read, owner }) =>
+      owner.startNs === null ? [] : [Number(read.ns - owner.startNs) / 1e9]));
+    result.stations.push({ serial, code, role: inferStationRole(code, elapsed), basis: "known-tags",
+      matches: new Set(matched.map(m => m.owner.athleteId)).size, medianElapsedSec: elapsed,
+      reads: matched.map(m => m.read),
+      samples: [...new Set(matched.map(m => m.read.tag!))].slice(-3).map(tag => `tag ${tag}`) });
+  }
+  result.cohortTags = [...cohort];
   for (const station of gateStations) {
     if (!result.stations.some(s => s.serial === station.serial)) {
       result.candidates.push({ serial: station.serial, matches: station.matches, considered: station.considered!,

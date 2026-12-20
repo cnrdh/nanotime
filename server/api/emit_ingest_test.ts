@@ -1,0 +1,128 @@
+import "../helpers/temporal_polyfill.ts";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readdirSync, readFileSync } from "node:fs";
+import worker from "../worker.ts";
+import { D1Storage } from "../storage/d1.ts";
+import { createMockD1Database } from "../storage/testing/mock_d1.ts";
+import { raceEmitPollScope } from "../ingest/emit/time_cursor.ts";
+import { ingestRaceTimingBatch } from "../ingest/emit/sync_race.ts";
+import { parseRelayPlan, parseRelayAck } from "../ingest/emit/relay_protocol.ts";
+import type { Race } from "../types.ts";
+import type { EmitIncident } from "../ingest/emit/types.ts";
+
+const migrations = new URL("../migrations/", import.meta.url);
+const schema = readdirSync(migrations).filter(f => f.endsWith(".sql")).sort().map(f => readFileSync(new URL(f,migrations),"utf8")).join("\n");
+const serial = 876200541;
+const race = {
+  id:"relay-test", name:"Local relay test", startType:"mass", groups:[],categories:[],orgs:[],where:{venue:{name:"Test"}},
+  active:{from:"2026-12-20T09:00:00+01:00[Europe/Oslo]",until:"2026-12-20T23:59:59+01:00[Europe/Oslo]",timeZone:"Europe/Oslo"},
+  timers:[{id:String(serial),serial,type:"emit",code:248,role:"finish",name:"Finish",via:"https://api.emit.se/v1"}],
+} as unknown as Race;
+const row = (id=1): EmitIncident => ({Id:id,UnitId:serial,IncidentNumber:id,PostCode:248,MessageType:"TagPassMessage",ServerTimeStamp:"2026-12-20T10:00:00",
+  OriginalMessage:`!${id}\tY${serial}\tBM\tE10:00:00.123\tN0xA\tC248\tM${id}\tz2026-12-20 10:00:00\t`});
+class Bucket {
+  entries = new Map<string,Uint8Array>(); writes=0; fail=false;
+  async put(key:string,value:string|ArrayBuffer|ArrayBufferView|ReadableStream) {
+    if(this.fail){this.fail=false;throw Error("Simulated failed publication");}
+    this.entries.set(key,typeof value==="string"?new TextEncoder().encode(value):ArrayBuffer.isView(value)?new Uint8Array(value.buffer,value.byteOffset,value.byteLength).slice():value instanceof ArrayBuffer?new Uint8Array(value):new Uint8Array(await new Response(value).arrayBuffer()));this.writes++;
+  }
+  async get(key:string) {const bytes=this.entries.get(key);return bytes?{body:null,httpEtag:'"test"',text:async()=>new TextDecoder().decode(bytes),arrayBuffer:async()=>bytes.slice().buffer}:null;}
+}
+
+async function harness() {
+  const mock=createMockD1Database(schema),storage=new D1Storage(mock.db,{batchChunkSize:200}),bucket=new Bucket();
+  await storage.saveRace(race);
+  await storage.saveRaceAthletes(race.id,[{id:"athlete-1",bib:1,gn:"Fixture",fn:"Athlete",gender:"m",cat:"M",tags:["10"],startplanned:"09:00:00"}]);
+  const call=(method:string,body?:unknown,secret="test-only",path="/api/admin/emit")=>worker.fetch(new Request(`https://nanotime.app${path}`,{
+    method,headers:{Authorization:`Bearer ${secret}`,"Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)}),
+  }),{DB:mock.db,R2:bucket,NANOTIME_POLL_SECRET:"test-only"},{} as ExecutionContext);
+  return {mock,storage,bucket,call};
+}
+
+test("receiving API authenticates, persists BigInt timing, publishes once, and never fetches Emit",async t=>{
+  const h=await harness();
+  t.mock.method(globalThis,"fetch",async()=>{throw Error("Receiving Worker must not fetch Emit");});
+  try{
+    const unset=await worker.fetch(new Request("http://localhost/api/admin/emit",{method:"POST"}),{DB:h.mock.db},{} as ExecutionContext);
+    assert.equal(unset.status,503,"machine ingestion always requires a configured secret, including localhost");
+    assert.equal((await h.call("GET",undefined,"wrong")).status,401);
+    const plan=await h.call("GET",undefined,"test-only",`/api/admin/emit?raceId=${race.id}`);
+    assert.equal(plan.status,200);assert.deepEqual(parseRelayPlan(await plan.json()).races[0].serials,[serial]);
+    const body={raceId:race.id,incidents:[row()]};
+    let res=await h.call("POST",body);assert.equal(res.status,200,await res.clone().text());
+    assert.deepEqual(await res.json(),{ok:true,raceId:race.id,received:1,inserted:1,signalsInserted:1});
+    const signals=await h.storage.listRaceTagSignals(race.id);
+    assert.equal(signals.length,1);assert.equal(typeof signals[0].ns,"bigint");
+    const writes=h.bucket.writes,results=h.mock.metrics.resultWrites;
+    assert.ok(writes>0,"new timing must be published");
+    res=await h.call("POST",body);assert.equal(res.status,200);assert.equal(parseRelayAck(await res.json(),body).inserted,0);
+    assert.equal(h.bucket.writes,writes,"lost-ACK replay must not republish identical data");
+    assert.equal(h.mock.metrics.resultWrites,results);
+    assert.equal((await h.call("POST",{},"test-only","/api/admin/poll")).status,404,"removed trigger must not fetch Emit");
+  }finally{h.mock.close();}
+});
+
+test("batch validation, bounded bodies, and competing uploads reject without changing timing",async()=>{
+  const h=await harness();
+  try{
+    for(const body of [null,{}, {raceId:race.id,incidents:[]},{raceId:race.id,incidents:Array(501).fill(row())},
+      {raceId:race.id,incidents:[{...row(),UnitId:123}]},{raceId:race.id,incidents:[{...row(),ServerTimeStamp:"2026-12-19T12:00:00"}]},
+      {raceId:race.id,incidents:[row()],checkpoints:[{serial,nextRequest:"https://other.test/"}]}]) {
+      const res=await h.call("POST",body);assert.equal(res.status,400,await res.text());
+    }
+    assert.equal((await h.call("POST",{raceId:race.id,incidents:[row()],extra:"x".repeat(1_048_577)})).status,413);
+    await h.mock.db.prepare("INSERT INTO emit_ingest_leases VALUES(?,?,?)").bind(race.id,"busy",Date.now()+60_000).run();
+    const busy=await h.call("POST",{raceId:race.id,incidents:[row()]});assert.equal(busy.status,409);assert.equal(busy.headers.get("retry-after"),"5");
+    const syncBusy=await h.call("POST",{},"test-only",`/api/race/${race.id}/sync`);assert.equal(syncBusy.status,409);assert.equal(syncBusy.headers.get("retry-after"),"5");
+    assert.equal((await h.storage.listRaceTagSignals(race.id)).length,0);
+  }finally{h.mock.close();}
+});
+
+test("retry after raw insertion or failed publication repairs processing before acknowledging cursor",async()=>{
+  const h=await harness();
+  try{
+    const next=`https://api.emit.se/v1/incidents/${serial}?MinDate=20261220000000&f=finished`;
+    const body={raceId:race.id,incidents:[row()],checkpoints:[{serial,nextRequest:next}]};
+    h.mock.metrics.failOnTagBatch=true;
+    assert.equal((await h.call("POST",body)).status,500);
+    const scope=raceEmitPollScope(race.id,"2026-12-20","2026-12-20");
+    assert.notEqual((await h.storage.getPollCheckpoint(serial,scope))!.nextRequest,next);
+    h.bucket.fail=true;
+    assert.equal((await h.call("POST",body)).status,500);
+    assert.equal((await h.storage.getPollCheckpoint(serial,scope))!.publicationPending,true);
+    const repaired=await h.call("POST",body);assert.equal(repaired.status,200,await repaired.clone().text());
+    assert.equal((await h.storage.listRaceTagSignals(race.id)).length,1);
+    assert.equal((await h.storage.getPollCheckpoint(serial,scope))!.nextRequest,next);
+    assert.equal((await h.storage.getPollCheckpoint(serial,scope))!.publicationPending,undefined);
+  }finally{h.mock.close();}
+});
+
+test("a bounded batch with 533 athletes stays below the D1 invocation budget",async()=>{
+  const h=await harness();
+  try{
+    await h.storage.saveRaceAthletes(race.id,Array.from({length:533},(_,i)=>({id:String(i),bib:i+1,gn:"Fixture",fn:String(i),gender:"m",cat:"M",tags:[String(i)],startplanned:"09:00:00"})));
+    h.mock.metrics.calls=0;h.mock.metrics.limit=1000;
+    const res=await h.call("POST",{raceId:race.id,incidents:Array.from({length:500},(_,i)=>row(i+1))});
+    assert.equal(res.status,200,await res.clone().text());assert.equal(parseRelayAck(await res.json(),{raceId:race.id,incidents:Array.from({length:500},(_,i)=>row(i+1))}).received,500);
+    console.log(JSON.stringify({case:"receiving 500 incidents, 533 athletes",D1calls:h.mock.metrics.calls}));
+  }finally{h.mock.close();}
+});
+
+test("Emit records without PostCode remain ingestible; start gates recover after interrupted matching",async()=>{
+  const h=await harness();
+  try{
+    const sparse={...row(9)};delete sparse.PostCode;
+    sparse.OriginalMessage=`!9\tY${serial}\tBM\tN61\tM9\tz2026-12-20 13:20:59\t`;
+    assert.equal((await h.call("POST",{raceId:race.id,incidents:[sparse]})).status,200);
+    const gate={...row(10),MessageType:"PortMessage",OriginalMessage:`!10\tY${serial}\tBP\tF0-1 09:00:00.027\tC248\tM10\tz2026-12-20 09:00:01\t`};
+    const storage=new Proxy(h.storage,{get(target,prop){
+      if(prop==="getRace")return async()=>{throw Error("interruption before matching");};
+      const value=Reflect.get(target,prop,target);return typeof value==="function"?value.bind(target):value;
+    }});
+    await assert.rejects(()=>ingestRaceTimingBatch(storage,race,[gate]),/interruption before matching/);
+    assert.equal((await h.storage.listRaceGateSignals(race.id)).length,1);
+    await ingestRaceTimingBatch(h.storage,race,[gate]);
+    assert.equal((await h.storage.listRaceGateSignals(race.id))[0].matchedAthleteId,"athlete-1");
+  }finally{h.mock.close();}
+});

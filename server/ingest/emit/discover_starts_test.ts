@@ -107,6 +107,82 @@ test("tagless discovery traces the same chip reset cycle through split and both 
   assert.deepEqual(athletes.map(a => a.tags), Array.from({ length: 6 }, () => []));
 });
 
+test("partial mass-start lists discover stations from known tags without any start reads", () => {
+  const starters = athletes.map((a, i) => ({ ...a, startplanned: "10:00:00", tags: i < 3 ? [String(4000 + i)] : [] }));
+  const reads = starters.slice(0, 3).flatMap((_, i) => [
+    pass(290, 4000 + i, base + 120_000 + i * 100, 0, 75),
+    pass(541, 4000 + i, base + 600_000 + i * 100, 0, 248),
+  ]);
+  const found = matchStationsToStarts(race, starters, reads);
+  assert.equal(found.ambiguousStarts, 6);
+  assert.equal(found.knownTags, 3);
+  assert.deepEqual(found.stations.map(s => [s.serial, s.role, s.basis, s.matches]), [
+    [290, "pass", "known-tags", 3], [541, "finish", "known-tags", 3],
+  ]);
+  assert.equal(found.stations[0].medianElapsedSec, 120.1);
+  assert.deepEqual(found.cohortTags, ["4000", "4001", "4002"]);
+});
+
+test("known tag discovery excludes ambiguous ownership, warmups and other race dates", () => {
+  const starters = athletes.map((a, i) => ({ ...a, tags: i < 2 ? ["4000"] : i === 2 ? ["4002", "4003"] : [] }));
+  const reads = [
+    pass(901, 4000, base + 120_000, 0, 75),
+    pass(902, 4002, base - 60_000, 0, 75),
+    pass(903, 4002, base + 120_000, 0, 75, "2026-12-18"),
+    pass(904, 4002, base + 120_000, 0, 75, "2026-12-20"),
+    pass(290, 4002, base + 120_000, 0, 75),
+    pass(290, 4003, base + 120_010, 0, 75),
+  ];
+  const found = matchStationsToStarts(race, starters, reads);
+  assert.deepEqual(found.stations.map(s => s.serial), [290]);
+  assert.equal(found.stations[0].matches, 1, "two chips on the same skier count as one bearer");
+  assert.equal(found.knownTags, 2);
+});
+
+test("explicit tags work in schedule discovery even with no planned starts", () => {
+  const starters = athletes.map(a => ({ ...a, startplanned: "" }));
+  const found = matchStationsToStarts(race, starters, [pass(290, 4000, base + 120_000, 0, 75)], ["4000"]);
+  assert.equal(found.scheduledStarts, 0);
+  assert.equal(found.knownTags, 1);
+  assert.deepEqual(found.stations.map(s => [s.serial, s.basis]), [[290, "known-tags"]]);
+  assert.equal(found.stations[0].medianElapsedSec, null);
+});
+
+test("known split tags do not prevent schedule discovery for untagged athletes", () => {
+  const starters = athletes.map((a, i) => ({ ...a, tags: i === 0 ? ["8000"] : [] }));
+  const found = matchStationsToStarts(race, starters, [...startReads(), ...courseReads(), pass(902, 8000, base + 90_000, 0, 70)]);
+  assert.deepEqual(new Set(found.stations.map(s => s.serial)), new Set([193, 290, 541, 543, 902]));
+  assert.equal(found.stations.find(s => s.serial === 193)?.basis, "scheduled-starts");
+  assert.equal(found.stations.find(s => s.serial === 902)?.basis, "known-tags");
+});
+
+test("CLI uses event-linked chips for a partial mass-start race and live import is idempotent", async () => {
+  const storage = new InMemoryStorage();
+  await storage.saveRace(race);
+  const starters = athletes.map(a => ({ ...a, startplanned: "10:00:00" }));
+  for (const a of starters) await storage.saveRaceAthlete(race.id, a);
+  for (const [i, a] of starters.slice(0, 3).entries()) await storage.saveRaceEvent(race.id, {
+    v: 0, id: `reuse-tag:${i}`, ns: BigInt(i), src: "operator", op: "tag", athleteId: a.id, add: [String(4000 + i)],
+  });
+  const reads = starters.slice(0, 3).map((_, i) => pass(290, 4000 + i, base + 120_000 + i * 100, 0, 75));
+  const html = '<tr><td><div class="Y">290</div></td><td><div class="time">2026-12-19 10:10:00</div></td><td>20</td></tr>';
+  const deps = { storage, fetchFn: (async (url) => new Response(String(url).includes("status.php") ? html : "")) as typeof fetch,
+    emitTransport: { fetchPage: async (url: string) => page(reads, url) }, log: () => {} };
+  const preview = await runEmitDiscover(parseEmitDiscoverArgs([race.id, "--once"]), deps);
+  assert.deepEqual(preview.stations.map(s => s.serial), [290]);
+  assert.equal(preview.startDiscovery?.knownTags, 3);
+  assert.deepEqual((await storage.getRace(race.id))?.timers, []);
+  const opts = parseEmitDiscoverArgs([race.id, "--live", "--once"]);
+  const first = await runEmitDiscover(opts, deps), repeated = await runEmitDiscover(opts, deps);
+  assert.deepEqual(first.attachedSerials, [290]);
+  assert.equal(first.apiSignalsInserted, 3);
+  assert.equal(repeated.apiSignalsInserted, 0);
+  assert.equal(repeated.apiIncidentsInserted, 0);
+  assert.deepEqual(repeated.attachedSerials, []);
+  assert.deepEqual(await storage.listRaceAthletes(race.id), starters);
+  assert.equal((await storage.listRaceEvents(race.id)).length, 3);
+});
+
 test("coincidental inferred starts, wrong reset cycles, and post-finish reads cannot discover stations", () => {
   const extras = athletes.flatMap((_, i) => [
     pass(888, 9000 + i, base + i * 10_000 + 120_400, 120_000, 70),

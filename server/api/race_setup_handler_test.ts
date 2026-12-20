@@ -747,13 +747,14 @@ describe("Race Setup API & Client Integration", () => {
     assert.ok(r2Map.has(`v0/race/${race.id}/meta.json`), "public race sync publishes to R2");
   });
 
-  it("RaceStateMachine.refreshFromServer() loads newly synced chunks even on upcoming races", async () => {
+  it("RaceStateMachine.refreshFromServer() loads newly synced chunks even on upcoming races", async (t) => {
     const race = makeSeedRace("race_refresh_upcoming", [], "upcoming");
     race.signalChunks = [];
     const machine = new RaceStateMachine(race, [
       { bib: 1, name: "A", cat: "M Senior", tags: [111] } as Starter,
     ]);
 
+    t.after(() => machine.stop());
     let manifestCalls = 0;
     let chunksToReturn: Array<{ seq: number; name: string; lines: number }> = [];
     const chunkBody = JSON.stringify({
@@ -781,15 +782,15 @@ describe("Race Setup API & Client Integration", () => {
       fetchSignalChunk: async () => chunkBody,
     });
 
-    // Wait a tick for initial syncOnce (which short-circuits on upcoming races)
+    // Upcoming races load their manifest once, then poll slowly.
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(manifestCalls, 0);
+    assert.equal(manifestCalls, 1);
     assert.equal(machine.signalLog.length, 0);
 
     // Operator clicks "Fetch timing": server now has 1 chunk
     chunksToReturn = [{ seq: 1, name: "000001-aabbccddeeff.ndjson", lines: 1 }];
     const added = await machine.refreshFromServer();
-    assert.equal(manifestCalls, 1);
+    assert.equal(manifestCalls, 2);
     assert.equal(added, 1);
     assert.equal(machine.signalLog.length, 1);
     machine.stop();

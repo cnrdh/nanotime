@@ -69,7 +69,7 @@ export interface PollEmitErrorContext {
 
 export interface PollEmitOptions {
   serial: number;
-  storage: StorageBackend;
+  storage: Pick<StorageBackend, "saveIncident" | "saveIncidents" | "getPollCheckpoint" | "savePollCheckpoint">;
   transport?: EmitTransport;
   initialUrl?: string;
   from?: string;
@@ -79,7 +79,9 @@ export interface PollEmitOptions {
   resumeFromCheckpoint?: boolean;
   /** Isolate the race and its active date range from other users of this station. */
   checkpointScope?: string;
-  /** Reread this overlap after catch-up, with numeric YYYYMMDDHHMMSS MinDate. */
+  /** Keep Emit NextRequest across empty polls and restarts; retain bounded gap recovery. */
+  continuationOnly?: boolean;
+  /** Explicit recovery mode: reread this overlap after catch-up. Not for normal live polling. */
   timeOverlapMs?: number;
   /** Whether to persist PollCheckpoint updates to storage. Defaults to `maxDate === undefined`. */
   saveCheckpoint?: boolean;
@@ -100,6 +102,7 @@ export interface PollEmitOptions {
   maxTagPassGapPages?: number;
   signal?: AbortSignal;
   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  onIncidents?: (events: PollEmitIncidentEvent[]) => void | Promise<void>;
   onIncident?: (event: PollEmitIncidentEvent) => void | Promise<void>;
   onPage?: (event: PollEmitPageEvent) => void | Promise<void>;
   onError?: (
@@ -371,6 +374,7 @@ export const pollEmitIncidents = async (
     signal,
     sleepFn = sleep,
     onIncident,
+    onIncidents,
     onPage,
     onError,
   } = options;
@@ -392,11 +396,15 @@ export const pollEmitIncidents = async (
   let lastIncidentNumber: number | undefined;
   let latestServerTimeStamp: string | undefined;
   const timePolling = options.timeOverlapMs !== undefined;
+  if (timePolling && options.continuationOnly) throw new Error("Choose NextRequest polling or explicit overlap recovery, not both");
+  const strictCursor = timePolling || Boolean(options.continuationOnly);
+  // Format only the initial request. A persisted continuation belongs to Emit.
+  if (options.continuationOnly) currentUrl = normalizeEmitTimeUrl(currentUrl);
   if (timePolling && (!Number.isSafeInteger(options.timeOverlapMs) || options.timeOverlapMs! < 1000)) {
     throw new Error("timeOverlapMs must be an integer of at least 1000 ms");
   }
   const observeTime = (incident: EmitIncident) => {
-    if (!timePolling) return;
+    if (!strictCursor) return;
     const stamp = compactEmitMinDate(incident.ServerTimeStamp);
     if (!latestServerTimeStamp || stamp > latestServerTimeStamp) latestServerTimeStamp = stamp;
   };
@@ -458,58 +466,58 @@ export const pollEmitIncidents = async (
       }
 
       if (!data || !Array.isArray(data.Incidents)) throw new Error("Invalid Emit page: missing Incidents array");
-      if (timePolling && (typeof data.NextRequest !== "string" || !data.NextRequest.trim())) {
+      if (strictCursor && (typeof data.NextRequest !== "string" || !data.NextRequest.trim())) {
         throw new Error("Invalid Emit page: missing NextRequest; cursor not advanced");
       }
       const incidents = data.Incidents;
       const validate = (rows: EmitIncident[]) => {
         for (const incident of rows) {
-          if (!Number.isSafeInteger(incident.Id) || (timePolling && incident.UnitId !== serial) || typeof incident.OriginalMessage !== "string") {
+          if (!Number.isSafeInteger(incident.Id) || (strictCursor && incident.UnitId !== serial) || typeof incident.OriginalMessage !== "string") {
             throw new Error("Invalid Emit incident; cursor not advanced");
           }
-          if (timePolling) emitPlainDateTime(incident.ServerTimeStamp);
+          if (strictCursor) emitPlainDateTime(incident.ServerTimeStamp);
         }
       };
       validate(incidents);
       let insertedOnPage = 0;
       let inWindowOnPage = 0;
       let afterMaxDateOnPage = 0;
-      for (const incident of incidents) {
-        if (isIncidentAfterMaxDate(incident, maxDay)) {
-          afterMaxDateOnPage += 1;
-          continue;
+      const persistRows = async (rows: EmitIncident[], unitStatus: EmitUnitStatus | undefined, trackLast: boolean) => {
+        const saved = storage.saveIncidents ? await storage.saveIncidents(rows) : [];
+        const events: PollEmitIncidentEvent[] = [];
+        for (let i = 0; i < rows.length; i++) {
+          const incident = rows[i];
+          const { inserted } = saved[i] ?? await storage.saveIncident(incident);
+          incidentsSeen += 1;
+          if (inserted) { incidentsInserted += 1; insertedOnPage += 1; }
+          if (trackLast) { lastIncidentId = incident.Id; lastIncidentNumber = incident.IncidentNumber; }
+          const event = { incident, inserted, unitStatus };
+          if (onIncidents) events.push(event);
+          else await onIncident?.(event);
+          observeTime(incident);
         }
-        inWindowOnPage += 1;
-        const { inserted } = await storage.saveIncident(incident);
-        incidentsSeen += 1;
-        if (inserted) {
-          incidentsInserted += 1;
-          insertedOnPage += 1;
-        }
-        lastIncidentId = incident.Id;
-        lastIncidentNumber = incident.IncidentNumber;
-        await onIncident?.({
-          incident,
-          inserted,
-          unitStatus: data?.UnitStatus,
-        });
-        observeTime(incident);
-      }
+        if (events.length) await onIncidents?.(events);
+      };
+      const inWindow = incidents.filter(incident => !isIncidentAfterMaxDate(incident, maxDay));
+      inWindowOnPage = inWindow.length;
+      afterMaxDateOnPage = incidents.length - inWindowOnPage;
+      await persistRows(inWindow, data?.UnitStatus, true);
 
       const rawNext = normalizeNextRequest(data?.NextRequest, pageUrl);
       const normalizedNext = rawNext && timePolling ? normalizeEmitTimeUrl(rawNext) : rawNext;
       urlChanged = Boolean(normalizedNext && normalizedNext !== pageUrl);
 
-      if (timePolling && !urlChanged && (
+      if (strictCursor && !urlChanged && (
         incidents.filter(x => x.MessageType === "TagPassMessage").length >= tagPassMessagePageSize ||
         incidents.filter(x => x.MessageType === "PortMessage").length >= portMessagePageSize
       )) throw new Error("Emit returned a full page without advancing its cursor; refusing to skip history");
 
       if (urlChanged && visited.has(normalizedNext)) throw new Error("Emit pagination cycle; cursor not advanced");
 
-      // Recover PortMessages (TOP 100) and TagPassMessages (TOP 2500) silently
-      // skipped by Emit's M-ordered multi-date & leading-ID truncation bug.
-      const nextCursor = parseEmitCursorF(data?.NextSet);
+      // Check saturated pages for skipped ID ranges before acknowledging the
+      // continuation. This protects gate/photocell history as well as tag reads.
+      const nextCursor = parseEmitCursorF(data?.NextSet) ??
+        parseEmitCursorF(new URL(normalizedNext || pageUrl).searchParams.get("f"));
       if (nextCursor) {
         const pageCursor = parseEmitCursorF(
           new URL(pageUrl).searchParams.get("f"),
@@ -578,23 +586,9 @@ export const pollEmitIncidents = async (
             );
             if (gapRows.length === 0) continue;
 
-            let gapInWindow = 0;
-            for (const incident of gapRows) {
-              if (isIncidentAfterMaxDate(incident, maxDay)) continue;
-              gapInWindow += 1;
-              const { inserted } = await storage.saveIncident(incident);
-              incidentsSeen += 1;
-              if (inserted) {
-                incidentsInserted += 1;
-                insertedOnPage += 1;
-              }
-              await onIncident?.({
-                incident,
-                inserted,
-                unitStatus: gapData?.UnitStatus ?? data?.UnitStatus,
-              });
-              observeTime(incident);
-            }
+            const inWindow = gapRows.filter(incident => !isIncidentAfterMaxDate(incident, maxDay));
+            const gapInWindow = inWindow.length;
+            await persistRows(inWindow, gapData?.UnitStatus ?? data?.UnitStatus, false);
 
             if (gapRows.length >= pageSize) {
               const subGaps = findMessageTypeIdGaps(
@@ -688,10 +682,10 @@ export const pollEmitIncidents = async (
       await onPage?.({ url: pageUrl, nextUrl: nextRequest, urlChanged,
         incidentCount: incidents.length, insertedCount: insertedOnPage, unitStatus: data?.UnitStatus });
       if (signal?.aborted) throw new Error("Emit polling aborted before checkpoint");
-      if ((urlChanged || timePolling) && shouldSaveCheckpoint) {
+      if ((urlChanged || strictCursor) && shouldSaveCheckpoint) {
         const checkpoint: PollCheckpoint = {
           serial, nextRequest, updatedAt: Temporal.Now.instant().toString(),
-          ...(urlChanged && data?.NextSet !== undefined ? { nextSet: data.NextSet } : {}),
+          ...(data?.NextSet !== undefined ? { nextSet: data.NextSet } : {}),
           ...(lastIncidentId !== undefined ? { lastIncidentId } : {}),
           ...(lastIncidentNumber !== undefined ? { lastIncidentNumber } : {}),
           ...(latestServerTimeStamp ? { latestServerTimeStamp } : {}),
@@ -719,6 +713,14 @@ export const pollEmitIncidents = async (
         maxWaitMs,
       );
 
+      // Keep synchronous CLI line breaks adjacent to the error, even with concurrent stations.
+      const notification = onError?.(error, {
+        url: pageUrl,
+        consecutiveErrors,
+        waitMs: currentInterval,
+      });
+      if (notification) await notification;
+
       console.warn(
         JSON.stringify({
           event: "emit_poll_error",
@@ -729,12 +731,6 @@ export const pollEmitIncidents = async (
           error: error instanceof Error ? error.message : String(error),
         }),
       );
-
-      await onError?.(error, {
-        url: pageUrl,
-        consecutiveErrors,
-        waitMs: currentInterval,
-      });
 
       if (
         maxConsecutiveErrors !== undefined &&
@@ -750,7 +746,7 @@ export const pollEmitIncidents = async (
       break;
     }
 
-    if (once && (hadError || !urlChanged || (pastMaxDate && !timePolling))) {
+    if (once && (hadError || !urlChanged || (pastMaxDate && !strictCursor))) {
       stoppedReason = hadError ? "error" : "once_complete";
       break;
     }
@@ -760,7 +756,7 @@ export const pollEmitIncidents = async (
     }
     if (once) continue;
 
-    if (timePolling && urlChanged && !hadError) continue;
+    if (strictCursor && urlChanged && !hadError) continue;
 
     if (maxDurationMs !== undefined && maxDurationMs > 0) {
       const remainingMs = maxDurationMs -

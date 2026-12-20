@@ -833,12 +833,8 @@ export class RaceStateMachine {
 
   async syncOnce(fetchers: RaceMachineFetchers): Promise<number> {
     if (this.#inFlight || this.#stopped) return 0;
-    if (this.phase === "upcoming") {
-      this.hydrated = true;
-      this.connected = true;
-      this.#notify();
-      return 0;
-    }
+    // Tag assignments and other operator edits can precede the race window.
+    // Hydrate their event log even when no timing signals are expected yet.
     if (this.phase === "completed" && this.hydrated) {
       return 0;
     }
@@ -1039,6 +1035,7 @@ export class RaceStateMachine {
   }
 
   #nextPollDelayMs(): number {
+    if (this.phase === "upcoming") return 30_000;
     if (this.#quietTicks <= 2) return 3_000;
     if (this.#quietTicks <= 5) return 5_000;
     if (this.#quietTicks <= 10) return 8_000;
@@ -1046,7 +1043,7 @@ export class RaceStateMachine {
   }
 
   #scheduleNext() {
-    if (this.#stopped || this.phase !== "live" || !this.#fetchers) return;
+    if (this.#stopped || this.phase === "completed" || !this.#fetchers) return;
     if (typeof document !== "undefined" && document.hidden) return;
     if (this.#timer !== null) {
       clearTimeout(this.#timer);
@@ -1054,9 +1051,9 @@ export class RaceStateMachine {
     }
     this.#timer = setTimeout(async () => {
       this.#timer = null;
-      if (this.#stopped || this.phase !== "live" || !this.#fetchers) return;
+      if (this.#stopped || this.phase === "completed" || !this.#fetchers) return;
       const added = await this.syncOnce(this.#fetchers);
-      this.#quietTicks = added > 0 ? 0 : this.#quietTicks + 1;
+      this.#quietTicks = added > 0 || this.phase === "upcoming" ? 0 : this.#quietTicks + 1;
       this.#scheduleNext();
     }, this.#nextPollDelayMs());
   }
@@ -1069,7 +1066,7 @@ export class RaceStateMachine {
 
     if (typeof document !== "undefined") {
       this.#onVisibilityChange = () => {
-        if (this.#stopped || this.phase !== "live" || !this.#fetchers) return;
+        if (this.#stopped || this.phase === "completed" || !this.#fetchers) return;
         if (document.hidden) {
           if (this.#timer !== null) {
             clearTimeout(this.#timer);

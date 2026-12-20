@@ -29,6 +29,8 @@ export interface PollCheckpoint {
   latestServerTimeStamp?: string;
   /** Public snapshots must be repaired before acknowledging this ingest cursor. */
   publicationPending?: boolean;
+  /** Raw signals are durable, but derived results may need rebuilding after interruption. */
+  resultsPending?: boolean;
 }
 
 export interface RacePassRecord {
@@ -111,6 +113,7 @@ export interface StorageBackend {
 
   // Incidents (Idempotent)
   saveIncident(incident: EmitIncident): Promise<{ inserted: boolean }>;
+  saveIncidents?(incidents: EmitIncident[]): Promise<{ inserted: boolean }[]>;
   hasIncident(
     unitId: number,
     serverTimeStamp: string,
@@ -131,10 +134,12 @@ export interface StorageBackend {
   saveRaceTagSignal(
     signal: TimeSignal & { raceId: string },
   ): Promise<{ inserted: boolean }>;
+  saveRaceTagSignals?(signals: (TimeSignal & { raceId: string })[]): Promise<{ inserted: boolean }[]>;
   listRaceTagSignals(raceId: string, tag?: string): Promise<TimeSignal[]>;
   saveRaceGateSignal(
     signal: GateSignal & { raceId: string },
   ): Promise<{ inserted: boolean }>;
+  saveRaceGateSignals?(signals: (GateSignal & { raceId: string })[]): Promise<{ inserted: boolean }[]>;
   listRaceGateSignals(raceId: string): Promise<GateSignal[]>;
   updateRaceGateSignalMatch(
     raceId: string,
@@ -145,6 +150,7 @@ export interface StorageBackend {
 
   // Results & Watch
   saveRaceResult(result: RaceResultRecord): Promise<void>;
+  saveRaceResults?(results: RaceResultRecord[]): Promise<void>;
   listRaceResults(raceId: string): Promise<RaceResultRecord[]>;
   getRaceSignalCursor(raceId: string): Promise<number>;
   watchRace(

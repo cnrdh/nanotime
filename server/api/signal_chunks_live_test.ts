@@ -22,6 +22,58 @@ function makeRace(): Race {
   };
 }
 
+test("upcoming races replay pre-race tag edits through the same API as live races", async () => {
+  const storage = new SqliteStorage(":memory:");
+  try {
+    const race = makeRace();
+    race.active.from = Temporal.Now.zonedDateTimeISO("Europe/Oslo").startOfDay().add({ days: 1 });
+    race.active.until = race.active.from.add({ days: 1 });
+    const athlete: Starter = { id: "pre-race-starter", bib: 2, gn: "Test", fn: "Skier",
+      gender: "f", cat: "Senior", group: "5km", tags: [], startplanned: "09:15:00" };
+    await storage.saveRace(race);
+    await storage.saveRaceAthlete(race.id, athlete);
+    const ns = Temporal.Now.instant().epochNanoseconds;
+    await storage.saveRaceEvent(race.id, { v: 0, id: "reused-tag", op: "tag", src: "operator",
+      ns, athleteId: athlete.id, add: ["0xBEEF"] });
+
+    const api = new Hono();
+    api.get("/race/:id/chunks", createSignalChunksHandler(storage));
+    api.get("/race/:id/signal/:name", createSignalChunkNdjsonHandler(storage));
+    let cacheControl: string | null = null;
+    let chunkRequests = 0;
+    const fetchers: RaceMachineFetchers = {
+      fetchChunkManifest: async (id, after) => {
+        const res = await api.request(`/race/${id}/chunks?after=${after}`);
+        assert.equal(res.status, 200);
+        cacheControl = res.headers.get("cache-control");
+        return res.json();
+      },
+      fetchSignalChunk: async (id, name) => {
+        chunkRequests++;
+        const res = await api.request(`/race/${id}/signal/${name}`);
+        assert.equal(res.status, 200);
+        return new Uint8Array(await res.arrayBuffer());
+      },
+    };
+    const machine = new RaceStateMachine(race, [athlete]);
+    assert.equal(machine.phase, "upcoming");
+    assert.equal(await machine.syncOnce(fetchers), 1, "pre-race tag assignments must load on first visit");
+    assert.equal(cacheControl, "no-store", "upcoming manifests must not hide newly saved edits behind a cached response");
+    assert.equal(machine.hydrated, true);
+    assert.equal(machine.connected, true);
+    assert.deepEqual(machine.getAthlete(athlete.id)?.tags, ["0xBEEF"]);
+
+    await storage.saveRaceEvent(race.id, { v: 0, id: "corrected-tag", op: "tag", src: "operator",
+      ns: ns + 1n, athleteId: athlete.id, remove: ["0xBEEF"], add: ["0045678"] });
+    assert.equal(await machine.syncOnce(fetchers), 1);
+    assert.deepEqual(machine.getAthlete(athlete.id)?.tags, ["0045678"]);
+    assert.equal(await machine.syncOnce(fetchers), 0);
+    assert.equal(chunkRequests, 2, "unchanged chunks are not downloaded again");
+    assert.equal(machine.signalLog.length, 2);
+    assert.deepEqual((await storage.listRaceAthletes(race.id))[0].tags, [], "imported startlist remains unchanged");
+  } finally { await storage.close(); }
+});
+
 test("already-open UI receives a newly polled finish in the same chunk sequence, without duplicate replay", async () => {
   const storage = new SqliteStorage(":memory:");
   try {

@@ -57,6 +57,10 @@ const TABLES: TableExportSpec[] = [
     ],
   },
   {
+    name: "scoped_poll_checkpoints",
+    columns: ["scope", "serial", "data"],
+  },
+  {
     name: "race_tag_signals",
     columns: ["race_id", "tag", "timer", "seq", "ns", "id", "code", "elapsed_ns"],
     textCastColumns: new Set(["seq", "ns", "elapsed_ns"]),

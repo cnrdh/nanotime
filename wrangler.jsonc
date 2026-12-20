@@ -36,8 +36,4 @@
       "jurisdiction": "eu"
     }
   ]
-  // Uncomment to enable automatic 1-minute Emit polling on Cloudflare Workers:
-  // "triggers": {
-  //   "crons": ["* * * * *"]
-  // }
 }

@@ -229,7 +229,7 @@ export const createSignalChunksHandler = (
       "Cache-Control",
       isOperatorQuery || !isRacePublic(race)
         ? "private, no-store"
-        : status === "live"
+        : status !== "completed"
         ? "no-store"
         : "public, max-age=60, stale-while-revalidate=300",
     );

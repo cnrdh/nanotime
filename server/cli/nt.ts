@@ -23,7 +23,7 @@ Commands (all default to --env=local; pass --env=production for Cloudflare D1/R2
   nt race config <id> [--env=production] Get/set race config via JSON (--json, --get, --set, --schema)
   nt race delete <id> [--env=production] Permanently delete a race (local SQLite, + D1/R2 in prod)
   nt org <subcommand> [--env=production] Manage orgs & operators (list | create | add-operator | remove-operator)
-  nt emit poll [--env=production]       Poll Emit API into local SQLite, or trigger Worker in prod
+  nt emit poll [--env=production]       Fetch Emit locally; save to SQLite or upload new incidents to production
   nt emit discover <race-id> [opts]     Discover stations from startlist tags or planned starts
   nt wrangler <args...>                 Run Wrangler with repo-local XDG_CONFIG_HOME (.wrangler/xdg)
   nt flag [--env=production] [opts]     Get or set athlete flags (DNS/DNF/DSQ/LPD/FIN)
@@ -187,10 +187,10 @@ const resolveRoute = (argv: string[]): Route | null => {
     case "emit":
       switch (sub) {
         case "poll":
-          if (tail[0] === "remote" || hasProductionEnvArg(tail)) {
-            const rest = tail[0] === "remote" ? tail.slice(1) : tail;
+          if (hasProductionEnvArg(tail)) {
+            const rest = tail;
             return {
-              script: resolve(cliDir, "trigger_remote_poll.ts"),
+              script: resolve(cliDir, "emit_relay.ts"),
               cwd: repoRoot,
               envFile: true,
               rest,
@@ -214,10 +214,10 @@ const resolveRoute = (argv: string[]): Route | null => {
       }
     case "poll": {
       const allArgs = [sub, ...tail].filter((x): x is string => x !== undefined);
-      if (sub === "remote" || hasProductionEnvArg(allArgs)) {
-        const rest = sub === "remote" ? tail : allArgs;
+      if (hasProductionEnvArg(allArgs)) {
+        const rest = allArgs;
         return {
-          script: resolve(cliDir, "trigger_remote_poll.ts"),
+          script: resolve(cliDir, "emit_relay.ts"),
           cwd: repoRoot,
           envFile: true,
           rest,

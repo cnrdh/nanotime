@@ -38,8 +38,8 @@ export const runStartDiscover = async (
   let currentRace = race;
   const status = new Map<number, EmitTimingStatusRow>();
   if (!opts.asJson) {
-    log(`Discovering Emit stations from planned starts: ${race.name} (${race.id})`);
-    log(`Window: +/-3s; minimum 5 distinct starts, 75% schedule agreement. Date: ${since}..${until} (${zone}).`);
+    log(`Discovering Emit stations from known tags and planned starts: ${race.name} (${race.id})`);
+    log(`Known tags match at any race station. Schedule matching: +/-3s, minimum 5 distinct starts, 75% agreement. Date: ${since}..${until} (${zone}).`);
     log(`Probes use public status/tags and Emit API history; tag identities remain unassigned. Watch interval: ${interval / 1000}s.`);
   }
 
@@ -73,10 +73,11 @@ export const runStartDiscover = async (
     const serials = [...candidates].filter(s => !opts.serials.length || opts.serials.includes(s));
     if (!opts.asJson) log(`Scan ${summary.polls}: checking ${serials.length} advertised station(s)…`);
     const scan = await scanner.scan(serials, { transport, from: since, until, signal: deps.signal });
-    const result = matchStationsToStarts(race, starters, scan.incidents);
+    const result = matchStationsToStarts(race, starters, scan.incidents, opts.tags.map(String));
     summary.watchedTags = result.cohortTags.length;
     summary.matchedPasses = result.stations.reduce((n, s) => n + s.reads.length, 0);
     summary.startDiscovery = {
+      knownTags: result.knownTags,
       scheduledStarts: result.scheduledStarts, ambiguousStarts: result.ambiguousStarts,
       scannedStations: advertisedStations, incompleteStations: scan.incomplete,
       errors: [...errors, ...scan.errors.map(e => `${e.serial}: ${e.error}`)],
@@ -98,7 +99,7 @@ export const runStartDiscover = async (
       const mapping = applied.mappings.find(m => m.serial === s.serial);
       return {
         serial: s.serial, code: s.code, role: s.role, hits: reads.length,
-        uniqueAthletes: new Set(reads.flatMap(r => r.tag ? [r.tag] : [])).size,
+        uniqueAthletes: s.basis === "known-tags" ? s.matches : new Set(reads.flatMap(r => r.tag ? [r.tag] : [])).size,
         firstPassTime: reads[0].clock, lastPassTime: reads.at(-1)!.clock,
         firstServerTime: reads[0].serverTime, lastServerTime: reads.at(-1)!.serverTime,
         medianElapsedSec: s.medianElapsedSec, guessedSplit: mapping?.name,
@@ -135,7 +136,7 @@ export const runStartDiscover = async (
 
     if (opts.asJson) emit({ kind: "summary", ...summary });
     else {
-      log(`Matched ${result.cohortTags.length} start tags; ${result.stations.length} station(s).`);
+      log(`Watching ${result.knownTags} known tags; matched ${result.cohortTags.length} known/start tags; ${result.stations.length} station(s).`);
       log("SERIAL     | CODE | ROLE   | EVIDENCE            | MATCHES | FIRST        | LAST");
       for (const s of summary.stations) {
         const evidence = s.evidence!;
@@ -147,7 +148,9 @@ export const runStartDiscover = async (
       if (scan.incomplete.length) log(`  Partial history: ${scan.incomplete.join(", ")}. Watch mode continues from its in-memory cursor; absent stations are not ruled out.`);
       if (!result.scheduledStarts) log("No usable planned start times in this startlist.");
       else if (result.ambiguousStarts) log(`${result.ambiguousStarts} simultaneous planned starts excluded from schedule matching.`);
-      if (!result.stations.length) log("No station has enough evidence yet; wait for at least five distinct starts or supply --serials / --tags.");
+      if (!result.stations.length) log(result.knownTags
+        ? "No matching reads yet; known tags can identify stations at the first intermediate or finish. Continue watching or restrict the scan with --serials."
+        : "No station has enough evidence yet; supply known --tags or wait for at least five distinct individual starts.");
       if (result.stations.length) {
         if (!opts.attach && !opts.ingest && !opts.poll) {
           log("Discovery only: no stations or timing data saved to the race.");

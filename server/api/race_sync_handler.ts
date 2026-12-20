@@ -12,6 +12,7 @@ import {
   timingSafeEqualStr,
 } from "./auth.ts";
 import { invalidateDualChunkCache } from "./signal_chunks_handler.ts";
+import type { RaceTimingLock } from "./race_timing_lock.ts";
 
 const hasValidPollSecret = (c: Context, pollSecret?: string): boolean => {
   const configured = pollSecret?.trim();
@@ -37,6 +38,7 @@ export const createRaceSyncHandler = (
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
   transport?: EmitTransport,
+  withRaceLock: RaceTimingLock = (_raceId, work) => work(),
 ) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
@@ -63,11 +65,12 @@ export const createRaceSyncHandler = (
       }
       const forcePublishAll = c.req.query("full") === "1" ||
         c.req.query("full") === "true";
-      const summary = await pollRaceTimingOnce(storage, race, {
+      const summary = await withRaceLock(race.id, () => pollRaceTimingOnce(storage, race, {
         r2,
         forcePublishAll,
         transport,
-      });
+        maxPages: 1,
+      }));
       invalidateDualChunkCache(storage, race.id);
       return c.json({
         ok: true,
@@ -83,11 +86,12 @@ export const createRaceSyncHandler = (
     }
     const forcePublishAll = c.req.query("full") === "1" ||
       c.req.query("full") === "true";
-    const summary = await pollRaceTimingOnce(storage, race, {
+    const summary = await withRaceLock(race.id, () => pollRaceTimingOnce(storage, race, {
       r2,
       forcePublishAll,
       transport,
-    });
+      maxPages: 1,
+    }));
     invalidateDualChunkCache(storage, race.id);
     return c.json({
       ok: true,

@@ -56,7 +56,8 @@ startlist's emiTag numbers (or explicit --tags) to discover active Emit station
 serials (Y) and post codes (C), guess split-point assignments, and optionally
 ingest passes from BOTH HTML (emittiming.cloudapp.net) and the Emit API
 (api.emit.se) in real time. With an incomplete tag list, also use planned starts:
-probe advertised stations, match at least five distinct starts within +/-3s
+probe advertised stations using known tags at any race station, including
+mass-start races with no start reader. Also match at least five distinct starts within +/-3s
 (75% agreement), then trace shared tags in the same reset cycle. No athlete tag
 assignments are made. Start discovery uses the race date; advertised stations
 are scanned every 30s, with --poll updating matched stations at --interval.
@@ -361,6 +362,7 @@ export interface EmitDiscoverSummary {
   apiPolledSerials: number[];
   stations: DiscoveredStation[];
   startDiscovery?: {
+    knownTags: number;
     scheduledStarts: number; ambiguousStarts: number; scannedStations: number;
     incompleteStations: number[]; errors: string[];
     candidates: { serial: number; matches: number; considered: number; reason: string }[];

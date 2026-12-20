@@ -396,7 +396,7 @@ describe("Race Setup Gate 2 Empirical Regression Suite", () => {
     assert.equal(clearedJson.race.timing, undefined);
   });
 
-  it("updates RaceStateMachine in-place: upcoming -> live triggers fetchers and recomputes results with new groups & resolution", async () => {
+  it("updates RaceStateMachine in-place: upcoming -> live triggers fetchers and recomputes results with new groups & resolution", async (t) => {
     const race = makeSeedRace("race_machine_reg", "upcoming");
     const baseZdt = Temporal.ZonedDateTime.from("2026-12-17T10:00:00+01:00[Europe/Oslo]");
     race.groups = [
@@ -424,16 +424,18 @@ describe("Race Setup Gate 2 Empirical Regression Suite", () => {
     ];
 
     const machine = new RaceStateMachine(race, starters);
+    t.after(() => machine.stop());
+    let manifestStatus = "upcoming";
     let manifestCalls = 0;
     machine.start({
       fetchChunkManifest: async () => {
         manifestCalls++;
-        return { raceId: race.id, status: "live", chunks: [] };
+        return { raceId: race.id, status: manifestStatus, chunks: [] };
       },
     });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(machine.phase, "upcoming");
-    assert.equal(manifestCalls, 0);
+    assert.equal(manifestCalls, 1);
 
     machine.applySignalEvents([
       {
@@ -482,12 +484,13 @@ describe("Race Setup Gate 2 Empirical Regression Suite", () => {
       ],
     };
 
+    manifestStatus = "live";
     machine.updateRace(liveRace);
     await new Promise((r) => setTimeout(r, 30));
     machine.stop();
 
     assert.equal(machine.phase, "live");
-    assert.equal(manifestCalls, 1);
+    assert.equal(manifestCalls, 2);
     const after = machine.getAthleteResult("ath-1");
     assert.equal(after?.passes.length, 1);
     assert.equal(

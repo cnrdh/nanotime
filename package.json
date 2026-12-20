@@ -28,7 +28,7 @@
     "r2:seed": "node server/cli/seed_r2.ts",
     "nt": "node server/cli/nt.ts",
     "poll": "npm --workspace server run poll --",
-    "poll:remote": "node --env-file-if-exists=.env server/cli/trigger_remote_poll.ts",
+    "poll:remote": "node --env-file-if-exists=.env server/cli/emit_relay.ts",
     "verify": "npm --workspace server run verify --",
     "flag": "npm --workspace server run flag --",
     "preview": "npm run build && node --env-file-if-exists=.env server/cli/dev.ts --preview"

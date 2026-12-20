@@ -10,7 +10,7 @@ import {
   meetsLogLevel,
   resolveRaceWindowNs,
 } from "./debug_classify.ts";
-import { RaceStateMachine } from "./race_machine.ts";
+import { RaceStateMachine, type RaceMachineFetchers, type RacePhase } from "./race_machine.ts";
 
 const zdtNs = (iso: string): bigint =>
   Temporal.ZonedDateTime.from(iso).epochNanoseconds;
@@ -82,6 +82,65 @@ const makeStarters = (): Starter[] => [
     startplanned: "11:08:30",
   },
 ];
+
+describe("pre-race loading", () => {
+  it("retries failed initial chunks instead of declaring an upcoming race hydrated", async () => {
+    const machine = new RaceStateMachine(makeRace(), makeStarters());
+    machine.phase = "upcoming";
+    let body: string | null = null;
+    const fetchers: RaceMachineFetchers = {
+      fetchChunkManifest: async () => ({ raceId: machine.race.id, status: "upcoming",
+        chunks: [{ seq: 1, name: "000001-before-start.ndjson", lines: 1 }] }),
+      fetchSignalChunk: async () => body,
+    };
+    assert.equal(await machine.syncOnce(fetchers), 0);
+    assert.equal(machine.hydrated, false);
+    assert.equal(machine.connected, false);
+    body = JSON.stringify({ v: 0, id: "tag-before-start", op: "tag", src: "operator",
+      ns: "1790000000000000000", athleteId: "ath-3", add: ["0xBEEF"] }) + "\n";
+    assert.equal(await machine.syncOnce(fetchers), 1);
+    assert.equal(machine.hydrated, true);
+    assert.equal(machine.connected, true);
+    assert.deepEqual(machine.getAthlete("ath-3")?.tags, ["0xBEEF"]);
+  });
+
+  it("polls upcoming races slowly, switches to live polling, and stops after completion", async (t) => {
+    // Node 26's options form is newer than the repository's Node typings.
+    Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
+    const machine = new RaceStateMachine(makeRace(), makeStarters());
+    machine.phase = "upcoming";
+    let phase: RacePhase = "upcoming";
+    let requests = 0;
+    const fetchers: RaceMachineFetchers = {
+      fetchChunkManifest: async () => { requests++; return { raceId: machine.race.id, status: phase, chunks: [] }; },
+    };
+    const settled = () => new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      machine.start(fetchers);
+      await settled();
+      assert.equal(requests, 1);
+      t.mock.timers.tick(29_999);
+      await settled();
+      assert.equal(requests, 1);
+      t.mock.timers.tick(1);
+      await settled();
+      assert.equal(requests, 2);
+      phase = "live";
+      t.mock.timers.tick(30_000);
+      await settled();
+      assert.equal(requests, 3);
+      assert.equal(machine.phase, "live");
+      phase = "completed";
+      t.mock.timers.tick(3_000);
+      await settled();
+      assert.equal(requests, 4);
+      assert.equal(machine.phase, "completed");
+      t.mock.timers.tick(60_000);
+      await settled();
+      assert.equal(requests, 4);
+    } finally { machine.stop(); }
+  });
+});
 
 describe("RaceStateMachine C2 unified results & event replay", () => {
   it("matches server buildRaceTimesNdjson 100% when replaying signal/*.ndjson chunks", async () => {

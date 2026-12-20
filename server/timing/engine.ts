@@ -699,23 +699,10 @@ export const isSignalWithinRaceDates = (
   }
 };
 
-export const processIncidentIntoSignals = async ({
-  race,
-  incident,
-  storage,
-  bus,
-  tagBearers,
-  deferRecompute = false,
-}: {
-  race: Race;
-  incident: Pick<EmitIncident, "OriginalMessage"> | EmitIncidentRecord;
-  storage: StorageBackend;
-  bus?: LiveEventBus;
-  tagBearers?: TagBearerLookup;
-  /** Batch callers recompute once after ingesting a page/sweep. */
-  deferRecompute?: boolean;
-}): Promise<ProcessIncidentOutcome> => {
-  race = await storage.getRace(race.id) ?? race;
+const decodeIncidentSignal = (
+  race: Race,
+  incident: Pick<EmitIncident, "OriginalMessage"> | EmitIncidentRecord,
+) => {
   const originalMessage = "OriginalMessage" in incident
     ? incident.OriginalMessage
     : incident.originalMessage;
@@ -742,15 +729,74 @@ export const processIncidentIntoSignals = async ({
       serverTimeStamp,
     );
     if (fallbackNs !== null && isSignalWithinRaceDates(race, fallbackNs)) {
-      return { kind: "raw", inserted: false };
+      return { kind: "raw" as const };
     }
-    return { kind: "ignored", inserted: false };
+    return { kind: "ignored" as const };
   }
 
   if (!isSignalWithinRaceDates(race, parsed.ns)) {
-    return { kind: "ignored", inserted: false };
+    return { kind: "ignored" as const };
   }
 
+  return { kind: "signal" as const, signal: parsed, emit };
+};
+
+/** Persist a page without per-incident queries or recomputing results. */
+export const processIncidentsIntoSignals = async (
+  race: Race, incidents: EmitIncident[], storage: StorageBackend,
+): Promise<ProcessIncidentOutcome[]> => {
+  const decoded = incidents.map(incident => decodeIncidentSignal(race, incident));
+  const tags: (TimeSignal & { raceId: string })[] = [];
+  const gates: (GateSignal & { raceId: string })[] = [];
+  for (const value of decoded) {
+    if (value.kind !== "signal") continue;
+    const signal = { ...value.signal, raceId: race.id };
+    if ("tag" in signal) tags.push(signal); else gates.push(signal);
+  }
+  const tagResults = storage.saveRaceTagSignals
+    ? await storage.saveRaceTagSignals(tags)
+    : await saveSequentially(tags, signal => storage.saveRaceTagSignal(signal));
+  const gateResults = storage.saveRaceGateSignals
+    ? await storage.saveRaceGateSignals(gates)
+    : await saveSequentially(gates, signal => storage.saveRaceGateSignal(signal));
+  let tagIndex = 0, gateIndex = 0;
+  return decoded.map(value => {
+    if (value.kind !== "signal") return { kind: value.kind, inserted: false };
+    if ("tag" in value.signal) {
+      const i = tagIndex++;
+      return { kind: "tag", inserted: tagResults[i].inserted, signal: tags[i], results: [], liveEvents: [] };
+    }
+    const i = gateIndex++;
+    return { kind: "gate", inserted: gateResults[i].inserted, signal: gates[i] };
+  });
+};
+
+const saveSequentially = async <T, R>(items: T[], save: (item: T) => Promise<R>): Promise<R[]> => {
+  const results: R[] = [];
+  for (const item of items) results.push(await save(item));
+  return results;
+};
+
+export const processIncidentIntoSignals = async ({
+  race,
+  incident,
+  storage,
+  bus,
+  tagBearers,
+  deferRecompute = false,
+}: {
+  race: Race;
+  incident: Pick<EmitIncident, "OriginalMessage"> | EmitIncidentRecord;
+  storage: StorageBackend;
+  bus?: LiveEventBus;
+  tagBearers?: TagBearerLookup;
+  /** Batch callers recompute once after ingesting a page/sweep. */
+  deferRecompute?: boolean;
+}): Promise<ProcessIncidentOutcome> => {
+  race = await storage.getRace(race.id) ?? race;
+  const decoded = decodeIncidentSignal(race, incident);
+  if (decoded.kind !== "signal") return { kind: decoded.kind, inserted: false };
+  const { signal: parsed, emit } = decoded;
   if ("tag" in parsed) {
     const tagSignal: TimeSignal & { raceId: string } = {
       ...parsed,
@@ -875,9 +921,10 @@ export const recomputeRaceResults = async (
   for (const athlete of targets) {
     const result = reduced.resultsByAthleteId.get(athlete.id);
     if (!result) continue;
-    await storage.saveRaceResult(result);
     results.push(result);
   }
+  if (storage.saveRaceResults) await storage.saveRaceResults(results);
+  else for (const result of results) await storage.saveRaceResult(result);
 
   return results;
 };

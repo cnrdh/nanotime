@@ -350,6 +350,27 @@ export class D1Storage implements StorageBackend {
     this.#batchChunkSize = Math.max(1, opts.batchChunkSize ?? 50);
   }
 
+  async #saveBatch(
+    statements: D1PreparedStatementLike[],
+    raceIds?: string[],
+  ): Promise<{ inserted: boolean }[]> {
+    const inserted: { inserted: boolean }[] = [];
+    for (let offset = 0; offset < statements.length; offset += this.#batchChunkSize) {
+      const chunk = statements.slice(offset, offset + this.#batchChunkSize);
+      const batch = raceIds ? chunk.flatMap((statement, i) => [statement,
+        this.#db.prepare(`INSERT INTO race_signal_cursors (race_id, cursor)
+          SELECT ?, 1 WHERE changes() > 0
+          ON CONFLICT(race_id) DO UPDATE SET cursor = cursor + 1`)
+          .bind(raceIds[offset + i]),
+      ]) : chunk;
+      const results = await this.#db.batch(batch);
+      for (let i = 0; i < chunk.length; i++) {
+        inserted.push({ inserted: Number(results[i * (raceIds ? 2 : 1)].meta?.changes ?? 0) > 0 });
+      }
+    }
+    return inserted;
+  }
+
   async #bumpCursor(raceId: string): Promise<void> {
     await this.#db
       .prepare(
@@ -498,6 +519,14 @@ export class D1Storage implements StorageBackend {
   }
 
   async saveIncident(incident: EmitIncident): Promise<{ inserted: boolean }> {
+    return (await this.saveIncidents([incident]))[0];
+  }
+
+  async saveIncidents(incidents: (EmitIncident)[]): Promise<{ inserted: boolean }[]> {
+    return this.#saveBatch(incidents.map(x => this.#incidentStatement(x)));
+  }
+
+  #incidentStatement(incident: EmitIncident): D1PreparedStatementLike {
     const { year, month, day } = parseServerDateParts(incident.ServerTimeStamp);
     const norm = normalizeIncidentRecord(incident.OriginalMessage, {
       unitId: incident.UnitId,
@@ -512,7 +541,7 @@ export class D1Storage implements StorageBackend {
       incidentTimeStamp: incident.IncidentTimeStamp,
       transponderNumber: incident.TransponderNumber,
     });
-    const res = await this.#db
+    return this.#db
       .prepare(
         `INSERT OR IGNORE INTO incidents (
           unit_id, year, month, day, id, incident_number, post_code,
@@ -533,9 +562,7 @@ export class D1Storage implements StorageBackend {
         norm.serverTimeStamp,
         norm.incidentTimeStamp ?? null,
         norm.transponderNumber ?? null,
-      )
-      .run();
-    return { inserted: Number(res.meta?.changes ?? 0) > 0 };
+      );
   }
 
   async hasIncident(
@@ -673,10 +700,16 @@ export class D1Storage implements StorageBackend {
       .run();
   }
 
-  async saveRaceTagSignal(
-    signal: TimeSignal & { raceId: string },
-  ): Promise<{ inserted: boolean }> {
-    const res = await this.#db
+  async saveRaceTagSignal(signal: TimeSignal & { raceId: string }): Promise<{ inserted: boolean }> {
+    return (await this.saveRaceTagSignals([signal]))[0];
+  }
+
+  async saveRaceTagSignals(signals: (TimeSignal & { raceId: string })[]): Promise<{ inserted: boolean }[]> {
+    return this.#saveBatch(signals.map(x => this.#tagStatement(x)), signals.map(x => x.raceId));
+  }
+
+  #tagStatement(signal: TimeSignal & { raceId: string }): D1PreparedStatementLike {
+    return this.#db
       .prepare(
         `INSERT OR IGNORE INTO race_tag_signals (
           race_id, tag, timer, seq, ns, id, code, elapsed_ns
@@ -691,13 +724,7 @@ export class D1Storage implements StorageBackend {
         signal.id ?? null,
         signal.code ?? null,
         signal.elapsedNs?.toString() ?? null,
-      )
-      .run();
-    const inserted = Number(res.meta?.changes ?? 0) > 0;
-    if (inserted) {
-      await this.#bumpCursor(signal.raceId);
-    }
-    return { inserted };
+      );
   }
 
   async listRaceTagSignals(raceId: string, tag?: string): Promise<TimeSignal[]> {
@@ -762,10 +789,16 @@ export class D1Storage implements StorageBackend {
     return signals;
   }
 
-  async saveRaceGateSignal(
-    signal: GateSignal & { raceId: string },
-  ): Promise<{ inserted: boolean }> {
-    const res = await this.#db
+  async saveRaceGateSignal(signal: GateSignal & { raceId: string }): Promise<{ inserted: boolean }> {
+    return (await this.saveRaceGateSignals([signal]))[0];
+  }
+
+  async saveRaceGateSignals(signals: (GateSignal & { raceId: string })[]): Promise<{ inserted: boolean }[]> {
+    return this.#saveBatch(signals.map(x => this.#gateStatement(x)), signals.map(x => x.raceId));
+  }
+
+  #gateStatement(signal: GateSignal & { raceId: string }): D1PreparedStatementLike {
+    return this.#db
       .prepare(
         `INSERT OR IGNORE INTO race_gate_signals (
           race_id, timer, id, prefix_0, prefix_1, ns, code, seq,
@@ -785,13 +818,7 @@ export class D1Storage implements StorageBackend {
         signal.deviationNs !== undefined
           ? BigInt(signal.deviationNs).toString()
           : null,
-      )
-      .run();
-    const inserted = Number(res.meta?.changes ?? 0) > 0;
-    if (inserted) {
-      await this.#bumpCursor(signal.raceId);
-    }
-    return { inserted };
+      );
   }
 
   async listRaceGateSignals(raceId: string): Promise<GateSignal[]> {
@@ -863,14 +890,15 @@ export class D1Storage implements StorageBackend {
   }
 
   async saveRaceResult(result: RaceResultRecord): Promise<void> {
-    const data = stringifyWithBigInt(normalizeRaceResult(result));
-    await this.#db
-      .prepare(
-        `INSERT INTO race_results (race_id, athlete_id, data) VALUES (?, ?, ?)
-         ON CONFLICT(race_id, athlete_id) DO UPDATE SET data = excluded.data`,
-      )
-      .bind(result.raceId, result.athleteId, data)
-      .run();
+    await this.saveRaceResults([result]);
+  }
+
+  async saveRaceResults(results: RaceResultRecord[]): Promise<void> {
+    await this.#saveBatch(results.map(result => this.#db.prepare(
+      `INSERT INTO race_results (race_id, athlete_id, data) VALUES (?, ?, ?)
+       ON CONFLICT(race_id, athlete_id) DO UPDATE SET data = excluded.data
+       WHERE race_results.data <> excluded.data`,
+    ).bind(result.raceId, result.athleteId, stringifyWithBigInt(normalizeRaceResult(result)))));
   }
 
   async listRaceResults(raceId: string): Promise<RaceResultRecord[]> {

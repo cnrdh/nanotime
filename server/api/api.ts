@@ -15,6 +15,7 @@ import {
 import { createRaceEmitsHandler } from "./race_emits_handler.ts";
 import { createRaceSetupHandler } from "./race_setup_handler.ts";
 import { createRaceSyncHandler } from "./race_sync_handler.ts";
+import type { RaceTimingLock } from "./race_timing_lock.ts";
 import {
   createAddRaceAthletesHandler,
   createDeleteRaceAthleteHandler,
@@ -44,6 +45,7 @@ export const createNanotimeApi = (
   bus: LiveEventBus = new LiveEventBus(),
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
+  raceTimingLock?: RaceTimingLock,
 ) => {
   return new Hono()
     .use("/*", cors())
@@ -56,7 +58,7 @@ export const createNanotimeApi = (
     .get("/race/:id/chunks", createSignalChunksHandler(storage, authConfig))
     .get("/race/:id/signal/:name", createSignalChunkNdjsonHandler(storage, authConfig))
     .get("/race/:id/raw/emit/:name", createRawEmitChunkTextHandler(storage, authConfig))
-    .post("/race/:id/sync", createRaceSyncHandler(storage, authConfig, r2))
+    .post("/race/:id/sync", createRaceSyncHandler(storage, authConfig, r2, undefined, raceTimingLock))
     .post("/race/:id/signal", createAppendSignalEventHandler(storage, authConfig, r2))
     .post("/race/:id/athletes", createAddRaceAthletesHandler(storage, authConfig, r2))
     .patch(

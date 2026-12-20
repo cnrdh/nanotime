@@ -1065,6 +1065,15 @@ t0-header {
 
 /* Live rows respond to their list width, including narrow split-screen panes. */
 .t0-live-list { container-type: inline-size; container-name: live-list; }
+.t0-live-card,
+t0-live .t0-live-compact tbody tr.t0-table-row td {
+  transition: background-color 800ms ease-out;
+}
+.t0-live-card.t0-live-row-new,
+t0-live .t0-live-compact tbody tr.t0-table-row.t0-live-row-new td {
+  background-color: var(--live-highlight-background);
+  transition-duration: 0s;
+}
 .t0-athlete-card.t0-live-card {
   grid-template-columns: 3ch minmax(0, 1fr) auto;
   grid-template-areas: "rank name elapsed" "rank meta details";
