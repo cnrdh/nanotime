@@ -1352,10 +1352,6 @@ const raceHeader = ({
       </div>
       <div class="t0-race-title-line">
         <div class="t0-race-title-group">
-          <h1 class="text-base sm:text-lg font-semibold"
-            style="letter-spacing: -0.015em; line-height: 1.3; margin: 0; min-width: 0;">
-            ${race?.name}
-          </h1>
           ${isPrivate
             ? html`
               <span
@@ -1368,6 +1364,10 @@ const raceHeader = ({
               </span>
             `
             : null}
+          <h1 class="text-base sm:text-lg font-semibold"
+            style="letter-spacing: -0.015em; line-height: 1.3; margin: 0; min-width: 0;">
+            ${race?.name}
+          </h1>
         </div>
         ${showTimingButton
           ? html`

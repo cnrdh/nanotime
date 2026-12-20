@@ -560,12 +560,26 @@ const raceRow = ({ race, lang }: { race: Race; lang: string }) => {
       class="t0-home-row ${status === "ongoing" ? "t0-home-row-live" : ""}"
     >
       <div class="t0-card-body">
-        <h2
-          class="text-base sm:text-lg font-semibold"
-          style="letter-spacing: -0.015em; line-height: 1.3; margin: 0;"
-        >
-          ${race.name}
-        </h2>
+        <div class="t0-race-title-group">
+          ${race.public === false
+            ? html`
+              <span
+                class="t0-private-indicator"
+                role="img"
+                aria-label="${t("home.private", lang)}"
+                title="${t("home.private", lang)}"
+              >
+                ${t0Icon("lock")}
+              </span>
+            `
+            : null}
+          <h2
+            class="text-base sm:text-lg font-semibold"
+            style="letter-spacing: -0.015em; line-height: 1.3; margin: 0; min-width: 0;"
+          >
+            ${race.name}
+          </h2>
+        </div>
 
         ${venue || country
           ? html`
@@ -583,18 +597,7 @@ const raceRow = ({ race, lang }: { race: Race; lang: string }) => {
         <span class="t0-date-short text-xs sm:text-sm" style="color: var(--muted-foreground); font-variant-numeric: tabular-nums;">
           ${shortDate} ${year}
         </span>
-        ${race.public === false
-          ? html`
-            <span
-              class="t0-private-indicator"
-              role="img"
-              aria-label="${t("home.private", lang)}"
-              title="${t("home.private", lang)}"
-            >
-              ${t0Icon("lock")}
-            </span>
-          `
-          : statusLabel(status, lang)}
+        ${statusLabel(status, lang)}
       </div>
     </a>
   `;
