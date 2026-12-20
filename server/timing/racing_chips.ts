@@ -435,10 +435,16 @@ export function groupRacingChips(rows: RacingChipCandidate[], fingerprintMs = 50
 }
 
 /** Replay all eligible placeholders together, so they cannot independently steal one finish pulse. */
-export function projectRacingChips(race: Race, state: ReducedRaceState, rows: RacingChipCandidate[]): ReducedRaceState {
+export function projectRacingChips(
+  race: Race,
+  state: ReducedRaceState,
+  rows: RacingChipCandidate[],
+  initialStarters?: readonly Starter[],
+): ReducedRaceState {
   const eligible = rows.filter(r => r.status === "ready");
   if (!eligible.length) return state;
-  const projected = reduceRaceState({ race, initialStarters: [...state.athletes, ...eligible.map(r => placeholderFor(race, r))],
+  const baseStarters = initialStarters ?? state.athletes;
+  const projected = reduceRaceState({ race, initialStarters: [...baseStarters, ...eligible.map(r => placeholderFor(race, r))],
     events: [...state.signalLog, ...eligible.map(placeholderStart)], includeLiveEvents: false });
   const changed = state.athletes.filter(a => {
     const before = state.resultsByAthleteId.get(a.id)!, after = projected.resultsByAthleteId.get(a.id)!;

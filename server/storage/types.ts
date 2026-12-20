@@ -147,6 +147,14 @@ export interface StorageBackend {
     signalId: string,
     match: { athleteId: string; deviationNs: bigint } | null,
   ): Promise<void>;
+  updateRaceGateSignalMatches?(
+    raceId: string,
+    updates: Array<{
+      timer: string;
+      signalId: string;
+      match: { athleteId: string; deviationNs: bigint } | null;
+    }>,
+  ): Promise<void>;
 
   // Results & Watch
   saveRaceResult(result: RaceResultRecord): Promise<void>;
@@ -169,6 +177,7 @@ export interface StorageBackend {
 
   // Immutable operator/camera/manual/external events (blame + replay)
   saveRaceEvent(raceId: string, event: RaceSignalEvent): Promise<{ inserted: boolean }>;
+  saveRaceEvents?(raceId: string, events: RaceSignalEvent[]): Promise<{ inserted: boolean }[]>;
   listRaceEvents(raceId: string): Promise<RaceSignalEvent[]>;
 
   // Lifecycle

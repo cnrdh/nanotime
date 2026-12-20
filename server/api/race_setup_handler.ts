@@ -1307,7 +1307,7 @@ export const createRaceSetupHandler = (
           persistManifest: idealSignalRebuild,
         });
       } else if (wasPublic) {
-        await deleteRaceSnapshots(updated.id, r2);
+        await deleteRaceSnapshots(updated.id, r2, storage);
       }
     }
 

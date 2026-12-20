@@ -363,4 +363,39 @@ describe("Emit TOP-N Leading ID Gap Pagination & Bisection (M3)", () => {
     assert.ok(fetchCount <= 5, `Expected bounded fetches, got ${fetchCount}`);
     assert.equal(stats.incidentsInserted, 4);
   });
+
+  it("detects same-day receiver reboot M-reset gaps and filters incidents before from date", async () => {
+    const serial = 876200564;
+    // Same day, receiver rebooted between Id 1001 (M=2) and Id 2000 (M=1)
+    const run1a = makePort(1000, 1, "2026-12-20", "09:00:01.000", "0-1", serial);
+    const run1b = makePort(1001, 2, "2026-12-20", "09:00:02.000", "0-1", serial);
+    const run2a = makePort(2000, 1, "2026-12-20", "10:00:01.000", "0-1", serial);
+    const run2b = makePort(2001, 2, "2026-12-20", "10:00:02.000", "0-1", serial);
+    assert.deepEqual(findPortMessageIdGaps([run1a, run2a, run1b, run2b], 4), [
+      { minId: 1002, maxId: 1999 },
+    ]);
+
+    // Incidents before `from` date must be filtered out instead of saved/poisoning outbox
+    const storage = new InMemoryStorage();
+    const prevDay = makeTagPass(10, 1, "2026-12-19", "23:59:59.000", 50, serial);
+    const raceDay = makeTagPass(11, 2, "2026-12-20", "09:05:00.000", 51, serial);
+    const nextUrl = `https://api.emit.se/v1/incidents/${serial}?MinDate=20261220000000&f=done`;
+    const stats = await pollEmitIncidents({
+      serial,
+      storage,
+      transport: {
+        async fetchPage(url) {
+          return makePage(url.includes("f=done") ? [] : [prevDay, raceDay], nextUrl, "done", serial);
+        },
+      },
+      from: "2026-12-20",
+      maxDate: "2026-12-20",
+      once: true,
+      continuationOnly: true,
+    });
+    assert.equal(stats.incidentsSeen, 1);
+    assert.equal(stats.incidentsInserted, 1);
+    assert.equal((await storage.listIncidentsOfDay({ serial, year: 2026, month: 12, day: 19 })).length, 0);
+    assert.equal((await storage.listIncidentsOfDay({ serial, year: 2026, month: 12, day: 20 })).length, 1);
+  });
 });

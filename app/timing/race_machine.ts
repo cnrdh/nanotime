@@ -92,8 +92,19 @@ export interface AthleteAuditEntry {
   voided: boolean;
 }
 
+const normalizeClientStarter = (a: Starter): Starter => {
+  const copy: Starter = { ...a, tags: [...(a.tags ?? [])] };
+  if (copy.start !== undefined && copy.start !== null && typeof copy.start !== "bigint") {
+    try { copy.start = BigInt(copy.start); } catch { delete copy.start; }
+  }
+  if (copy.finish !== undefined && copy.finish !== null && typeof copy.finish !== "bigint") {
+    try { copy.finish = BigInt(copy.finish); } catch { delete copy.finish; }
+  }
+  return copy;
+};
+
 export interface ChunkManifestResponse {
-  competitionConfig?: Pick<Race, "competition" | "startType" | "runs" | "sprint">;
+  competitionConfig?: Pick<Race, "competition" | "startType" | "runs" | "sprint" | "timing">;
   raceId: string;
   status: RacePhase;
   chunks: SignalChunk[];
@@ -198,10 +209,7 @@ export class RaceStateMachine {
     this.#hasSignalChunks = Array.isArray(race.signalChunks) &&
       race.signalChunks.length > 0;
     // Deep-copy once so initial starter snapshots remain strictly immutable across replays
-    this.#initialStarters = athletes.map((a) => ({
-      ...a,
-      tags: [...(a.tags ?? [])],
-    }));
+    this.#initialStarters = athletes.map(normalizeClientStarter);
   }
 
   #getReduced(): ReducedRaceState {
@@ -558,9 +566,28 @@ export class RaceStateMachine {
 
   #applyCompetitionConfig(config: ChunkManifestResponse["competitionConfig"]): void {
     if (!config) return;
-    const { competition, startType, runs, sprint } = this.race;
-    if (JSON.stringify({ competition: competition ?? "standard", startType, runs, sprint }) === JSON.stringify(config)) return;
-    this.updateRace({ ...this.race, competition: undefined, startType: undefined, runs: undefined, sprint: undefined, ...config });
+    const { competition, startType, runs, sprint, timing } = this.race;
+    const nextConfig = {
+      competition: config.competition ?? "standard",
+      startType: config.startType,
+      runs: config.runs,
+      sprint: config.sprint,
+      timing: config.timing !== undefined ? config.timing : timing,
+    };
+    if (
+      JSON.stringify({ competition: competition ?? "standard", startType, runs, sprint, timing }) ===
+        JSON.stringify(nextConfig)
+    ) {
+      return;
+    }
+    this.updateRace({
+      ...this.race,
+      competition: undefined,
+      startType: undefined,
+      runs: undefined,
+      sprint: undefined,
+      ...nextConfig,
+    });
   }
 
   /** Update race metadata in place without tearing down live polling or subscribers. */
@@ -579,7 +606,7 @@ export class RaceStateMachine {
     const becameActiveOrLive =
       (prevPhase === "upcoming" && this.phase !== "upcoming") ||
       (prevPhase !== "live" && this.phase === "live");
-    if (becameActiveOrLive && this.#fetchers) {
+    if (becameActiveOrLive && this.#fetchers && !this.#inFlight) {
       this.hydrated = false;
       this.start(this.#fetchers);
     }
@@ -657,10 +684,7 @@ export class RaceStateMachine {
 
   /** Replace the baseline startlist in place and recompute derived views. */
   updateInitialStarters(starters: Starter[]): void {
-    this.#initialStarters = starters.map((a) => ({
-      ...a,
-      tags: [...(a.tags ?? [])],
-    }));
+    this.#initialStarters = starters.map(normalizeClientStarter);
     this.#reduced = null;
     this.#reducedVersion = -1;
     this.#resultsCacheVersion = -1;
@@ -921,9 +945,11 @@ export class RaceStateMachine {
         }
         return 0;
       } finally {
-        this.#inFlight = false;
-        this.#inFlightPromise = null;
-        if (this.#abort === ac) this.#abort = null;
+        if (this.#abort === ac) {
+          this.#inFlight = false;
+          this.#inFlightPromise = null;
+          this.#abort = null;
+        }
       }
     };
 
@@ -1019,9 +1045,11 @@ export class RaceStateMachine {
         }
         return 0;
       } finally {
-        this.#inFlight = false;
-        this.#inFlightPromise = null;
-        if (this.#abort === ac) this.#abort = null;
+        if (this.#abort === ac) {
+          this.#inFlight = false;
+          this.#inFlightPromise = null;
+          this.#abort = null;
+        }
       }
     };
 

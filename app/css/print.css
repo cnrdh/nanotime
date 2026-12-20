@@ -108,8 +108,16 @@
 
   select,
   input,
-  button,
+  button:not(.t0-sprint-heat-toggle):not(.t0-sprint-name),
   dialog,
+  .t0-sprint-nav,
+  .t0-sprint-edit,
+  .t0-sprint-open,
+  .t0-sprint-chevron,
+  .t0-sprint-qualify,
+  .t0-sprint-auto,
+  .t0-sprint-order-actions,
+  .t0-sprint-start-editor,
   .t0-home-topbar,
   t0-topbar-actions,
   t0-logo,
@@ -254,9 +262,24 @@
     gap: 0.2rem 1rem;
   }
 
+  .t0-sprint-heat-toggle,
+  .t0-sprint-name {
+    border: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    font: inherit !important;
+    color: #000 !important;
+  }
+
+  .t0-sprint-heat {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
   n0-app,
   t0-race,
   t0-result,
+  t0-sprint,
   t0-startlist,
   t0-live {
     display: block !important;

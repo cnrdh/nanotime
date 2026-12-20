@@ -22,9 +22,10 @@ Options:
   --secret <token>     Bearer credential (env: NANOTIME_POLL_SECRET)
   --state <path>       Durable local queue (default: server/emit-relay.db)
   --timeout-ms <ms>    Network request timeout (default: 60000)
-  --once              Drain and stop; retry busy uploads for up to 6 minutes
-  --env <env>         production | local (local Worker at http://localhost:8787)
-  -h, --help          Show help
+  --replay             Reset local cursors and re-read from race start date
+  --once               Drain and stop; retry busy uploads for up to 6 minutes
+  --env <env>          production | local (local Worker at http://localhost:8787)
+  -h, --help           Show help
 
 Catch-up pages drain immediately. Station configuration refreshes once per minute.
 Empty Emit replies print a dot; upload failures keep their incidents on disk.
@@ -32,7 +33,7 @@ Empty Emit replies print a dot; upload failures keep their incidents on disk.
 
 export interface EmitRelayOptions {
   url: string; secret: string; raceId: string; state: string;
-  intervalMs: number; timeoutMs: number; once: boolean; help: boolean;
+  intervalMs: number; timeoutMs: number; once: boolean; replay?: boolean; help: boolean;
 }
 export function parseEmitRelayArgs(argv: string[], env: Record<string, string | undefined> = process.env): EmitRelayOptions {
   let envSel: CliEnv | undefined;
@@ -42,24 +43,45 @@ export function parseEmitRelayArgs(argv: string[], env: Record<string, string | 
     secret: env.NANOTIME_POLL_SECRET?.trim() || "", raceId: env.POLL_RACE_ID?.trim() || "",
     state: resolve(REPO_ROOT, "server/emit-relay.db"),
     intervalMs: env.POLL_INTERVAL_MS?.trim() ? parsePollIntervalMs(env.POLL_INTERVAL_MS) : DEFAULT_POLL_INTERVAL_MS,
-    timeoutMs: 60_000, once: false, help: false,
+    timeoutMs: 60_000, once: false, replay: false, help: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i], match = matchEnvArg(argv, i);
     if (match) { envSel = applyEnvSelection(envSel, match.env); i += match.consumed - 1; continue; }
     if (arg === "--help" || arg === "-h") {out.help = true; return out;}
     if (arg === "--once") {out.once = true; continue;}
+    if (arg === "--replay") {out.replay = true; continue;}
     if (!arg.startsWith("-") && !out.raceId) {out.raceId = arg; continue;}
     const [key, inline] = arg.split(/=(.*)/s);
-    if (!["--url", "--secret", "--race-id", "--interval-ms", "--timeout-ms", "--state"].includes(key)) throw Error(`Unknown option: ${arg}`);
     const value = inline ?? argv[++i];
-    if (!value || value.startsWith("--")) throw Error(`Missing value for ${key}`);
-    if (key === "--url") {out.url = value; explicitUrl = true;}
-    if (key === "--secret") out.secret = value;
-    if (key === "--race-id") out.raceId = value;
-    if (key === "--state") out.state = resolve(value);
-    if (key === "--interval-ms") out.intervalMs = parsePollIntervalMs(value);
-    if (key === "--timeout-ms") out.timeoutMs = Number(value);
+    switch (key) {
+      case "--url":
+        if (!value || value.startsWith("--")) throw Error(`Missing value for ${key}`);
+        out.url = value; explicitUrl = true;
+        break;
+      case "--secret":
+        if (!value || value.startsWith("--")) throw Error(`Missing value for ${key}`);
+        out.secret = value;
+        break;
+      case "--race-id":
+        if (!value || value.startsWith("--")) throw Error(`Missing value for ${key}`);
+        out.raceId = value;
+        break;
+      case "--state":
+        if (!value || value.startsWith("--")) throw Error(`Missing value for ${key}`);
+        out.state = resolve(value);
+        break;
+      case "--interval-ms":
+        if (!value || value.startsWith("--")) throw Error(`Missing value for ${key}`);
+        out.intervalMs = parsePollIntervalMs(value);
+        break;
+      case "--timeout-ms":
+        if (!value || value.startsWith("--")) throw Error(`Missing value for ${key}`);
+        out.timeoutMs = Number(value);
+        break;
+      default:
+        throw Error(`Unknown option: ${arg}`);
+    }
   }
   if (envSel === "local" && !explicitUrl) out.url = "http://localhost:8787/api/admin/emit";
   const url = new URL(out.url);
@@ -77,31 +99,41 @@ interface RelayDeps {
   now?: () => number; sleep?: typeof sleep;
 }
 
+const PLAN_MAX_BYTES = 2 * 1024 * 1024;
+
 export async function runEmitRelay(cfg: EmitRelayOptions, deps: RelayDeps = {}): Promise<void> {
+  if (!cfg.secret.trim()) {
+    throw Error("Missing poll secret: pass --secret <token> or set NANOTIME_POLL_SECRET");
+  }
   const now = deps.now ?? Date.now;
   const waitFor = deps.sleep ?? sleep;
   const signal = deps.signal ?? new AbortController().signal;
   const output = createPollOutput(deps.log, deps.write);
   const fetcher = deps.fetch ?? fetch;
   const store = new EmitRelayStore(cfg.state, cfg.url);
-  const terminal = (e: unknown) => e instanceof RemoteRequestError && [400,401,403,404,413,415,422].includes(e.status ?? 0);
-  const request = async (url: string, init?: RequestInit) => {
+  const isAuthError = (e: unknown) => e instanceof RemoteRequestError && [401, 403].includes(e.status ?? 0);
+  const isPoisonBatchError = (e: unknown) => e instanceof RemoteRequestError && [400, 404, 413, 415, 422].includes(e.status ?? 0);
+  const terminal = (e: unknown) => isAuthError(e) || isPoisonBatchError(e);
+  const request = async (url: string, init?: RequestInit, maxBytes = 65_536) => {
     const started = now();
     const timer = setInterval(() => output.log(`${init?.method ?? "GET"} ${url}: waiting ${Math.round((now()-started)/1000)}s`), 10_000);
-    try { return await readRemoteJson(await fetcher(url, {...init, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(cfg.timeoutMs)])})); }
+    try { return await readRemoteJson(await fetcher(url, {...init, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(cfg.timeoutMs)])}), maxBytes); }
     finally { clearInterval(timer); }
   };
   const transport = deps.transport ?? new FetchEmitTransport((url, init) => fetcher(url, {
     ...init, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(cfg.timeoutMs)]),
   }));
-  const headers = {"Authorization": `Bearer ${cfg.secret}`, "Content-Type": "application/json"};
+  const authHeaders = {"Authorization": `Bearer ${cfg.secret}`};
+  const postHeaders = {"Authorization": `Bearer ${cfg.secret}`, "Content-Type": "application/json"};
   let plan: EmitRelayPlan | null = store.loadPlan();
   if (plan && cfg.raceId) plan = {...plan, races: plan.races.filter(r => r.raceId === cfg.raceId)};
   let refreshAt = 0, uploadAt = 0, failures = 0;
   let busySince: number | null = null;
+  let replayApplied = !cfg.replay;
   // Allow a five-minute abandoned server lease to expire, without waiting forever.
   const onceBusyTimeoutMs = 6 * 60_000;
   const pollAt = new Map<string, number>();
+  const stationFailures = new Map<string, number>();
   output.log(`Emit GET on this computer → POST new incidents to ${cfg.url}; interval ${cfg.intervalMs}ms; queue ${cfg.state} (${store.pending()} pending)`);
   try {
     while (!signal.aborted) {
@@ -112,8 +144,12 @@ export async function runEmitRelay(cfg: EmitRelayOptions, deps: RelayDeps = {}):
         try {
           const url = new URL(cfg.url);
           if (cfg.raceId) url.searchParams.set("raceId", cfg.raceId);
-          plan = parseRelayPlan(await request(url.href, {headers}));
+          plan = parseRelayPlan(await request(url.href, {headers: authHeaders}, PLAN_MAX_BYTES));
           store.savePlan(plan); refreshAt = now() + 60_000;
+          if (!replayApplied) {
+            store.clearCheckpoints(plan.races.map(r => raceEmitPollScope(r.raceId, r.from, r.until)));
+            replayApplied = true;
+          }
           output.log(`Configured ${plan.races.length} race(s), ${plan.races.reduce((n,r)=>n+r.serials.length,0)} station(s)`);
         } catch (error) {
           if (signal.aborted) break;
@@ -123,6 +159,9 @@ export async function runEmitRelay(cfg: EmitRelayOptions, deps: RelayDeps = {}):
         }
       }
       const stations = (plan?.races ?? []).flatMap(race => race.serials.map(serial => ({race, serial, key: raceEmitPollScope(race.raceId, race.from, race.until) + serial})));
+      const validSerialsByScope = new Map<string, Set<number>>(
+        (plan?.races ?? []).map(race => [raceEmitPollScope(race.raceId, race.from, race.until), new Set(race.serials)]),
+      );
       let emitFailed = false;
       // Bounded parallel GETs; all received pages commit to SQLite before their cursor.
       for (let i = 0; i < stations.length && !signal.aborted; i += 4) {
@@ -143,34 +182,47 @@ export async function runEmitRelay(cfg: EmitRelayOptions, deps: RelayDeps = {}):
             },
             onError: () => output.breakLine(),
           });
-          emitFailed ||= result.errors > 0;
-          pollAt.set(key, result.stoppedReason === "max_pages" ? 0 : cfg.once && !result.errors ? Infinity : now() + cfg.intervalMs);
+          if (result.errors > 0) {
+            emitFailed = true;
+            const errCount = (stationFailures.get(key) ?? 0) + 1;
+            stationFailures.set(key, errCount);
+            pollAt.set(key, now() + remoteRetryMs(cfg.intervalMs, errCount));
+          } else {
+            stationFailures.delete(key);
+            pollAt.set(key, result.stoppedReason === "max_pages" ? 0 : cfg.once ? Infinity : now() + cfg.intervalMs);
+          }
         }));
       }
       if (now() >= uploadAt) {
-        try {
-          // Yield to Emit again after at most four upload batches during catch-up.
-          for (let n = 0; n < 4 && !signal.aborted; n++) {
-            const queued = store.nextBatch();
-            if (!queued) break; // No HTTP POST at all on idle cycles.
-            const started = now();
-            output.log(`Upload ${queued.batch.raceId}: sending=${queued.batch.incidents.length} pending=${store.pending()}`);
-            const ack = parseRelayAck(await request(cfg.url, {method: "POST", headers, body: JSON.stringify(queued.batch)}), queued.batch);
+        // Yield to Emit again after at most four upload batches during catch-up.
+        for (let n = 0; n < 4 && !signal.aborted; n++) {
+          const queued = store.nextBatch(validSerialsByScope);
+          if (!queued) break; // No HTTP POST at all on idle cycles.
+          const started = now();
+          output.log(`Upload ${queued.batch.raceId}: sending=${queued.batch.incidents.length} pending=${store.pending()}`);
+          try {
+            const ack = parseRelayAck(await request(cfg.url, {method: "POST", headers: postHeaders, body: JSON.stringify(queued.batch)}), queued.batch);
             store.acknowledge(queued);
             failures = 0; uploadAt = 0; busySince = null;
             output.log(`Upload ${ack.raceId}: accepted=${ack.received} new=${ack.inserted} signals=${ack.signalsInserted} pending=${store.pending()} ${now()-started}ms`);
+          } catch (error) {
+            if (signal.aborted) break;
+            const busy = error instanceof RemoteRequestError && error.status === 409;
+            if (isAuthError(error) || (cfg.once && !busy)) throw error;
+            if (isPoisonBatchError(error)) {
+              store.quarantine(queued, String(error));
+              output.error(`Quarantined ${queued.ids.length} rejected incident(s) for ${queued.batch.raceId}: ${String(error)} (quarantined=${store.quarantined()}, pending=${store.pending()})`);
+              continue;
+            }
+            if (cfg.once && busy) {
+              busySince ??= now();
+            }
+            const wait = remoteRetryMs(cfg.intervalMs, ++failures, error instanceof RemoteRequestError ? error.retryAfterMs : 0);
+            uploadAt = now() + wait;
+            if (busy) output.log(`Upload busy: ${String(error)}; ${store.pending()} queued on disk; retry in ${wait/1000}s`);
+            else output.error(`Upload failed: ${String(error)}; ${store.pending()} queued on disk; retry in ${wait/1000}s`);
+            break;
           }
-        } catch (error) {
-          if (signal.aborted) break;
-          const busy = error instanceof RemoteRequestError && error.status === 409;
-          if (terminal(error) || (cfg.once && !busy)) throw error;
-          if (cfg.once && busy) {
-            busySince ??= now();
-          }
-          const wait = remoteRetryMs(cfg.intervalMs, ++failures, error instanceof RemoteRequestError ? error.retryAfterMs : 0);
-          uploadAt = now() + wait;
-          if (busy) output.log(`Upload busy: ${String(error)}; ${store.pending()} queued on disk; retry in ${wait/1000}s`);
-          else output.error(`Upload failed: ${String(error)}; ${store.pending()} queued on disk; retry in ${wait/1000}s`);
         }
       }
       if (cfg.once && emitFailed) throw Error(`Emit fetch failed; ${store.pending()} queued incidents retained for retry`);

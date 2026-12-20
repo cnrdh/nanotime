@@ -898,34 +898,61 @@ export const processIncidentIntoSignals = async ({
   };
 };
 
-export const recomputeRaceResults = async (
+const resultContentKey = (r: RaceResultRecord): string =>
+  JSON.stringify({ ...r, updatedAt: "" }, (_k, v) => (typeof v === "bigint" ? `${v}n` : v));
+
+export const recomputeRaceResultsWithState = async (
   race: Race,
   storage: StorageBackend,
   athleteId?: string,
-): Promise<RaceResultRecord[]> => {
+  opts: { includeLiveEvents?: boolean } = {},
+): Promise<{ results: RaceResultRecord[]; reduced: Awaited<ReturnType<typeof reduceRaceStateFromStorage>> | null }> => {
   race = await storage.getRace(race.id) ?? race;
   const athletes = await storage.listRaceAthletes(race.id);
-  if (athletes.length === 0) return [];
+  if (athletes.length === 0) return { results: [], reduced: null };
 
-  const reduced = await reduceRaceStateFromStorage(race, storage, {
-    athletes,
-    includeGates: true,
-    includeLiveEvents: false,
-  });
+  const [reduced, existingResults] = await Promise.all([
+    reduceRaceStateFromStorage(race, storage, {
+      athletes,
+      includeGates: true,
+      includeFinishPhotocells: race.competition === "ideal",
+      includeLiveEvents: opts.includeLiveEvents ?? false,
+    }),
+    storage.listRaceResults(race.id),
+  ]);
+  const existingByAthlete = new Map(existingResults.map((r) => [r.athleteId, r]));
 
   const targets = athleteId !== undefined
     ? reduced.athletes.filter((a) => a.id === athleteId)
     : reduced.athletes;
 
   const results: RaceResultRecord[] = [];
+  const changedResults: RaceResultRecord[] = [];
   for (const athlete of targets) {
     const result = reduced.resultsByAthleteId.get(athlete.id);
     if (!result) continue;
-    results.push(result);
+    const prev = existingByAthlete.get(athlete.id);
+    if (prev && resultContentKey(prev) === resultContentKey(result)) {
+      results.push(prev);
+    } else {
+      results.push(result);
+      changedResults.push(result);
+    }
   }
-  if (storage.saveRaceResults) await storage.saveRaceResults(results);
-  else for (const result of results) await storage.saveRaceResult(result);
+  if (changedResults.length > 0) {
+    if (storage.saveRaceResults) await storage.saveRaceResults(changedResults);
+    else for (const result of changedResults) await storage.saveRaceResult(result);
+  }
 
+  return { results, reduced };
+};
+
+export const recomputeRaceResults = async (
+  race: Race,
+  storage: StorageBackend,
+  athleteId?: string,
+): Promise<RaceResultRecord[]> => {
+  const { results } = await recomputeRaceResultsWithState(race, storage, athleteId);
   return results;
 };
 

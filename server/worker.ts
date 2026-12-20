@@ -1,6 +1,5 @@
 import "./helpers/temporal_polyfill.ts";
 import { type Context, Hono } from "hono";
-import { cors } from "hono/cors";
 import { createNanotimeApi } from "./api/api.ts";
 import {
   type AuthConfig,
@@ -38,7 +37,7 @@ export interface WorkerEnv {
 const isAuthorizedPollRequest = (
   request: Request,
   env: WorkerEnv,
-): { ok: true } | { ok: false; status: number; message: string } => {
+): { ok: true } | { ok: false; status: 401 | 503; message: string } => {
   const configuredSecret = env.NANOTIME_POLL_SECRET?.trim();
   if (!configuredSecret) {
     return {
@@ -82,16 +81,26 @@ export default {
       };
       const api = createNanotimeApi(storage, bus, authConfig, env.R2, createRaceTimingLock(env.DB));
       const root = new Hono();
-      root.use("/api/*", cors());
 
       // Serve per-race snapshots directly from R2 when available (0 D1 reads)
       if (env.R2) {
-        const isOperatorBypass = (c: Context): boolean => {
+        const hasSessionCookie = (c: Context): boolean =>
+          Boolean(c.req.header("cookie")?.includes("nanotime_session="));
+        const isOperatorQuery = (c: Context): boolean => {
           const op = c.req.query("operator");
           return op === "1" || op === "true";
         };
+        const rejectUnauthBypass = (c: Context): Response | null => {
+          if (env.NANOTIME_AUTH_SECRET && !hasSessionCookie(c)) {
+            return c.json({ ok: false, error: "Authentication required" }, 401);
+          }
+          return null;
+        };
         root.get("/api/race/:id/signal/:name", async (c, next) => {
-          if (isOperatorBypass(c)) return await next();
+          if (isOperatorQuery(c)) {
+            const rejected = rejectUnauthBypass(c);
+            return rejected ?? await next();
+          }
           const id = c.req.param("id");
           const name = c.req.param("name");
           if (!isValidRaceId(id) || !isValidSignalChunkName(name)) {
@@ -102,7 +111,10 @@ export default {
           return hit ?? c.json({ error: "Signal chunk not found" }, 404);
         });
         root.get("/api/race/:id/raw/emit/:name", async (c, next) => {
-          if (isOperatorBypass(c)) return await next();
+          if (isOperatorQuery(c)) {
+            const rejected = rejectUnauthBypass(c);
+            return rejected ?? await next();
+          }
           const id = c.req.param("id");
           const name = c.req.param("name");
           if (!isValidRaceId(id) || !isValidRawEmitChunkName(name)) {
@@ -127,12 +139,19 @@ export default {
         root.get("/api/times/:raceid", async (c, next) => {
           const id = c.req.param("raceid");
           if (!isValidRaceId(id)) return c.json({ error: "Invalid race ID" }, 400);
-          if (c.req.query("athlete") || isOperatorBypass(c)) return await next();
+          if (isOperatorQuery(c)) {
+            const rejected = rejectUnauthBypass(c);
+            return rejected ?? await next();
+          }
+          if (c.req.query("athlete")) return await next();
           const hit = await serveR2Snapshot(c, env.R2, id, "times");
           return hit ?? await next();
         });
         root.get("/api/live/:id/snapshot", async (c, next) => {
-          if (isOperatorBypass(c)) return await next();
+          if (isOperatorQuery(c)) {
+            const rejected = rejectUnauthBypass(c);
+            return rejected ?? await next();
+          }
           const id = c.req.param("id");
           if (!isValidRaceId(id)) return c.json({ error: "Invalid race ID" }, 400);
           const hit = await serveR2Snapshot(c, env.R2, id, "live");
@@ -140,12 +159,10 @@ export default {
         });
       }
 
-      root.use("/api/admin/emit", async (c, next) => {
-        const auth = isAuthorizedPollRequest(c.req.raw, env);
-        if (auth.ok === false) return c.json({ok: false, error: auth.message}, auth.status as 401 | 503);
-        return next();
-      });
-      root.route("/api/admin/emit", createEmitIngestApi(storage, env.DB, env.R2));
+      root.route(
+        "/api/admin/emit",
+        createEmitIngestApi(storage, env.DB, env.R2, (req) => isAuthorizedPollRequest(req, env)),
+      );
 
       root.route("/api", api);
       return await root.fetch(request, env, ctx);

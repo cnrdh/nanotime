@@ -12,7 +12,7 @@ export class RemoteRequestError extends Error {
 const oneLine = (value: string) => value.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 400);
 
 /** Never dump a Cloudflare HTML error page or an unbounded response into the terminal. */
-export const readRemoteJson = async (response: Response): Promise<unknown> => {
+export const readRemoteJson = async (response: Response, maxBytes = 65_536): Promise<unknown> => {
   const reader = response.body?.getReader();
   const decoder = new TextDecoder();
   let body = "", bytes = 0, truncated = false;
@@ -22,7 +22,7 @@ export const readRemoteJson = async (response: Response): Promise<unknown> => {
         const { done, value } = await reader.read();
         if (done) break;
         bytes += value.byteLength;
-        if (bytes > 65_536) { truncated = true; await reader.cancel(); break; }
+        if (bytes > maxBytes) { truncated = true; await reader.cancel(); break; }
         body += decoder.decode(value, { stream: true });
       }
       body += decoder.decode();

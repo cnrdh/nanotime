@@ -37,3 +37,54 @@ export function raceEmitPollScope(raceId: string, from: string, until?: string):
   return JSON.stringify(["emit-time-v1", raceId,
     /^https?:\/\//i.test(from) ? normalizeEmitTimeUrl(from) : compactEmitMinDate(from), until ?? null]);
 }
+
+interface ParsedEmitUrlCursor {
+  minDate: string;
+  hasF: boolean;
+  idMmin: number;
+  idPmin: number;
+  idRmin: number;
+}
+
+function parseUrlCursor(rawUrl: string): ParsedEmitUrlCursor | null {
+  try {
+    const u = new URL(rawUrl);
+    const minDateRaw = u.searchParams.get("MinDate") ?? "";
+    const minDate = minDateRaw ? compactEmitMinDate(minDateRaw) : "";
+    const f = u.searchParams.get("f");
+    if (!f) return { minDate, hasF: false, idMmin: 0, idPmin: 0, idRmin: 0 };
+    const decoded = atob(f.trim());
+    const params = new URLSearchParams(decoded);
+    const idMmin = Number(params.get("idMmin") ?? "");
+    const idPmin = Number(params.get("idPmin") ?? "");
+    const idRmin = Number(params.get("idRmin") ?? "0");
+    if (!Number.isSafeInteger(idMmin) || !Number.isSafeInteger(idPmin) || !Number.isSafeInteger(idRmin)) {
+      return { minDate, hasF: true, idMmin: -1, idPmin: -1, idRmin: -1 };
+    }
+    return { minDate, hasF: true, idMmin, idPmin, idRmin };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compare two Emit continuation URLs monotonically.
+ * Returns  1 if `a` is strictly ahead of `b`,
+ *         -1 if `b` is strictly ahead of `a`,
+ *          0 if equal or incomparable (e.g. non-numeric opaque `f` token or differing MinDate).
+ */
+export function compareEmitCursorUrls(a: string, b: string): -1 | 0 | 1 {
+  if (a === b) return 0;
+  const pa = parseUrlCursor(a);
+  const pb = parseUrlCursor(b);
+  if (!pa || !pb || pa.minDate !== pb.minDate) return 0;
+  if (pa.hasF && !pb.hasF) return 1;
+  if (!pa.hasF && pb.hasF) return -1;
+  if (!pa.hasF && !pb.hasF) return 0;
+  if (pa.idMmin < 0 || pb.idMmin < 0) return 0;
+  const aGeB = pa.idMmin >= pb.idMmin && pa.idPmin >= pb.idPmin && pa.idRmin >= pb.idRmin;
+  const bGeA = pb.idMmin >= pa.idMmin && pb.idPmin >= pa.idPmin && pb.idRmin >= pa.idRmin;
+  if (aGeB && !bGeA) return 1;
+  if (bGeA && !aGeB) return -1;
+  return 0;
+}

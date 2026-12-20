@@ -2,6 +2,7 @@
 import "../helpers/temporal_polyfill.ts";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isValidRaceId } from "../api/auth.ts";
 import { ndjson } from "../helpers/json.ts";
 import { runStartDiscover } from "./emit_discover_starts.ts";
 import { reduceRaceState } from "../timing/reduce_race.ts";
@@ -302,6 +303,9 @@ export const parseEmitDiscoverArgs = (argv: string[]): EmitDiscoverOpts => {
   opts.tags = [...new Set(opts.tags)];
   opts.serials = [...new Set(opts.serials)];
 
+  if (opts.raceId && !isValidRaceId(opts.raceId)) {
+    throw new Error(`Invalid race ID: ${opts.raceId}`);
+  }
   if (!opts.raceId && opts.tags.length === 0) {
     throw new Error("Provide a --race <id> and/or --tags <t1,t2,...>");
   }
@@ -783,7 +787,7 @@ export const runEmitDiscover = async (
         storage,
         transport: emitTransport,
         from, maxDate: until,
-        checkpointScope: raceEmitPollScope(currentRace.id, from, until),
+        checkpointScope: JSON.stringify(["emit-discover-v1", currentRace.id, from, until]),
         saveCheckpoint: true, resumeFromCheckpoint: true,
         timeOverlapMs: DEFAULT_EMIT_OVERLAP_MS,
         once: pollOnceOnly,

@@ -1,5 +1,7 @@
 .t0-sprint-nav {
-  display: inline-flex;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
   gap: 0.25rem;
   padding: 0.25rem;
   margin-block: 0.75rem;
@@ -9,8 +11,8 @@
   color: var(--muted-foreground);
 }
 .t0-sprint-nav-item {
-  display: inline-flex;
-  align-items: center;
+  display: inline-grid;
+  place-items: center;
   min-height: 2.75rem;
   padding: 0.5rem 1rem;
   border-radius: var(--radius-sm);
@@ -46,16 +48,14 @@ t0-sprint form button { min-height: 2.75rem; }
 .t0-sprint-identity { min-width: 0; }
 .t0-sprint-name { overflow-wrap: anywhere; text-align: start; cursor: pointer; color: inherit; }
 .t0-sprint-name:focus-visible, .t0-sprint-open:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: var(--radius-sm); }
-.t0-sprint-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.45rem; }
+.t0-sprint-meta { display: grid; grid-auto-flow: column; grid-auto-columns: max-content; justify-content: start; align-items: center; gap: 0.25rem 0.45rem; }
 .t0-sprint-rank { font-size: 0.8125rem; }
 .t0-sprint-times { display: grid; justify-items: end; gap: 0.08rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .t0-sprint-compact-wrap { min-width: 0; container-type: inline-size; }
-.t0-sprint-compact-name { display: flex; align-items: center; gap: 0.35rem; min-width: 0; font-weight: 500; }
-.t0-sprint-compact-name .t0-sprint-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.t0-sprint-compact-name .t0-bib-badge,
-.t0-sprint-compact-name .t0-tag-badge { flex: none; }
+.t0-sprint-compact-name { display: grid; grid-auto-flow: column; grid-template-columns: auto minmax(0, max-content) auto; align-items: center; justify-content: start; gap: 0.35rem; min-width: 0; font-weight: 500; }
+.t0-sprint-compact-name .t0-sprint-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t0-sprint-compact-club { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.t0-sprint-compact .t0-sprint-qualification { justify-content: end; flex-wrap: nowrap; gap: 0; }
+.t0-sprint-compact .t0-sprint-qualification { justify-content: end; gap: 0; }
 .t0-sprint-col-rank { width: 2.75rem; }
 .t0-sprint-col-club { width: 25%; }
 .t0-sprint-col-behind { width: 6.25rem; }
@@ -70,8 +70,8 @@ t0-sprint form button { min-height: 2.75rem; }
 @container (max-width: 480px) {
   .t0-sprint-compact-behind, .t0-sprint-col-behind { display: none; width: 0; }
 }
-.t0-sprint-row-actions { display: flex; align-items: center; gap: 0.25rem; }
-.t0-sprint-open { display: inline-flex; align-items: center; justify-content: center; width: 2.75rem; min-height: 2.75rem; color: var(--muted-foreground); cursor: pointer; }
+.t0-sprint-row-actions { display: grid; grid-auto-flow: column; grid-auto-columns: max-content; align-items: center; gap: 0.25rem; }
+.t0-sprint-open { display: inline-grid; place-items: center; width: 2.75rem; min-height: 2.75rem; color: var(--muted-foreground); cursor: pointer; }
 .t0-sprint-open .t0-icon { width: 1.125rem; height: 1.125rem; transform: rotate(-90deg); }
 .t0-sprint-open:hover { color: var(--foreground); }
 .t0-table.t0-sprint-compact tbody tr.t0-table-row td.t0-sprint-open-cell { padding: 0; }
@@ -84,16 +84,21 @@ t0-sprint form button { min-height: 2.75rem; }
 }
 
 .t0-sprint-heat-header {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
   align-items: center;
   gap: 0.5rem;
   min-width: 0;
 }
 .t0-sprint-clock {
-  display: inline-flex;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
   align-items: center;
   gap: 0.35rem;
-  margin-inline-start: auto;
+  justify-self: end;
 }
 .t0-sprint-edit {
   min-height: 2.75rem;
@@ -113,13 +118,17 @@ t0-sprint form button { min-height: 2.75rem; }
   outline-offset: 2px;
 }
 .t0-sprint-start-editor {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, max-content));
+  align-items: end;
+  gap: 0.5rem;
   padding-bottom: 0.5rem;
 }
 
 .t0-sprint-heat-toggle {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
   align-items: center;
-  flex: 1;
   gap: 0.5rem;
   min-width: 0;
   min-height: 2.75rem;
@@ -133,16 +142,17 @@ t0-sprint form button { min-height: 2.75rem; }
 }
 .t0-sprint-heat-toggle strong { font-size: 0.875rem; }
 .t0-sprint-clock { font-size: 0.8125rem; }
-.t0-sprint-chevron { flex: none; width: 1.125rem; height: 1.125rem; color: var(--foreground); transform: rotate(-90deg); }
+.t0-sprint-chevron { width: 1.125rem; height: 1.125rem; color: var(--foreground); transform: rotate(-90deg); }
 .t0-sprint-heat-toggle[aria-expanded="true"] .t0-sprint-chevron { transform: rotate(0deg); }
 
 
-.t0-sprint-row-result { display: grid; justify-items: end; flex: none; gap: 0.125rem; }
-.t0-sprint-qualification { display: flex; align-items: center; gap: 0.25rem; }
+.t0-sprint-row-result { display: grid; justify-items: end; gap: 0.125rem; }
+.t0-sprint-qualification { display: grid; grid-auto-flow: column; grid-auto-columns: max-content; align-items: center; gap: 0.25rem; }
 .t0-sprint-qualify, .t0-sprint-auto {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  place-items: center;
   min-width: 2.75rem;
   min-height: 2.75rem;
   border-radius: var(--radius-sm);
@@ -180,13 +190,12 @@ t0-sprint form button { min-height: 2.75rem; }
 .t0-sprint-place:disabled { opacity: 0.5; }
 .t0-sprint-cards.t0-sprint-editable-places .t0-sprint-row { grid-template-columns: 2.75rem minmax(0, 1fr) auto; }
 .t0-sprint-editable-places .t0-sprint-col-rank { width: 3.5rem; }
-.t0-sprint-order-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
-.t0-sprint-order-actions > span { flex: 1 1 10rem; }
+.t0-sprint-order-actions { display: grid; grid-template-columns: minmax(10rem, 1fr) auto auto; align-items: center; gap: 0.5rem; }
 .t0-sprint-order-actions button { min-height: 2.75rem; }
 
 .t0-sprint-schedule-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem 1rem; }
 .t0-sprint-schedule-row > input { width: 9rem; }
-.t0-sprint-schedule-actions { grid-column: 1 / -1; display: flex; justify-content: end; gap: 0.5rem; }
+.t0-sprint-schedule-actions { grid-column: 1 / -1; display: grid; grid-auto-flow: column; grid-auto-columns: max-content; justify-content: end; gap: 0.5rem; }
 .t0-sprint-schedule-actions button { min-height: 2.75rem; }
 
 .t0-sprint-settings { display: block; }

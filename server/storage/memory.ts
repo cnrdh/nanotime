@@ -357,10 +357,6 @@ export class InMemoryStorage implements StorageBackend {
 
   saveIncident(incident: EmitIncident): Promise<{ inserted: boolean }> {
     const { year, month, day } = parseServerDateParts(incident.ServerTimeStamp);
-    const key = `${incident.UnitId}:${year}:${month}:${day}:${incident.Id}`;
-    if (this.#incidents.has(key)) {
-      return Promise.resolve({ inserted: false });
-    }
     const record = normalizeIncidentRecord(incident.OriginalMessage, {
       unitId: incident.UnitId,
       year,
@@ -374,6 +370,10 @@ export class InMemoryStorage implements StorageBackend {
       incidentTimeStamp: incident.IncidentTimeStamp,
       transponderNumber: incident.TransponderNumber,
     });
+    const key = `${record.unitId}:${year}:${month}:${day}:${record.messageType}:${record.id}`;
+    if (this.#incidents.has(key)) {
+      return Promise.resolve({ inserted: false });
+    }
     this.#incidents.set(key, record);
     return Promise.resolve({ inserted: true });
   }
@@ -384,8 +384,18 @@ export class InMemoryStorage implements StorageBackend {
     incidentId: number,
   ): Promise<boolean> {
     const { year, month, day } = parseServerDateParts(serverTimeStamp);
-    const key = `${unitId}:${year}:${month}:${day}:${incidentId}`;
-    return Promise.resolve(this.#incidents.has(key));
+    for (const rec of this.#incidents.values()) {
+      if (
+        rec.unitId === unitId &&
+        rec.year === year &&
+        rec.month === month &&
+        rec.day === day &&
+        rec.id === incidentId
+      ) {
+        return Promise.resolve(true);
+      }
+    }
+    return Promise.resolve(false);
   }
 
   listIncidentsOfDay(params: {

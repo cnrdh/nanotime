@@ -316,6 +316,7 @@ export class SqliteStorage implements StorageBackend {
   #db: DatabaseSync;
   #ownsDb: boolean;
   #closed = false;
+  #txDepth = 0;
   #watchIntervalMs: number;
   #activeWatchClosers = new Set<() => void>();
 
@@ -376,15 +377,24 @@ export class SqliteStorage implements StorageBackend {
         server_timestamp TEXT NOT NULL,
         incident_timestamp TEXT,
         transponder_number INTEGER,
-        PRIMARY KEY (unit_id, year, month, day, id)
+        PRIMARY KEY (unit_id, year, month, day, message_type, id)
       );
 
-CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
-  scope TEXT NOT NULL,
-  serial INTEGER NOT NULL,
-  data TEXT NOT NULL,
-  PRIMARY KEY (scope, serial)
-);
+      CREATE INDEX IF NOT EXISTS idx_incidents_day
+        ON incidents (unit_id, year, month, day, id);
+
+      CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
+        scope TEXT NOT NULL,
+        serial INTEGER NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (scope, serial)
+      );
+
+      CREATE TABLE IF NOT EXISTS emit_ingest_leases (
+        race_id TEXT PRIMARY KEY,
+        token TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
 
       CREATE TABLE IF NOT EXISTS poll_checkpoints (
         serial INTEGER PRIMARY KEY,
@@ -407,6 +417,9 @@ CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
         PRIMARY KEY (race_id, tag, timer, seq)
       );
 
+      CREATE INDEX IF NOT EXISTS idx_race_tag_signals_race_tag
+        ON race_tag_signals (race_id, tag);
+
       CREATE TABLE IF NOT EXISTS race_gate_signals (
         race_id TEXT NOT NULL,
         timer TEXT NOT NULL,
@@ -420,6 +433,9 @@ CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
         deviation_ns INTEGER,
         PRIMARY KEY (race_id, timer, id)
       );
+
+      CREATE INDEX IF NOT EXISTS idx_race_gate_signals_race
+        ON race_gate_signals (race_id);
 
       CREATE TABLE IF NOT EXISTS race_results (
         race_id TEXT NOT NULL,
@@ -460,6 +476,42 @@ CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
       CREATE INDEX IF NOT EXISTS idx_race_events_race_ns
         ON race_events (race_id, ns);
     `);
+    const incCols = this.#db.prepare("PRAGMA table_info(incidents)").all() as { name: string; pk: bigint | number }[];
+    const msgTypeCol = incCols.find(c => c.name === "message_type");
+    if (msgTypeCol && Number(msgTypeCol.pk) === 0) {
+      this.#inTransaction(() => {
+        this.#db.exec(`
+          CREATE TABLE incidents_v2 (
+            unit_id INTEGER NOT NULL,
+            year INTEGER NOT NULL,
+            month INTEGER NOT NULL,
+            day INTEGER NOT NULL,
+            id INTEGER NOT NULL,
+            incident_number INTEGER NOT NULL,
+            post_code INTEGER NOT NULL,
+            message_type TEXT NOT NULL,
+            original_message TEXT NOT NULL,
+            server_timestamp TEXT NOT NULL,
+            incident_timestamp TEXT,
+            transponder_number INTEGER,
+            PRIMARY KEY (unit_id, year, month, day, message_type, id)
+          );
+          INSERT OR IGNORE INTO incidents_v2 (
+            unit_id, year, month, day, id, incident_number, post_code,
+            message_type, original_message, server_timestamp,
+            incident_timestamp, transponder_number
+          )
+          SELECT unit_id, year, month, day, id, incident_number, post_code,
+                 message_type, original_message, server_timestamp,
+                 incident_timestamp, transponder_number
+          FROM incidents;
+          DROP TABLE incidents;
+          ALTER TABLE incidents_v2 RENAME TO incidents;
+          CREATE INDEX IF NOT EXISTS idx_incidents_day
+            ON incidents (unit_id, year, month, day, id);
+        `);
+      });
+    }
     const tagCols = this.#db.prepare("PRAGMA table_info(race_tag_signals)").all() as { name: string }[];
     if (!tagCols.some(c => c.name === "elapsed_ns")) {
       this.#db.exec("ALTER TABLE race_tag_signals ADD COLUMN elapsed_ns INTEGER;");
@@ -489,6 +541,29 @@ CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
   }
 
   #inTransaction<T>(fn: () => T): T {
+    const externalTx = Boolean(
+      (this.#db as unknown as { isTransaction?: boolean }).isTransaction,
+    );
+    if (this.#txDepth > 0 || externalTx) {
+      const sp = `nt_sp_${++this.#txDepth}`;
+      this.#db.exec(`SAVEPOINT ${sp}`);
+      try {
+        const result = fn();
+        this.#db.exec(`RELEASE SAVEPOINT ${sp}`);
+        return result;
+      } catch (err) {
+        try {
+          this.#db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+          this.#db.exec(`RELEASE SAVEPOINT ${sp}`);
+        } catch {
+          // ignore savepoint rollback failure
+        }
+        throw err;
+      } finally {
+        this.#txDepth -= 1;
+      }
+    }
+    this.#txDepth = 1;
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       const result = fn();
@@ -501,6 +576,8 @@ CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
         // ignore rollback failure
       }
       throw err;
+    } finally {
+      this.#txDepth = 0;
     }
   }
 
@@ -634,43 +711,52 @@ CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
   }
 
   saveIncident(incident: EmitIncident): Promise<{ inserted: boolean }> {
-    const { year, month, day } = parseServerDateParts(incident.ServerTimeStamp);
-    const norm = normalizeIncidentRecord(incident.OriginalMessage, {
-      unitId: incident.UnitId,
-      year,
-      month,
-      day,
-      id: incident.Id,
-      incidentNumber: incident.IncidentNumber,
-      postCode: incident.PostCode,
-      messageType: incident.MessageType,
-      serverTimeStamp: incident.ServerTimeStamp,
-      incidentTimeStamp: incident.IncidentTimeStamp,
-      transponderNumber: incident.TransponderNumber,
-    });
-    const res = this.#db
-      .prepare(
+    return this.saveIncidents([incident]).then((r) => r[0]);
+  }
+
+  saveIncidents(incidents: EmitIncident[]): Promise<{ inserted: boolean }[]> {
+    if (incidents.length === 0) return Promise.resolve([]);
+    const results = this.#inTransaction(() => {
+      const stmt = this.#db.prepare(
         `INSERT OR IGNORE INTO incidents (
           unit_id, year, month, day, id, incident_number, post_code,
           message_type, original_message, server_timestamp,
           incident_timestamp, transponder_number
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        norm.unitId,
-        norm.year,
-        norm.month,
-        norm.day,
-        norm.id,
-        norm.incidentNumber,
-        norm.postCode,
-        norm.messageType,
-        norm.originalMessage,
-        norm.serverTimeStamp,
-        norm.incidentTimeStamp ?? null,
-        norm.transponderNumber ?? null,
       );
-    return Promise.resolve({ inserted: Number(res.changes) > 0 });
+      return incidents.map((incident) => {
+        const { year, month, day } = parseServerDateParts(incident.ServerTimeStamp);
+        const norm = normalizeIncidentRecord(incident.OriginalMessage, {
+          unitId: incident.UnitId,
+          year,
+          month,
+          day,
+          id: incident.Id,
+          incidentNumber: incident.IncidentNumber,
+          postCode: incident.PostCode,
+          messageType: incident.MessageType,
+          serverTimeStamp: incident.ServerTimeStamp,
+          incidentTimeStamp: incident.IncidentTimeStamp,
+          transponderNumber: incident.TransponderNumber,
+        });
+        const res = stmt.run(
+          norm.unitId,
+          norm.year,
+          norm.month,
+          norm.day,
+          norm.id,
+          norm.incidentNumber,
+          norm.postCode,
+          norm.messageType,
+          norm.originalMessage,
+          norm.serverTimeStamp,
+          norm.incidentTimeStamp ?? null,
+          norm.transponderNumber ?? null,
+        );
+        return { inserted: Number(res.changes) > 0 };
+      });
+    });
+    return Promise.resolve(results);
   }
 
   hasIncident(
@@ -812,14 +898,22 @@ CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
   saveRaceTagSignal(
     signal: TimeSignal & { raceId: string },
   ): Promise<{ inserted: boolean }> {
-    const inserted = this.#inTransaction(() => {
-      const res = this.#db
-        .prepare(
-          `INSERT OR IGNORE INTO race_tag_signals (
-            race_id, tag, timer, seq, ns, id, code, elapsed_ns
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
+    return this.saveRaceTagSignals([signal]).then((r) => r[0]);
+  }
+
+  saveRaceTagSignals(
+    signals: (TimeSignal & { raceId: string })[],
+  ): Promise<{ inserted: boolean }[]> {
+    if (signals.length === 0) return Promise.resolve([]);
+    const results = this.#inTransaction(() => {
+      const stmt = this.#db.prepare(
+        `INSERT OR IGNORE INTO race_tag_signals (
+          race_id, tag, timer, seq, ns, id, code, elapsed_ns
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const bumped = new Set<string>();
+      const out = signals.map((signal) => {
+        const res = stmt.run(
           signal.raceId,
           signal.tag,
           signal.timer,
@@ -829,13 +923,14 @@ CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
           signal.code ?? null,
           signal.elapsedNs ?? null,
         );
-      const didInsert = Number(res.changes) > 0;
-      if (didInsert) {
-        this.#bumpCursor(signal.raceId);
-      }
-      return didInsert;
+        const inserted = Number(res.changes) > 0;
+        if (inserted) bumped.add(signal.raceId);
+        return { inserted };
+      });
+      for (const raceId of bumped) this.#bumpCursor(raceId);
+      return out;
     });
-    return Promise.resolve({ inserted });
+    return Promise.resolve(results);
   }
 
   listRaceTagSignals(raceId: string, tag?: string): Promise<TimeSignal[]> {
@@ -888,15 +983,23 @@ CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
   saveRaceGateSignal(
     signal: GateSignal & { raceId: string },
   ): Promise<{ inserted: boolean }> {
-    const inserted = this.#inTransaction(() => {
-      const res = this.#db
-        .prepare(
-          `INSERT OR IGNORE INTO race_gate_signals (
-            race_id, timer, id, prefix_0, prefix_1, ns, code, seq,
-            matched_athlete_id, deviation_ns
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
+    return this.saveRaceGateSignals([signal]).then((r) => r[0]);
+  }
+
+  saveRaceGateSignals(
+    signals: (GateSignal & { raceId: string })[],
+  ): Promise<{ inserted: boolean }[]> {
+    if (signals.length === 0) return Promise.resolve([]);
+    const results = this.#inTransaction(() => {
+      const stmt = this.#db.prepare(
+        `INSERT OR IGNORE INTO race_gate_signals (
+          race_id, timer, id, prefix_0, prefix_1, ns, code, seq,
+          matched_athlete_id, deviation_ns
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const bumped = new Set<string>();
+      const out = signals.map((signal) => {
+        const res = stmt.run(
           signal.raceId,
           signal.timer,
           signal.id,
@@ -908,13 +1011,14 @@ CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
           signal.matchedAthleteId ?? null,
           signal.deviationNs !== undefined ? BigInt(signal.deviationNs) : null,
         );
-      const didInsert = Number(res.changes) > 0;
-      if (didInsert) {
-        this.#bumpCursor(signal.raceId);
-      }
-      return didInsert;
+        const inserted = Number(res.changes) > 0;
+        if (inserted) bumped.add(signal.raceId);
+        return { inserted };
+      });
+      for (const raceId of bumped) this.#bumpCursor(raceId);
+      return out;
     });
-    return Promise.resolve({ inserted });
+    return Promise.resolve(results);
   }
 
   listRaceGateSignals(raceId: string): Promise<GateSignal[]> {
@@ -967,35 +1071,57 @@ CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
     signalId: string,
     match: { athleteId: string; deviationNs: bigint } | null,
   ): Promise<void> {
+    return this.updateRaceGateSignalMatches(raceId, [{ timer, signalId, match }]);
+  }
+
+  updateRaceGateSignalMatches(
+    raceId: string,
+    updates: Array<{
+      timer: string;
+      signalId: string;
+      match: { athleteId: string; deviationNs: bigint } | null;
+    }>,
+  ): Promise<void> {
+    if (updates.length === 0) return Promise.resolve();
     this.#inTransaction(() => {
-      const res = this.#db
-        .prepare(
-          `UPDATE race_gate_signals
-           SET matched_athlete_id = ?, deviation_ns = ?
-           WHERE race_id = ? AND timer = ? AND id = ?`,
-        )
-        .run(
-          match ? match.athleteId : null,
-          match ? BigInt(match.deviationNs) : null,
+      const stmt = this.#db.prepare(
+        `UPDATE race_gate_signals
+         SET matched_athlete_id = ?, deviation_ns = ?
+         WHERE race_id = ? AND timer = ? AND id = ?`,
+      );
+      let changed = false;
+      for (const u of updates) {
+        const res = stmt.run(
+          u.match ? u.match.athleteId : null,
+          u.match ? BigInt(u.match.deviationNs) : null,
           raceId,
-          timer,
-          signalId,
+          u.timer,
+          u.signalId,
         );
-      if (Number(res.changes) > 0) {
-        this.#bumpCursor(raceId);
+        if (Number(res.changes) > 0) changed = true;
       }
+      if (changed) this.#bumpCursor(raceId);
     });
     return Promise.resolve();
   }
 
   saveRaceResult(result: RaceResultRecord): Promise<void> {
-    const data = stringifyWithBigInt(normalizeRaceResult(result));
-    this.#db
-      .prepare(
+    return this.saveRaceResults([result]);
+  }
+
+  saveRaceResults(results: RaceResultRecord[]): Promise<void> {
+    if (results.length === 0) return Promise.resolve();
+    this.#inTransaction(() => {
+      const stmt = this.#db.prepare(
         `INSERT INTO race_results (race_id, athlete_id, data) VALUES (?, ?, ?)
-         ON CONFLICT(race_id, athlete_id) DO UPDATE SET data = excluded.data`,
-      )
-      .run(result.raceId, result.athleteId, data);
+         ON CONFLICT(race_id, athlete_id) DO UPDATE SET data = excluded.data
+         WHERE race_results.data <> excluded.data`,
+      );
+      for (const result of results) {
+        const data = stringifyWithBigInt(normalizeRaceResult(result));
+        stmt.run(result.raceId, result.athleteId, data);
+      }
+    });
     return Promise.resolve();
   }
 
@@ -1120,24 +1246,40 @@ CREATE TABLE IF NOT EXISTS scoped_poll_checkpoints (
     raceId: string,
     event: TimeSignalEvent,
   ): Promise<{ inserted: boolean }> {
-    const res = this.#db
-      .prepare(
+    return this.saveRaceEvents(raceId, [event]).then((r) => r[0]);
+  }
+
+  saveRaceEvents(
+    raceId: string,
+    events: TimeSignalEvent[],
+  ): Promise<{ inserted: boolean }[]> {
+    if (events.length === 0) return Promise.resolve([]);
+    const results = this.#inTransaction(() => {
+      const stmt = this.#db.prepare(
         `INSERT OR IGNORE INTO race_events (race_id, id, ns, at, op, by, src, data)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        raceId,
-        event.id,
-        event.ns.toString(),
-        Temporal.Now.instant().toString(),
-        event.op,
-        signalActor(event),
-        event.src,
-        stringifyTimeSignal(event),
       );
-    const inserted = Number(res.changes ?? 0) > 0;
-    if (inserted) this.#bumpCursor(raceId);
-    return Promise.resolve({ inserted });
+      const nowIso = Temporal.Now.instant().toString();
+      let anyInserted = false;
+      const out = events.map((event) => {
+        const res = stmt.run(
+          raceId,
+          event.id,
+          event.ns.toString(),
+          nowIso,
+          event.op,
+          signalActor(event),
+          event.src,
+          stringifyTimeSignal(event),
+        );
+        const inserted = Number(res.changes ?? 0) > 0;
+        if (inserted) anyInserted = true;
+        return { inserted };
+      });
+      if (anyInserted) this.#bumpCursor(raceId);
+      return out;
+    });
+    return Promise.resolve(results);
   }
 
   listRaceEvents(raceId: string): Promise<TimeSignalEvent[]> {

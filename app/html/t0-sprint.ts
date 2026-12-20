@@ -30,8 +30,24 @@ export class T0Sprint extends LitElement {
   @state() accessor #saving = "";
   @state() accessor #editingStart = "";
   @state() accessor #heatExpansion = new Map<string, boolean>();
+  @state() accessor #printing = false;
   @state() accessor #error = "";
   @state() accessor #orderDrafts = new Map<string, FinishOrderDraft>();
+
+  #onBeforePrint = () => { this.#printing = true; };
+  #onAfterPrint = () => { this.#printing = false; };
+
+  override connectedCallback() {
+    super.connectedCallback();
+    window.addEventListener("beforeprint", this.#onBeforePrint);
+    window.addEventListener("afterprint", this.#onAfterPrint);
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    window.removeEventListener("beforeprint", this.#onBeforePrint);
+    window.removeEventListener("afterprint", this.#onAfterPrint);
+  }
   #setPlace(heat: SprintHeatResult, athleteId: string, value: string) {
     const draft = this.#orderDrafts.get(heat.heat.id) ?? {
       expectedEntries: sprintFinishOrderSnapshot(heat.heat),
@@ -49,8 +65,13 @@ export class T0Sprint extends LitElement {
       return en ? "The heat changed. Cancel and review the current order." : "Heatet er endret. Avbryt og kontroller den nye rekkefølgen.";
     }
     const places = draft.expectedEntries.filter(e => !e.status).map(e => draft.values[e.athleteId]);
+    const maxPlace = Math.max(places.length, draft.expectedEntries.length);
     const ordered = places.map(Number).sort((a, b) => a - b);
-    if (!places.length || places.some(p => !/^[1-6]$/.test(p)) || ordered.some((p, i) => p !== i + 1)) {
+    if (
+      !places.length ||
+      places.some(p => !/^\d+$/.test(p) || Number(p) < 1 || Number(p) > maxPlace) ||
+      ordered.some((p, i) => p !== i + 1)
+    ) {
       return en ? "Give each finisher a unique place, starting at 1." : "Gi hver fullførende en unik plass, fra 1 og oppover.";
     }
     return "";
@@ -69,7 +90,7 @@ export class T0Sprint extends LitElement {
     const en = this.context?.lang === "en", draft = this.#orderDrafts.get(heat.heat.id);
     const excluded = !!heat.heat.entries.find(e => e.athleteId === row.athlete.id)?.status;
     const saved = heat.heat.entries.some(e => e.place !== undefined);
-    return html`<input type="text" inputmode="numeric" pattern="[1-6]" maxlength="1" class="t0-sprint-input t0-sprint-place mono"
+    return html`<input type="text" inputmode="numeric" pattern="[0-9]{1,2}" maxlength="2" class="t0-sprint-input t0-sprint-place mono"
       data-athlete-id=${row.athlete.id}
       aria-label=${`${en ? "Finish place" : "Målplass"} · #${row.athlete.bib} ${row.athlete.gn} ${row.athlete.fn}`}
       title=${excluded ? row.status : en ? "Reviewed finish place" : "Kontrollert målplass"}
@@ -80,6 +101,7 @@ export class T0Sprint extends LitElement {
       @input=${(e: InputEvent) => this.#setPlace(heat, row.athlete.id, (e.target as HTMLInputElement).value)}>`;
   }
   #isHeatOpen(heat: Pick<SprintHeat, "id" | "round">): boolean {
+    if (this.#printing) return true;
     return this.#heatExpansion.get(heat.id) ?? heat.round === "final";
   }
   async #saveStart(heatId: string, gun: string | null, expectedGun: string | null) {
@@ -89,14 +111,15 @@ export class T0Sprint extends LitElement {
     await this.#patchRace(heatId, { sprintQualification: { heatId, athleteId, qualification, expectedQualification } });
   }
   async #patchRace(heatId: string, patch: Record<string, unknown>): Promise<boolean> {
+    if (!this.race?.id) return false;
     this.#saving = heatId; this.#error = "";
     try {
-      const res = await fetch(`/api/race/${encodeURIComponent(this.race.id!)}`, {
+      const res = await fetch(`/api/race/${encodeURIComponent(this.race.id)}`, {
         method: "PATCH", credentials: "same-origin", headers: { "content-type": "application/json" },
         body: JSON.stringify(patch),
       });
-      const data = await res.json() as { race?: Race; error?: string };
-      if (!res.ok || !data.race) throw new Error(data.error || "Could not save heat");
+      const data = (await res.json().catch(() => ({}))) as { race?: Race; error?: string };
+      if (!res.ok || !data.race) throw new Error(data.error || `HTTP ${res.status}: Could not save heat`);
       this.dispatchEvent(new CustomEvent("t0-race-updated", { detail: { race: data.race }, bubbles: true, composed: true }));
       return true;
     } catch (error) { this.#error = error instanceof Error ? error.message : String(error); return false; }
@@ -128,7 +151,7 @@ export class T0Sprint extends LitElement {
           const heats = c.heats.filter(h => h.heat.round === round).sort((a, b) => a.heat.number - b.heat.number);
           if (!heats.length) return null;
           const qualification = c.qualifications.find(q => q.round === round);
-          return html`<section class="grid gap-3"><div class="flex flex-wrap items-baseline gap-3"><h3 class="font-bold">${roundName(round)}</h3>
+          return html`<section class="grid gap-3"><div class="grid grid-flow-col auto-cols-max justify-start items-baseline gap-3"><h3 class="font-bold">${roundName(round)}</h3>
             ${qualification ? html`<span class="text-xs text-muted-foreground">${qualification.automatic.length + qualification.luckyLosers.length}/${round === "quarterfinal" ? 12 : 6} ${label("videre · foreløpig", "qualifying · provisional")}
               ${qualification.issues.some(i => i.startsWith("finish-order:") || i === "lucky-loser-tie") ? html` · ${label("Lik tid – kontroller kvalifisering", "Tied times – review qualification")}` : null}
               ${qualification.issues.some(i => i === "too-many-lucky-losers" || i.startsWith("too-many-direct:")) || qualification.automatic.length + qualification.luckyLosers.length > (round === "quarterfinal" ? 12 : 6) ? html` · ${label("For mange kvalifiserte", "Too many qualifiers")}` : null}</span>` : null}</div>
@@ -158,7 +181,7 @@ export class T0Sprint extends LitElement {
                     }
                   }}>${this.#editingStart === heat.id ? label("Lukk", "Close") : label("Endre", "Edit")}</button>` : null}
               </header>
-              ${canEdit && this.#editingStart === heat.id ? html`<form id=${`start-${heat.id}`} class="t0-sprint-start-editor flex flex-wrap gap-2 items-end" @submit=${(e: SubmitEvent) => {
+              ${canEdit && this.#editingStart === heat.id ? html`<form id=${`start-${heat.id}`} class="t0-sprint-start-editor" @submit=${(e: SubmitEvent) => {
                 e.preventDefault(); const value = String(new FormData(e.currentTarget as HTMLFormElement).get("gun") ?? "");
                 if (value) void this.#saveStart(heat.id, value, heat.gun ?? null);
               }}>
@@ -204,7 +227,9 @@ export class T0Sprint extends LitElement {
                 ${!this.#isHeatOpen(heat) && !rows.some(r => r.qualification) ? html`<p class="text-xs text-muted-foreground">${round === "final" ? label("Vis resultater", "Show results") : qualification?.ready ? label("Ingen kvalifiserte i utvalget", "No qualifiers in this selection") : label("Ingen kvalifiserte ennå · åpne heatet", "No qualifiers yet · expand the heat")}</p>` : null}
               </div>` : html`<p id=${`rows-${heat.id}`} class="text-sm text-muted-foreground">${label("Startfelt ikke satt opp", "Start field not assigned")}</p>`}
               ${canEdit && rows.length ? (() => {
-                const full = fullHeats.get(heat.id)!, draft = this.#orderDrafts.get(heat.id);
+                const full = fullHeats.get(heat.id);
+                if (!full) return null;
+                const draft = this.#orderDrafts.get(heat.id);
                 const problem = draft ? this.#orderProblem(full, draft) : "";
                 const reviewed = heat.entries.some(e => e.place !== undefined);
                 return html`<div class="t0-sprint-order-actions" id=${`order-${heat.id}`}>

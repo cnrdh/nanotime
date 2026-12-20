@@ -19,7 +19,11 @@ const regexRoute = (
       if (raw !== undefined) {
         const key = groupNames[i];
         const decode = decoders[key] ?? decodeURIComponent;
-        groups[key] = decode(raw);
+        try {
+          groups[key] = decode(raw);
+        } catch {
+          groups[key] = raw;
+        }
       }
     }
     return { pathname: { input: url.pathname, groups } };

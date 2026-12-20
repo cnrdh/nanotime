@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isRacePublic } from "../api/auth.ts";
 import { SqliteStorage } from "../storage/sqlite.ts";
 import {
   publishRaceSnapshots,
@@ -41,6 +42,7 @@ Options:
   --bucket <name>     R2 bucket name (default: nanotime when --env=production)
   --d1 <name>         Cloudflare D1 database for production chunk manifest sync (default: nanotime)
   --jurisdiction <j>  R2 jurisdiction (default: eu; pass "" for global)
+  --include-private   Include unpublished/private races (default: public only)
   --dry-run           Print keys & sizes without writing/uploading
   -h, --help          Show this help
 
@@ -61,6 +63,7 @@ export interface SeedR2Opts {
   d1: string;
   jurisdiction: string;
   remote: boolean;
+  includePrivate: boolean;
   dryRun: boolean;
   help: boolean;
 }
@@ -73,6 +76,7 @@ export const parseSeedR2Args = (argv: string[]): SeedR2Opts => {
     d1: DEFAULT_D1,
     jurisdiction: DEFAULT_JURISDICTION,
     remote: false,
+    includePrivate: false,
     dryRun: false,
     help: false,
   };
@@ -108,6 +112,8 @@ export const parseSeedR2Args = (argv: string[]): SeedR2Opts => {
       envSel = applyEnvSelection(envSel, "production");
     } else if (a === "--local") {
       envSel = applyEnvSelection(envSel, "local");
+    } else if (a === "--include-private") {
+      opts.includePrivate = true;
     } else if (a === "--dry-run") {
       opts.dryRun = true;
     } else {
@@ -180,9 +186,12 @@ const main = async () => {
   const tmpDir = mkdtempSync(resolve(tmpdir(), "nanotime-r2-"));
 
   try {
-    const races = opts.raceId
+    const loadedRaces = opts.raceId
       ? [await storage.getRace(opts.raceId)].filter((r): r is NonNullable<typeof r> => Boolean(r))
       : await storage.listRaces({ limit: 500, reverse: true });
+    const races = opts.includePrivate
+      ? loadedRaces
+      : loadedRaces.filter((r) => isRacePublic(r));
 
     if (races.length === 0) {
       console.error("No matching races found in", opts.sqlite);

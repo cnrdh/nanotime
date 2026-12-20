@@ -3,9 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Hono } from "hono";
 import { RaceStateMachine, type RaceMachineFetchers } from "../../app/timing/race_machine.ts";
-import { runV2 } from "../nt_emit_poll_v2.ts";
+import { pollRaceTimingOnce } from "../ingest/emit/sync_race.ts";
 import { SqliteStorage } from "../storage/sqlite.ts";
-import type { PollCheckpoint } from "../storage/types.ts";
 import type { EmitIncident, EmitIncidentApiV1 } from "../ingest/emit/types.ts";
 import type { EmitStation, Race, Starter } from "../types.ts";
 import { createSignalChunksHandler, createSignalChunkNdjsonHandler } from "./signal_chunks_handler.ts";
@@ -90,11 +89,9 @@ test("already-open UI receives a newly polled finish in the same chunk sequence,
       OriginalMessage: `!${id}\tY${serial}\tBM\tE${clock}\tT00:24:16.000\tN${tag}\tC248\tO0\tM${id}\tz${date} ${clock}\t`,
     });
     let rows = [record(1, 999, "12:23:00.000")];
-    const saved = new Map<string, PollCheckpoint>();
-    const poll = () => runV2({ raceId: race.id, once: true }, {
-      storage, checkpoints: { get: (key) => saved.get(key), set: (key, value) => { saved.set(key, value); } },
+    const poll = () => pollRaceTimingOnce(storage, race, {
       transport: { fetchPage: async (url) => ({ Incidents: rows, NextRequest: url, NextSet: "" } as EmitIncidentApiV1) },
-      log: () => {},
+      maxPages: 1,
     });
     const api = new Hono();
     api.get("/race/:id/chunks", createSignalChunksHandler(storage));

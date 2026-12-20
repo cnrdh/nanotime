@@ -119,6 +119,7 @@ export class T0GeoSelect extends LitElement {
   accessor #input!: HTMLInputElement | null;
 
   #uid = `geo-${Math.random().toString(36).slice(2, 8)}`;
+  #lastInnerWidth = 0;
 
   protected override createRenderRoot() {
     return this;
@@ -126,19 +127,27 @@ export class T0GeoSelect extends LitElement {
 
   override connectedCallback() {
     super.connectedCallback();
+    this.#lastInnerWidth = window.innerWidth;
     document.addEventListener("pointerdown", this.#onOutside, true);
-    window.addEventListener("scroll", this.#onWindowChange);
-    window.addEventListener("resize", this.#onWindowChange);
+    window.addEventListener("scroll", this.#onWindowScroll);
+    window.addEventListener("resize", this.#onWindowResize);
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
     document.removeEventListener("pointerdown", this.#onOutside, true);
-    window.removeEventListener("scroll", this.#onWindowChange);
-    window.removeEventListener("resize", this.#onWindowChange);
+    window.removeEventListener("scroll", this.#onWindowScroll);
+    window.removeEventListener("resize", this.#onWindowResize);
   }
 
-  #onWindowChange = () => { if (this.#open) this.#close(); };
+  #onWindowScroll = () => { if (this.#open) this.#close(); };
+
+  #onWindowResize = () => {
+    const nextWidth = window.innerWidth;
+    if (nextWidth === this.#lastInnerWidth) return;
+    this.#lastInnerWidth = nextWidth;
+    if (this.#open) this.#close();
+  };
 
   #onOutside = (e: Event) => {
     if (this.#open && !e.composedPath().includes(this)) this.#close();

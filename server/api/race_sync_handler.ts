@@ -14,16 +14,17 @@ import {
 import { invalidateDualChunkCache } from "./signal_chunks_handler.ts";
 import type { RaceTimingLock } from "./race_timing_lock.ts";
 
-const hasValidPollSecret = (c: Context, pollSecret?: string): boolean => {
-  const configured = pollSecret?.trim();
-  if (!configured) return false;
+const checkPollSecret = (c: Context, pollSecret?: string): "valid" | "invalid" | "absent" => {
   const authHeader = c.req.header("authorization") ?? "";
   const bearer = authHeader.toLowerCase().startsWith("bearer ")
     ? authHeader.slice(7).trim()
     : "";
   const headerSecret = c.req.header("x-poll-secret")?.trim() ?? "";
   const provided = bearer || headerSecret;
-  return Boolean(provided && timingSafeEqualStr(provided, configured));
+  if (!provided) return "absent";
+  const configured = pollSecret?.trim();
+  if (!configured) return "invalid";
+  return timingSafeEqualStr(provided, configured) ? "valid" : "invalid";
 };
 
 /**
@@ -46,14 +47,19 @@ export const createRaceSyncHandler = (
       return c.json({ ok: false, error: "Invalid race ID" }, 400);
     }
 
-    const secretAuthed = hasValidPollSecret(c, authConfig.pollSecret);
-    if (!secretAuthed) {
+    const secretState = checkPollSecret(c, authConfig.pollSecret);
+    if (secretState === "invalid") {
+      return c.json({ ok: false, error: "Unauthorized" }, 401);
+    }
+
+    let race;
+    if (secretState === "absent") {
       assertSameOriginMutation(c, { requireJson: false });
       const user = await readSessionUser(c, authConfig, storage);
       if (!user) {
         return c.json({ ok: false, error: "Authentication required" }, 401);
       }
-      const race = await storage.getRace(raceId);
+      race = await storage.getRace(raceId);
       if (!race) {
         return c.json({ ok: false, error: "Race not found" }, 404);
       }
@@ -63,36 +69,24 @@ export const createRaceSyncHandler = (
           403,
         );
       }
-      const forcePublishAll = c.req.query("full") === "1" ||
-        c.req.query("full") === "true";
-      const summary = await withRaceLock(race.id, () => pollRaceTimingOnce(storage, race, {
+    } else {
+      race = await storage.getRace(raceId);
+      if (!race) {
+        return c.json({ ok: false, error: "Race not found" }, 404);
+      }
+    }
+
+    const forcePublishAll = c.req.query("full") === "1" ||
+      c.req.query("full") === "true";
+    const resolvedRace = race;
+    const summary = await withRaceLock(resolvedRace.id, () =>
+      pollRaceTimingOnce(storage, resolvedRace, {
         r2,
         forcePublishAll,
         transport,
         maxPages: 1,
       }));
-      invalidateDualChunkCache(storage, race.id);
-      return c.json({
-        ok: true,
-        polledAt: Temporal.Now.instant().toString(),
-        summary,
-        races: [summary],
-      });
-    }
-
-    const race = await storage.getRace(raceId);
-    if (!race) {
-      return c.json({ ok: false, error: "Race not found" }, 404);
-    }
-    const forcePublishAll = c.req.query("full") === "1" ||
-      c.req.query("full") === "true";
-    const summary = await withRaceLock(race.id, () => pollRaceTimingOnce(storage, race, {
-      r2,
-      forcePublishAll,
-      transport,
-      maxPages: 1,
-    }));
-    invalidateDualChunkCache(storage, race.id);
+    invalidateDualChunkCache(storage, resolvedRace.id);
     return c.json({
       ok: true,
       polledAt: Temporal.Now.instant().toString(),

@@ -17,6 +17,8 @@ export interface StartGateMatchOptions {
   portStatus?: number;
   /** When true, evaluate match without persisting updates to storage. */
   dryRun?: boolean;
+  /** When true, skip per-athlete result recomputation (caller will run recomputeRaceResults). */
+  deferResultRecompute?: boolean;
 }
 
 export interface AmbiguousCandidate {
@@ -153,16 +155,35 @@ const compareCandidateEval = (a: CandidateEval, b: CandidateEval): number =>
   (a.absNs < b.absNs ? -1 : a.absNs > b.absNs ? 1 : 0) ||
   a.athlete.id.localeCompare(b.athlete.id);
 
+interface BatchPersistCollector {
+  signalsByTag: Map<string, TimeSignal[]> | null;
+  gateUpdates: Array<{
+    timer: string;
+    signalId: string;
+    match: { athleteId: string; deviationNs: bigint };
+  }>;
+  updatedStarters: Map<string, Starter>;
+  updatedResults: Map<string, RaceResultRecord>;
+  newEvents: TimeSignalStart[];
+}
+
 const loadAthleteSignals = async (
   storage: StorageBackend,
   raceId: string,
   athlete: Starter,
+  signalsByTag?: Map<string, TimeSignal[]> | null,
 ): Promise<TimeSignal[]> => {
   const athleteSignals: TimeSignal[] = [];
   for (const tag of new Set(athlete.tags ?? [])) {
-    athleteSignals.push(
-      ...(await storage.listRaceTagSignals(raceId, String(tag))),
-    );
+    const key = String(tag);
+    if (signalsByTag) {
+      const cached = signalsByTag.get(key);
+      if (cached) athleteSignals.push(...cached);
+    } else {
+      athleteSignals.push(
+        ...(await storage.listRaceTagSignals(raceId, key)),
+      );
+    }
   }
   return athleteSignals;
 };
@@ -179,7 +200,8 @@ const matchStartGateSignalWithRace = async ({
   starters,
   alreadyStartedIds,
   options,
-}: MatchStartGateSignalParams): Promise<StartGateMatchResult> => {
+  collector,
+}: MatchStartGateSignalParams & { collector?: BatchPersistCollector }): Promise<StartGateMatchResult> => {
   // Reviewed races derive starts from the complete signal log. Never freeze a
   // new first-arriving receiver into the starter or append a legacy assignment.
   if (race.timing?.startGate) return { status: "ignored_signal", reason: "receiver_policy" };
@@ -194,24 +216,45 @@ const matchStartGateSignalWithRace = async ({
     const existing = raceStarters.find((s) => s.id === matchedId);
     if (existing && (existing.start === undefined || existing.start === null)) {
       const healedAthlete: Starter = { ...existing, start: signal.ns };
-      await storage.saveRaceAthlete(race.id, healedAthlete);
       if (starters) {
         const idx = starters.findIndex((s) => s.id === matchedId);
         if (idx >= 0) starters[idx] = healedAthlete;
       }
       alreadyStartedIds?.add(matchedId);
-      const athleteSignals = await loadAthleteSignals(
-        storage,
-        race.id,
-        healedAthlete,
-      );
-      const recomputed = computeAthleteResult({
-        race,
-        athlete: healedAthlete,
-        signals: athleteSignals,
-        startSignalSource: "gate",
-      });
-      await storage.saveRaceResult(recomputed);
+      if (collector) {
+        collector.updatedStarters.set(matchedId, healedAthlete);
+        if (!options?.deferResultRecompute) {
+          const athleteSignals = await loadAthleteSignals(
+            storage,
+            race.id,
+            healedAthlete,
+            collector.signalsByTag,
+          );
+          const recomputed = computeAthleteResult({
+            race,
+            athlete: healedAthlete,
+            signals: athleteSignals,
+            startSignalSource: "gate",
+          });
+          collector.updatedResults.set(matchedId, recomputed);
+        }
+      } else {
+        await storage.saveRaceAthlete(race.id, healedAthlete);
+        if (!options?.deferResultRecompute) {
+          const athleteSignals = await loadAthleteSignals(
+            storage,
+            race.id,
+            healedAthlete,
+          );
+          const recomputed = computeAthleteResult({
+            race,
+            athlete: healedAthlete,
+            signals: athleteSignals,
+            startSignalSource: "gate",
+          });
+          await storage.saveRaceResult(recomputed);
+        }
+      }
     }
     return {
       status: "matched",
@@ -329,18 +372,26 @@ const matchStartGateSignalWithRace = async ({
     ...winner.athlete,
     start: signal.ns,
   };
+  if (starters) {
+    const idx = starters.findIndex((s) => s.id === updatedStarter.id);
+    if (idx >= 0) starters[idx] = updatedStarter;
+  }
 
-  const athleteSignals = await loadAthleteSignals(
-    storage,
-    race.id,
-    updatedStarter,
-  );
-  const result = computeAthleteResult({
-    race,
-    athlete: updatedStarter,
-    signals: athleteSignals,
-    startSignalSource: "gate",
-  });
+  let result: RaceResultRecord | undefined;
+  if (!options?.deferResultRecompute) {
+    const athleteSignals = await loadAthleteSignals(
+      storage,
+      race.id,
+      updatedStarter,
+      collector?.signalsByTag,
+    );
+    result = computeAthleteResult({
+      race,
+      athlete: updatedStarter,
+      signals: athleteSignals,
+      startSignalSource: "gate",
+    });
+  }
 
   const cleanGateId = canonicalEmitId(signal.id) || signal.seq.toString();
   const startEvent: TimeSignalStart = {
@@ -355,13 +406,24 @@ const matchStartGateSignalWithRace = async ({
   };
 
   if (!options?.dryRun) {
-    await storage.updateRaceGateSignalMatch(race.id, signal.timer, signal.id, {
-      athleteId: updatedStarter.id,
-      deviationNs: winner.deltaNs,
-    });
-    await storage.saveRaceAthlete(race.id, updatedStarter);
-    await storage.saveRaceResult(result);
-    await storage.saveRaceEvent(race.id, startEvent);
+    if (collector) {
+      collector.gateUpdates.push({
+        timer: signal.timer,
+        signalId: signal.id,
+        match: { athleteId: updatedStarter.id, deviationNs: winner.deltaNs },
+      });
+      collector.updatedStarters.set(updatedStarter.id, updatedStarter);
+      if (result) collector.updatedResults.set(updatedStarter.id, result);
+      collector.newEvents.push(startEvent);
+    } else {
+      await storage.updateRaceGateSignalMatch(race.id, signal.timer, signal.id, {
+        athleteId: updatedStarter.id,
+        deviationNs: winner.deltaNs,
+      });
+      await storage.saveRaceAthlete(race.id, updatedStarter);
+      if (result) await storage.saveRaceResult(result);
+      await storage.saveRaceEvent(race.id, startEvent);
+    }
   }
 
   return {
@@ -370,7 +432,7 @@ const matchStartGateSignalWithRace = async ({
     deviationNs: winner.deltaNs,
     alreadyMatched: false,
     starter: updatedStarter,
-    result,
+    ...(result ? { result } : {}),
     startEvent,
   };
 };
@@ -401,6 +463,24 @@ export const matchStartGateSignalsBatch = async ({
     }
   }
 
+  let signalsByTag: Map<string, TimeSignal[]> | null = null;
+  if (!options?.deferResultRecompute && sortedSignals.length > 0 && !race.timing?.startGate) {
+    const allTagSignals = await storage.listRaceTagSignals(race.id);
+    signalsByTag = new Map();
+    for (const sig of allTagSignals) {
+      const list = signalsByTag.get(sig.tag);
+      if (list) list.push(sig);
+      else signalsByTag.set(sig.tag, [sig]);
+    }
+  }
+  const collector: BatchPersistCollector = {
+    signalsByTag,
+    gateUpdates: [],
+    updatedStarters: new Map(),
+    updatedResults: new Map(),
+    newEvents: [],
+  };
+
   const summary: StartGateBatchResult = {
     total: sortedSignals.length,
     matched: 0,
@@ -421,6 +501,7 @@ export const matchStartGateSignalsBatch = async ({
       starters,
       alreadyStartedIds,
       options,
+      collector,
     });
 
     summary.results.push({ signal, outcome });
@@ -449,6 +530,35 @@ export const matchStartGateSignalsBatch = async ({
       case "ambiguous":
         summary.ambiguous += 1;
         break;
+    }
+  }
+
+  if (!options?.dryRun) {
+    if (collector.gateUpdates.length > 0) {
+      if (storage.updateRaceGateSignalMatches) {
+        await storage.updateRaceGateSignalMatches(race.id, collector.gateUpdates);
+      } else {
+        for (const u of collector.gateUpdates) {
+          await storage.updateRaceGateSignalMatch(race.id, u.timer, u.signalId, u.match);
+        }
+      }
+    }
+    if (collector.updatedStarters.size > 0) {
+      await storage.saveRaceAthletes(race.id, [...collector.updatedStarters.values()]);
+    }
+    if (collector.updatedResults.size > 0) {
+      const results = [...collector.updatedResults.values()];
+      if (storage.saveRaceResults) await storage.saveRaceResults(results);
+      else for (const r of results) await storage.saveRaceResult(r);
+    }
+    if (collector.newEvents.length > 0) {
+      if (storage.saveRaceEvents) {
+        await storage.saveRaceEvents(race.id, collector.newEvents);
+      } else {
+        for (const ev of collector.newEvents) {
+          await storage.saveRaceEvent(race.id, ev);
+        }
+      }
     }
   }
 

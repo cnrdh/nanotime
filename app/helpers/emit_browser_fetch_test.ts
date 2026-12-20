@@ -1,0 +1,152 @@
+import "../../server/helpers/temporal_polyfill.ts";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  clearBrowserEmitFetchCache,
+  fetchRaceTimingInBrowser,
+} from "./emit_browser_fetch.ts";
+import type { EmitIncident, EmitIncidentApiV1 } from "../../server/ingest/emit/types.ts";
+
+const serial = 876200541;
+const raceId = "browser-fetch-race";
+const initialUrl = `https://api.emit.se/v1/incidents/${serial}?MinDate=20261220000000`;
+const nextF = btoa("idMmin=10&idPmin=0&idRmin=0");
+const nextUrl = `${initialUrl}&f=${nextF}`;
+
+const makeRow = (id: number): EmitIncident => ({
+  Id: id,
+  UnitId: serial,
+  IncidentNumber: id,
+  PostCode: 248,
+  MessageType: "TagPassMessage",
+  ServerTimeStamp: "2026-12-20T12:00:00",
+  OriginalMessage: `!${id}\tY${serial}\tBM\tE12:00:00.123\tN42\tC248\tM${id}\tz2026-12-20 12:00:00\t`,
+});
+
+describe("browser-direct Emit timing fetch", () => {
+  it("fetches Emit directly, sends 1 compact raw-lines POST when new data arrives, and 0 POSTs when idle", async () => {
+    clearBrowserEmitFetchCache();
+    let getPlanCalls = 0;
+    const postedBodies: Array<{ lines?: string[]; checkpoints?: Array<{ serial: number; nextRequest: string }> }> = [];
+    const emitUrls: string[] = [];
+
+    const apiFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith(`/api/race/${raceId}/emit-checkpoints`)) {
+        getPlanCalls++;
+        return Response.json({
+          ok: true,
+          raceId,
+          from: "2026-12-20",
+          until: "2026-12-20",
+          serials: [serial],
+          checkpoints: [],
+        });
+      }
+      if (url.endsWith(`/api/race/${raceId}/emit-batches`) && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        postedBodies.push(body);
+        return Response.json({
+          ok: true,
+          raceId,
+          received: body.lines.length,
+          inserted: body.lines.length,
+          signalsInserted: body.lines.length,
+        });
+      }
+      throw new Error(`Unexpected API call: ${init?.method ?? "GET"} ${url}`);
+    };
+
+    let pageData: EmitIncident[] = [makeRow(1), makeRow(2)];
+    const emitTransport = {
+      async fetchPage(url: string): Promise<EmitIncidentApiV1> {
+        emitUrls.push(url);
+        if (url === initialUrl) {
+          return { Incidents: pageData, NextRequest: nextUrl, NextSet: nextF } as EmitIncidentApiV1;
+        }
+        return { Incidents: [], NextRequest: nextUrl, NextSet: nextF } as EmitIncidentApiV1;
+      },
+    };
+
+    const first = await fetchRaceTimingInBrowser({
+      raceId,
+      apiFetch,
+      emitTransport,
+      now: () => 1_000_000,
+    });
+    assert.equal(getPlanCalls, 1);
+    assert.equal(first.uploadedBatches, 1);
+    assert.equal(first.inserted, 2);
+    assert.equal(postedBodies.length, 1);
+    assert.equal(postedBodies[0].lines?.length, 2);
+    assert.equal(postedBodies[0].checkpoints?.[0]?.nextRequest, nextUrl);
+
+    // Second tick (idle): 0 POSTs to Nanotime, 0 extra plan GETs, resumes directly from nextUrl!
+    pageData = [];
+    const idle = await fetchRaceTimingInBrowser({
+      raceId,
+      apiFetch,
+      emitTransport,
+      now: () => 1_010_000,
+    });
+    assert.equal(getPlanCalls, 1, "reuses cached checkpoint plan within TTL");
+    assert.equal(postedBodies.length, 1, "must send ZERO POSTs to Nanotime when idle");
+    assert.equal(idle.uploadedBatches, 0);
+    assert.equal(idle.inserted, 0);
+    assert.equal(emitUrls.at(-1), nextUrl);
+  });
+
+  it("retains lines and does not advance cached cursor when server returns 409 busy", async () => {
+    clearBrowserEmitFetchCache();
+    let postAttempt = 0;
+    const emitUrls: string[] = [];
+
+    const apiFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith(`/api/race/${raceId}/emit-checkpoints`)) {
+        return Response.json({
+          ok: true,
+          raceId,
+          from: "2026-12-20",
+          until: "2026-12-20",
+          serials: [serial],
+          checkpoints: [],
+        });
+      }
+      postAttempt++;
+      if (postAttempt === 1) {
+        return Response.json({ ok: false, error: "Timing for this race is still processing" }, { status: 409 });
+      }
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      return Response.json({
+        ok: true,
+        raceId,
+        received: body.lines.length,
+        inserted: body.lines.length,
+        signalsInserted: body.lines.length,
+      });
+    };
+
+    const emitTransport = {
+      async fetchPage(url: string): Promise<EmitIncidentApiV1> {
+        emitUrls.push(url);
+        return {
+          Incidents: url === initialUrl ? [makeRow(5)] : [],
+          NextRequest: nextUrl,
+          NextSet: nextF,
+        } as EmitIncidentApiV1;
+      },
+    };
+
+    const busy = await fetchRaceTimingInBrowser({ raceId, apiFetch, emitTransport, now: () => 2_000_000 });
+    assert.equal(busy.uploadedBatches, 0);
+    assert.equal(busy.errors.length, 1);
+
+    // Retry must still start from initialUrl (not nextUrl) and upload the line cleanly.
+    const retry = await fetchRaceTimingInBrowser({ raceId, apiFetch, emitTransport, now: () => 2_005_000 });
+    assert.equal(retry.uploadedBatches, 1);
+    assert.equal(retry.inserted, 1);
+    assert.equal(retry.errors.length, 0);
+    assert.ok(emitUrls.filter((u) => u === initialUrl).length >= 2);
+  });
+});

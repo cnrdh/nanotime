@@ -1,5 +1,6 @@
 import { DEFAULT_POLL_INTERVAL_MS, parsePollIntervalMs } from "./poll_interval.ts";
 import { createPollOutput } from "./poll_output.ts";
+import { applyEnvSelection, type CliEnv, matchEnvArg } from "./remote_cf.ts";
 import { raceEmitPollScope } from "../ingest/emit/time_cursor.ts";
 import "../helpers/temporal_polyfill.ts";
 import { pathToFileURL } from "node:url";
@@ -210,6 +211,7 @@ export const parsePollCliConfig = (
     return { val: next, nextIdx: idx + 1 };
   };
 
+  let envSel: CliEnv | undefined;
   let cliRaceId: string | undefined;
   const setRaceId = (value: string) => {
     const id = value.trim();
@@ -220,6 +222,15 @@ export const parsePollCliConfig = (
   };
   for (let i = 0; i < args.length; i++) {
     const token = args[i];
+    const envMatch = matchEnvArg(args, i);
+    if (envMatch) {
+      envSel = applyEnvSelection(envSel, envMatch.env);
+      if (envSel === "production") {
+        throw new Error("Use `nt emit poll --env=production` (or server/cli/emit_relay.ts) for production polling");
+      }
+      i += envMatch.consumed - 1;
+      continue;
+    }
     if (token === "-h" || token === "--help") {
       config.help = true;
       continue;

@@ -8,6 +8,8 @@ import {
   type AuthConfig,
   type AuthUser,
   canOperateOrg,
+  canOperateRace,
+  isRacePublic,
   publicOrg,
   readJsonBodyBounded,
   readSessionUser,
@@ -70,6 +72,9 @@ const collectCatalogOrgs = async (
   // can pick existing organizers even before they have standalone org records.
   const isAdmin = viewer?.role === "admin";
   for (const race of races) {
+    if (!isRacePublic(race)) {
+      if (!viewer || !(await canOperateRace(viewer, race, storage))) continue;
+    }
     const rawOrgs = Array.isArray(race.orgs) ? race.orgs : [];
     for (const raw of rawOrgs) {
       const candidate = raw as Partial<Org> | undefined;

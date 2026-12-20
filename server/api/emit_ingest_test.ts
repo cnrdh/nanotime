@@ -131,3 +131,46 @@ test("Emit records without PostCode remain ingestible; start gates recover after
     assert.equal((await h.storage.listRaceGateSignals(race.id))[0].matchedAthleteId,"athlete-1");
   }finally{h.mock.close();}
 });
+
+test("REST /api/race/:id/emit-checkpoints and /emit-batches accept compact raw lines, reject CRLF serial mismatch, preserve monotonic cursors, and batch 500 start gates within D1 budget",async()=>{
+  const h=await harness();
+  try{
+    const cpRes=await h.call("GET",undefined,"test-only",`/api/race/${race.id}/emit-checkpoints`);
+    assert.equal(cpRes.status,200);
+    const cpJson=await cpRes.json() as {ok:boolean;raceId:string;serials:number[];from:string;until:string;checkpoints:unknown[]};
+    assert.equal(cpJson.ok,true);
+    assert.deepEqual(cpJson.serials,[serial]);
+
+    const newerUrl=`https://api.emit.se/v1/incidents/${serial}?MinDate=20261220000000&f=${btoa("idMmin=50&idPmin=0&idRmin=0")}`;
+    const olderUrl=`https://api.emit.se/v1/incidents/${serial}?MinDate=20261220000000&f=${btoa("idMmin=10&idPmin=0&idRmin=0")}`;
+    const line1=`!11\tY${serial}\tBM\tE10:01:00.123\tN10\tC248\tM11\tz2026-12-20 10:01:00\t`;
+    const post1=await h.call("POST",{lines:[line1],checkpoints:[{serial,nextRequest:newerUrl}]}, "test-only", `/api/race/${race.id}/emit-batches`);
+    assert.equal(post1.status,200,await post1.clone().text());
+    assert.equal((await post1.json()).signalsInserted,1);
+
+    // Out-of-order older checkpoint must not regress newer server cursor
+    const line2=`!12\tY${serial}\tBM\tE10:02:00.123\tN10\tC248\tM12\tz2026-12-20 10:02:00\t`;
+    const post2=await h.call("POST",{lines:[line2],checkpoints:[{serial,nextRequest:olderUrl}]}, "test-only", `/api/race/${race.id}/emit-batches`);
+    assert.equal(post2.status,200);
+    const scope=raceEmitPollScope(race.id,"2026-12-20","2026-12-20");
+    assert.equal((await h.storage.getPollCheckpoint(serial,scope))?.nextRequest,newerUrl);
+
+    // Duplicate checkpoint serials and CRLF mismatched serials are rejected with 400
+    assert.equal((await h.call("POST",{lines:[line1],checkpoints:[{serial,nextRequest:newerUrl},{serial,nextRequest:newerUrl}]}, "test-only", `/api/race/${race.id}/emit-batches`)).status,400);
+    assert.equal((await h.call("POST",{raceId:race.id,incidents:[{...row(20),OriginalMessage:`!20\tY999999999\r\n`}]} )).status,400);
+
+    // 500 start-gate pulses stay far under 1000 D1 invocations when batched
+    await h.storage.saveRaceAthletes(race.id,Array.from({length:500},(_,i)=>({
+      id:`g-${i}`,bib:100+i,gn:"Gate",fn:String(i),gender:"m",cat:"M",tags:[String(5000+i)],
+      startplanned:`09:${String(Math.floor(i/60)).padStart(2,"0")}:${String(i%60).padStart(2,"0")}`,
+    })));
+    const gateLines=Array.from({length:500},(_,i)=>{
+      const mm=String(Math.floor(i/60)).padStart(2,"0"), ss=String(i%60).padStart(2,"0");
+      return `!${1000+i}\tY${serial}\tBP\tF0-1 09:${mm}:${ss}.100\tC248\tM${1000+i}\tz2026-12-20 09:${mm}:${ss}\t`;
+    });
+    h.mock.metrics.calls=0; h.mock.metrics.limit=1000;
+    const gateRes=await h.call("POST",{lines:gateLines},"test-only",`/api/race/${race.id}/emit-batches`);
+    assert.equal(gateRes.status,200,await gateRes.clone().text());
+    assert.ok(h.mock.metrics.calls<150,`Expected batched start-gate calls < 150, got ${h.mock.metrics.calls}`);
+  }finally{h.mock.close();}
+});

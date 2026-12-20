@@ -11,9 +11,7 @@ export const createRaceAthletesHandler = (
   return async (c: Context) => {
     const raceId = c.req.param("raceid");
     const race = await storage.getRace(raceId);
-    if (race) {
-      await assertCanViewRace(c, race, authConfig, storage);
-    }
+    await assertCanViewRace(c, race, authConfig, storage);
     return streamText(c, async (stream) => {
       const starters = await storage.listRaceAthletes(raceId);
       for (const starter of starters) {

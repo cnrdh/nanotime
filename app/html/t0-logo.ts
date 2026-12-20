@@ -9,36 +9,63 @@ interface LogoElement {
   hasAttribute: (name: string) => boolean;
 }
 
+const safeLogoHref = (raw: string | null): string => {
+  const value = (raw ?? "/").trim();
+  if (!value) return "/";
+  if (value.startsWith("/") && !value.startsWith("//")) return value;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.href;
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return "/";
+};
+
 const getLogoProps = (elmt: LogoElement) => {
   const name = "nanotime";
   const size = elmt.getAttribute("size") === "lg" ? "lg" : "sm";
-  const href = elmt.hasAttribute("href") ? elmt.getAttribute("href")! : "/";
+  const href = elmt.hasAttribute("href") ? safeLogoHref(elmt.getAttribute("href")) : "/";
   return { size, href, name } satisfies LogoProps;
 };
 
-const headerHtml = ({ size, href, name }: LogoProps) => {
+const renderLogoDom = (host: HTMLElement, { size, href, name }: LogoProps) => {
   const isLg = size === "lg";
-  const fontSize = isLg ? "clamp(1.85rem, 4.5vw, 2.5rem)" : "28px";
-  const tracking = isLg ? "-1.5px" : "-1px";
-  const weight = isLg ? "750" : "750";
+  const header = document.createElement("header");
+  header.style.display = "grid";
+  header.style.alignItems = "center";
 
-  return `<header style="display: grid; align-items: center;">
-<nav style="display: grid; align-items: center;">
-  <a
-    href="${href}"
-    style="display: grid; align-items: center; font-size: ${fontSize}; font-weight: ${weight}; letter-spacing: ${tracking}; text-decoration: none; line-height: 1;"
-  >
-    <span class="t0-title-gradient t0-logo-wordmark">${name}</span>
-  </a>
-</nav>
-</header>`;
+  const nav = document.createElement("nav");
+  nav.style.display = "grid";
+  nav.style.alignItems = "center";
+
+  const link = document.createElement("a");
+  link.setAttribute("href", href);
+  link.style.display = "grid";
+  link.style.alignItems = "center";
+  link.style.fontSize = isLg ? "clamp(1.85rem, 4.5vw, 2.5rem)" : "28px";
+  link.style.fontWeight = "750";
+  link.style.letterSpacing = isLg ? "-1.5px" : "-1px";
+  link.style.textDecoration = "none";
+  link.style.lineHeight = "1";
+
+  const span = document.createElement("span");
+  span.className = "t0-title-gradient t0-logo-wordmark";
+  span.textContent = name;
+
+  link.appendChild(span);
+  nav.appendChild(link);
+  header.appendChild(nav);
+  host.replaceChildren(header);
 };
 
 customElements.define(
   "t0-logo",
   class extends HTMLElement {
     connectedCallback() {
-      this.innerHTML = headerHtml(getLogoProps(this));
+      renderLogoDom(this, getLogoProps(this));
     }
   },
 );

@@ -413,13 +413,13 @@ const buildSingleRaceD1SyncSql = async (
 
   for (const s of tagSignals) {
     stmts.push(
-      `INSERT OR IGNORE INTO race_tag_signals (race_id, tag, timer, seq, ns, id, code) VALUES (${rid}, ${
+      `INSERT OR IGNORE INTO race_tag_signals (race_id, tag, timer, seq, ns, id, code, elapsed_ns) VALUES (${rid}, ${
         sqlString(s.tag)
       }, ${sqlString(s.timer)}, ${sqlString(s.seq.toString())}, ${
         sqlString(s.ns.toString())
       }, ${sqlNullableString(s.id)}, ${
         s.code !== undefined ? Number(s.code) : "NULL"
-      });`,
+      }, ${s.elapsedNs !== undefined ? sqlString(s.elapsedNs.toString()) : "NULL"});`,
     );
   }
 

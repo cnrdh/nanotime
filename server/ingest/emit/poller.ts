@@ -170,9 +170,9 @@ export interface IncidentIdGap {
 export type PortIdGap = IncidentIdGap;
 
 const DEFAULT_PORT_MESSAGE_PAGE_SIZE = 100;
-const DEFAULT_MAX_PORT_GAP_PAGES = 50;
+const DEFAULT_MAX_PORT_GAP_PAGES = 200;
 const DEFAULT_TAG_PASS_MESSAGE_PAGE_SIZE = 2500;
-const DEFAULT_MAX_TAG_PASS_GAP_PAGES = 50;
+const DEFAULT_MAX_TAG_PASS_GAP_PAGES = 200;
 
 export const parseEmitCursorF = (
   rawNextSet: string | undefined | null,
@@ -243,8 +243,36 @@ export const buildEmitTagPassGapUrl = (
  */
 const extractDayKey = (ts: string | undefined | null): string | null => {
   if (typeof ts !== "string") return null;
-  const m = ts.trim().match(/^(\d{4}-\d{2}-\d{2})/);
-  return m ? m[1] : null;
+  const trimmed = ts.trim();
+  const iso = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (iso) return iso[1];
+  const compact = trimmed.match(/^(\d{4})(\d{2})(\d{2})/);
+  if (compact) return `${compact[1]}-${compact[2]}-${compact[3]}`;
+  return null;
+};
+
+const extractMinDayFromOptions = (options: PollEmitOptions): string | null => {
+  const raw = options.from ?? options.minDate;
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const minDate = new URL(trimmed).searchParams.get("MinDate");
+      return extractDayKey(minDate);
+    } catch {
+      return null;
+    }
+  }
+  return extractDayKey(trimmed);
+};
+
+const isIncidentBeforeMinDate = (
+  incident: EmitIncident,
+  minDate: string | null,
+): boolean => {
+  if (!minDate) return false;
+  const day = extractDayKey(incident.ServerTimeStamp);
+  return day !== null && day < minDate;
 };
 
 const isIncidentAfterMaxDate = (
@@ -274,28 +302,37 @@ const findMessageTypeIdGaps = (
   );
   if (rows.length < pageSize) return [];
 
-  const byDay = new Map<string, { day: string; minId: number; maxId: number }>();
-  for (const x of rows) {
+  const sorted = [...rows].sort((a, b) => a.Id - b.Id);
+  const runs: { day: string; minId: number; maxId: number; lastM: number }[] = [];
+  for (const x of sorted) {
     const day = x.ServerTimeStamp.slice(0, 10);
-    const cur = byDay.get(day);
-    if (!cur) {
-      byDay.set(day, { day, minId: x.Id, maxId: x.Id });
+    const m = typeof x.IncidentNumber === "number" && Number.isSafeInteger(x.IncidentNumber)
+      ? x.IncidentNumber
+      : 0;
+    const prev = runs[runs.length - 1];
+    const sameDayReset = prev !== undefined &&
+      prev.day === day &&
+      prev.lastM > 0 &&
+      m > 0 &&
+      m <= prev.lastM &&
+      x.Id > prev.maxId;
+    if (!prev || prev.day !== day || sameDayReset) {
+      runs.push({ day, minId: x.Id, maxId: x.Id, lastM: m });
     } else {
-      if (x.Id < cur.minId) cur.minId = x.Id;
-      if (x.Id > cur.maxId) cur.maxId = x.Id;
+      if (x.Id > prev.maxId) prev.maxId = x.Id;
+      if (m > prev.lastM) prev.lastM = m;
     }
   }
-  if (byDay.size === 0) return [];
+  if (runs.length === 0) return [];
 
-  const days = [...byDay.values()].sort((a, b) => a.minId - b.minId);
   const gaps: IncidentIdGap[] = [];
-  if (floorId !== undefined && floorId < days[0].minId) {
-    gaps.push({ minId: floorId, maxId: days[0].minId - 1 });
+  if (floorId !== undefined && floorId < runs[0].minId) {
+    gaps.push({ minId: floorId, maxId: runs[0].minId - 1 });
   }
-  for (let i = 0; i < days.length - 1; i++) {
-    if (maxDay && days[i].day > maxDay) continue;
-    const minId = days[i].maxId + 1;
-    const maxId = days[i + 1].minId - 1;
+  for (let i = 0; i < runs.length - 1; i++) {
+    if (maxDay && runs[i].day > maxDay) continue;
+    const minId = runs[i].maxId + 1;
+    const maxId = runs[i + 1].minId - 1;
     if (minId <= maxId) {
       gaps.push({ minId, maxId });
     }
@@ -386,12 +423,14 @@ export const pollEmitIncidents = async (
       ? options.backoffFactor
       : 1.5;
 
+  const minDay = extractMinDayFromOptions(options);
   const maxDay = extractDayKey(maxDate);
   const shouldSaveCheckpoint = saveCheckpoint ?? (maxDay === null);
   const shouldResume = resumeFromCheckpoint ??
     (options.initialUrl === undefined && options.from === undefined);
 
   let currentUrl = resolveFallbackUrl(options);
+  let lastSavedCheckpointUrl: string | undefined;
   let lastIncidentId: number | undefined;
   let lastIncidentNumber: number | undefined;
   let latestServerTimeStamp: string | undefined;
@@ -413,6 +452,7 @@ export const pollEmitIncidents = async (
     const checkpoint = await storage.getPollCheckpoint(serial, options.checkpointScope);
     if (checkpoint?.nextRequest) {
       currentUrl = checkpoint.nextRequest;
+      lastSavedCheckpointUrl = checkpoint.nextRequest;
       lastIncidentId = checkpoint.lastIncidentId;
       lastIncidentNumber = checkpoint.lastIncidentNumber;
       latestServerTimeStamp = checkpoint.latestServerTimeStamp;
@@ -498,9 +538,13 @@ export const pollEmitIncidents = async (
         }
         if (events.length) await onIncidents?.(events);
       };
-      const inWindow = incidents.filter(incident => !isIncidentAfterMaxDate(incident, maxDay));
+      const inWindow = incidents.filter(
+        (incident) =>
+          !isIncidentBeforeMinDate(incident, minDay) &&
+          !isIncidentAfterMaxDate(incident, maxDay),
+      );
       inWindowOnPage = inWindow.length;
-      afterMaxDateOnPage = incidents.length - inWindowOnPage;
+      afterMaxDateOnPage = incidents.filter((incident) => isIncidentAfterMaxDate(incident, maxDay)).length;
       await persistRows(inWindow, data?.UnitStatus, true);
 
       const rawNext = normalizeNextRequest(data?.NextRequest, pageUrl);
@@ -586,7 +630,11 @@ export const pollEmitIncidents = async (
             );
             if (gapRows.length === 0) continue;
 
-            const inWindow = gapRows.filter(incident => !isIncidentAfterMaxDate(incident, maxDay));
+            const inWindow = gapRows.filter(
+              (incident) =>
+                !isIncidentBeforeMinDate(incident, minDay) &&
+                !isIncidentAfterMaxDate(incident, maxDay),
+            );
             const gapInWindow = inWindow.length;
             await persistRows(inWindow, gapData?.UnitStatus ?? data?.UnitStatus, false);
 
@@ -682,7 +730,8 @@ export const pollEmitIncidents = async (
       await onPage?.({ url: pageUrl, nextUrl: nextRequest, urlChanged,
         incidentCount: incidents.length, insertedCount: insertedOnPage, unitStatus: data?.UnitStatus });
       if (signal?.aborted) throw new Error("Emit polling aborted before checkpoint");
-      if ((urlChanged || strictCursor) && shouldSaveCheckpoint) {
+      const checkpointIdleUnchanged = !urlChanged && incidents.length === 0 && lastSavedCheckpointUrl === nextRequest;
+      if ((urlChanged || strictCursor) && shouldSaveCheckpoint && !checkpointIdleUnchanged) {
         const checkpoint: PollCheckpoint = {
           serial, nextRequest, updatedAt: Temporal.Now.instant().toString(),
           ...(data?.NextSet !== undefined ? { nextSet: data.NextSet } : {}),
@@ -691,6 +740,7 @@ export const pollEmitIncidents = async (
           ...(latestServerTimeStamp ? { latestServerTimeStamp } : {}),
         };
         await storage.savePollCheckpoint(checkpoint, options.checkpointScope);
+        lastSavedCheckpointUrl = nextRequest;
       }
       currentUrl = nextRequest;
       if (urlChanged) visited.add(pageUrl);

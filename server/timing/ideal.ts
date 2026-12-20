@@ -1129,6 +1129,7 @@ export const isEventVisibleToPublicIdeal = (
   pairedIds: ReadonlySet<string>,
   tagToAthleteIds: ReadonlyMap<string, readonly string[]>,
   selectedEventIds?: ReadonlySet<string>,
+  bibToAthleteId?: ReadonlyMap<number, string>,
 ): boolean => {
   switch (ev.op) {
     case "tag":
@@ -1139,9 +1140,16 @@ export const isEventVisibleToPublicIdeal = (
     case "raw":
     case "gate":
     case "start": {
+      if (selectedEventIds?.has(ev.id)) {
+        return true;
+      }
       const ids = new Set<string>();
       if ("athleteId" in ev && ev.athleteId) {
         ids.add(ev.athleteId);
+      }
+      if ("bib" in ev && ev.bib !== undefined && bibToAthleteId) {
+        const byBib = bibToAthleteId.get(ev.bib);
+        if (byBib) ids.add(byBib);
       }
       if ("tag" in ev && ev.tag) {
         for (const id of tagToAthleteIds.get(ev.tag) ?? []) {
@@ -1153,7 +1161,7 @@ export const isEventVisibleToPublicIdeal = (
         if (!pairedIds.has(id)) return false;
       }
       if (ev.op === "pass" && selectedEventIds !== undefined) {
-        return selectedEventIds.has(ev.id);
+        return false;
       }
       return true;
     }

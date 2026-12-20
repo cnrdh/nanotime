@@ -10,6 +10,7 @@ import {
   isEventVisibleToPublicIdeal,
 } from "../timing/ideal.ts";
 import {
+  dedicatedStartDevices,
   type ReducedRaceState,
   reduceRaceStateFromStorage,
 } from "../timing/reduce_race.ts";
@@ -232,42 +233,6 @@ export interface BuiltDualChunk {
   untilNs?: string;
 }
 
-/**
- * Returns device serials whose ONLY configured role in this race is `"start"`
- * (i.e. a dedicated chip start mat without a shared finish/split loop), so
- * chip passes from those devices emit `op: "start"` directly.
- */
-const dedicatedStartDevices = (race: Race): Set<string> => {
-  const startIds = new Set<string>();
-  const nonStartIds = new Set<string>();
-  const record = (id: unknown, role: string | undefined) => {
-    const s = String(id ?? "").trim();
-    if (!s) return;
-    const norm = s.startsWith("emit:") ? s.slice(5) : s;
-    if (role === "start") {
-      startIds.add(s);
-      startIds.add(norm);
-    } else {
-      nonStartIds.add(s);
-      nonStartIds.add(norm);
-    }
-  };
-  for (const t of race.timers ?? []) {
-    record(t.id, t.role);
-    if ("serial" in t && t.serial !== undefined) record(t.serial, t.role);
-  }
-  for (const g of race.groups ?? []) {
-    for (const gt of g.timers ?? []) {
-      for (const id of gt.ids ?? []) record(id, gt.role);
-    }
-  }
-  const onlyStart = new Set<string>();
-  for (const id of startIds) {
-    if (!nonStartIds.has(id)) onlyStart.add(id);
-  }
-  return onlyStart;
-};
-
 export const filterRawEmitEntriesForPublicIdeal = (
   entries: readonly RawEmitEntry[],
   race: Race,
@@ -290,16 +255,13 @@ export const filterRawEmitEntriesForPublicIdeal = (
   return entries.filter((entry) => {
     if (allowedRaw.has(entry.rawLine)) return true;
     try {
-      const parsed = parseEmitText(entry.rawLine);
-      const sig = timeSignalFromEmit(parsed, timeZone);
-      if (!sig || !("tag" in sig)) return false;
       const ev = emitLineToSignalEvent(entry.rawLine, timeZone, {
         serverTimeStamp: entry.serverTimeStamp,
         fallbackNs: entry.ns,
         includeRawFallback: false,
         startDevices,
       });
-      if (!ev || ev.op !== "pass") return false;
+      if (!ev) return false;
       return isEventVisibleToPublicIdeal(
         ev,
         pairedIds,

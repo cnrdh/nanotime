@@ -9,13 +9,13 @@
   color: var(--secondary-foreground);
   border-radius: calc(var(--radius) + 4px);
 }
-.t0-segment-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 0.75rem; }
+.t0-segment-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.75rem; }
 .t0-segment-heading h3 { margin: 0; font-size: 0.95rem; font-weight: 650; }
 .t0-segment-performance p { margin: 0; font-size: 0.75rem; color: var(--muted-foreground); line-height: 1.5; }
 .t0-segment-heading p { margin-top: 0.25rem; }
-.t0-segment-scope { display: flex; align-items: center; gap: 0.5rem; font-size: 0.75rem; }
+.t0-segment-scope { display: grid; grid-auto-flow: column; grid-auto-columns: max-content; align-items: center; gap: 0.5rem; font-size: 0.75rem; }
 .t0-segment-scope select { min-height: 2.75rem; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius); padding: 0.25rem 0.5rem; background: var(--background); color: var(--foreground); }
-.t0-segment-overall { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.5rem; padding: 0.5rem 0; }
+.t0-segment-overall { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem 1.5rem; padding: 0.5rem 0; }
 .t0-segment-overall > span { font-size: 0.75rem; color: var(--muted-foreground); }
 .t0-segment-overall dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; margin: 0 0 0 auto; }
 .t0-segment-overall dt { font-size: 0.7rem; color: var(--muted-foreground); }
@@ -30,7 +30,7 @@
 .t0-segment-columns { display: grid; grid-template-columns: repeat(var(--segment-count), minmax(2.75rem, 1fr)); min-width: 100%; width: max-content; }
 .t0-segment-column { border: 0; padding: 0; background: transparent; color: var(--muted-foreground); cursor: pointer; border-radius: 0.25rem; }
 .t0-segment-column:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
-.t0-segment-track { position: relative; display: flex; align-items: end; justify-content: center; height: var(--segment-height); border-top: 1px solid var(--muted-foreground); border-bottom: 1px solid var(--border); }
+.t0-segment-track { position: relative; display: grid; align-items: end; justify-items: center; height: var(--segment-height); border-top: 1px solid var(--muted-foreground); border-bottom: 1px solid var(--border); }
 .t0-segment-track::before { content: ""; position: absolute; inset: 50% 0 auto; border-top: 1px dashed var(--border); }
 .t0-segment-bar { position: relative; display: block; width: 55%; background: var(--primary); opacity: 0.45; border-radius: 0.2rem 0.2rem 0 0; }
 .t0-segment-column[aria-pressed="true"] .t0-segment-bar,
@@ -40,7 +40,7 @@
 .t0-segment-number { display: grid; place-items: center; height: var(--segment-label-height); font-size: 0.7rem; }
 .t0-segment-missing { align-self: center; }
 .t0-segment-detail { display: grid; gap: 0.5rem; padding: 0.75rem; background: var(--card); color: var(--card-foreground); border-radius: var(--radius); min-width: 0; }
-.t0-segment-selected { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.5rem; font-size: 0.85rem; overflow-wrap: anywhere; }
+.t0-segment-selected { display: grid; grid-auto-flow: column; grid-auto-columns: max-content; justify-content: start; align-items: baseline; gap: 0.25rem 0.5rem; font-size: 0.85rem; overflow-wrap: anywhere; }
 .t0-segment-index { color: var(--muted-foreground); }
 .t0-segment-detail dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: 0.65rem 1rem; margin: 0; }
 .t0-segment-detail .t0-segment-leg-metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); }
@@ -82,7 +82,7 @@
 .t0-athlete-metadata { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .t0-athlete-meta-group { display: grid; align-content: start; gap: 0.75rem; min-width: 0; padding: 1.25rem; background: var(--secondary); color: var(--secondary-foreground); border-radius: calc(var(--radius) + 4px); }
 .t0-athlete-meta-group:not(:has(.t0-dialog-meta > div)) { display: none; }
-.t0-athlete-meta-link { display: inline-flex; align-items: flex-start; min-height: 2.75rem; color: inherit; font: inherit; text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 0.2em; }
+.t0-athlete-meta-link { display: inline-grid; align-items: start; min-height: 2.75rem; color: inherit; font: inherit; text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 0.2em; }
 .t0-athlete-meta-link:hover { text-decoration-color: currentColor; }
 .t0-athlete-sheet .t0-dialog-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; gap: 0.75rem; }
 .t0-athlete-sheet .t0-dialog-meta > div { min-width: 0; overflow-wrap: anywhere; }

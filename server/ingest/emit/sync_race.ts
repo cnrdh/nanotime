@@ -13,7 +13,7 @@ import type { PollCheckpoint, StorageBackend } from "../../storage/types.ts";
 import {
   emitTimerSerials,
   processIncidentsIntoSignals,
-  recomputeRaceResults,
+  recomputeRaceResultsWithState,
 } from "../../timing/engine.ts";
 import { getPairedIdealAthleteIds } from "../../timing/ideal.ts";
 import { reduceRaceStateFromStorage } from "../../timing/reduce_race.ts";
@@ -246,7 +246,12 @@ const processRaceTiming = async (
         }
       }
       if (gates.length) {
-        const batch = await matchStartGateSignalsBatch({ race, storage, signals: gates });
+        const batch = await matchStartGateSignalsBatch({
+          race,
+          storage,
+          signals: gates,
+          options: { deferResultRecompute: true },
+        });
         for (const item of batch.results) {
           if (item.outcome.status === "matched" && item.outcome.startEvent) {
             newSignalEvents.push(item.outcome.startEvent);
@@ -265,7 +270,11 @@ const processRaceTiming = async (
   pendingSerials.push(...collected.pendingSerials);
 
   await signalChain;
-  if (needsRecompute) await recomputeRaceResults(race, storage);
+  let precomputedReduced = null;
+  if (needsRecompute) {
+    const recomputed = await recomputeRaceResultsWithState(race, storage);
+    precomputedReduced = recomputed.reduced;
+  }
 
   if (inserted > 0 || newRawLines.length > 0 || newSignalEvents.length > 0) {
     invalidateDualChunkCache(storage, race.id);
@@ -275,6 +284,7 @@ const processRaceTiming = async (
     if (forcePublishAll) {
       await publishRaceSnapshots(race, storage, r2, {
         only: ["signal", "meta", "startlist", "times", "live"],
+        reduced: precomputedReduced,
       });
     } else if (
       newRawLines.length > 0 ||
@@ -282,7 +292,7 @@ const processRaceTiming = async (
       inserted > 0
     ) {
       if (race.competition === "ideal") {
-        const reducedAfter = await reduceRaceStateFromStorage(race, storage, {
+        const reducedAfter = precomputedReduced ?? await reduceRaceStateFromStorage(race, storage, {
           includeGates: true,
           includeFinishPhotocells: true,
           includeLiveEvents: false,
@@ -305,11 +315,13 @@ const processRaceTiming = async (
           await publishRaceSnapshots(race, storage, r2, {
             only: appended ? ["meta", "times", "live"] : ["times"],
             persistManifest: false,
+            reduced: reducedAfter,
           });
         } else {
           await publishRaceSnapshots(race, storage, r2, {
             only: ["times"],
             persistManifest: false,
+            reduced: reducedAfter,
           });
         }
       } else if (newRawLines.length > 0 || newSignalEvents.length > 0) {
@@ -320,13 +332,15 @@ const processRaceTiming = async (
           r2,
         );
         await publishRaceSnapshots(race, storage, r2, {
-          only: appended ? ["meta", "times"] : ["times"],
+          only: appended ? ["meta", "times", "live"] : ["times"],
           persistManifest: false,
+          reduced: precomputedReduced,
         });
       } else {
         await publishRaceSnapshots(race, storage, r2, {
           only: ["times"],
           persistManifest: false,
+          reduced: precomputedReduced,
         });
       }
     }

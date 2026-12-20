@@ -137,6 +137,52 @@ const normalizeTimerId = (raw: string): string => {
   return stripped.split(":")[0];
 };
 
+const coerceBigIntOpt = (v: unknown): bigint | undefined => {
+  if (v === undefined || v === null || v === "") return undefined;
+  if (typeof v === "bigint") return v;
+  try {
+    return BigInt(v as string | number);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Returns device serials whose ONLY configured role in this race is `"start"`
+ * (i.e. a dedicated chip start mat without a shared finish/split loop), so
+ * chip passes from those devices emit `op: "start"` directly.
+ */
+export const dedicatedStartDevices = (race: Race): Set<string> => {
+  const startIds = new Set<string>();
+  const nonStartIds = new Set<string>();
+  const record = (id: unknown, role: string | undefined) => {
+    const s = String(id ?? "").trim();
+    if (!s) return;
+    const norm = s.startsWith("emit:") ? s.slice(5) : s;
+    if (role === "start") {
+      startIds.add(s);
+      startIds.add(norm);
+    } else {
+      nonStartIds.add(s);
+      nonStartIds.add(norm);
+    }
+  };
+  for (const t of race.timers ?? []) {
+    record(t.id, t.role);
+    if ("serial" in t && t.serial !== undefined) record(t.serial, t.role);
+  }
+  for (const g of race.groups ?? []) {
+    for (const gt of g.timers ?? []) {
+      for (const id of gt.ids ?? []) record(id, gt.role);
+    }
+  }
+  const onlyStart = new Set<string>();
+  for (const id of startIds) {
+    if (!nonStartIds.has(id)) onlyStart.add(id);
+  }
+  return onlyStart;
+};
+
 const addStationVariants = (set: Set<string>, raw: string): void => {
   const trimmed = raw.trim();
   if (!trimmed) return;
@@ -342,11 +388,20 @@ const reduceStandardRaceState = ({
 
   for (const a of initialStarters) {
     const derivedTags = new Set(a.tagGuesses?.filter(g => g.applied).map(g => g.tag) ?? []);
-    const copy: Starter = { ...a, tags: (a.tags ?? []).filter(t => !derivedTags.has(t)) };
+    const coercedStart = coerceBigIntOpt(a.start);
+    const coercedFinish = coerceBigIntOpt(a.finish);
+    const copy: Starter = {
+      ...a,
+      tags: (a.tags ?? []).filter(t => !derivedTags.has(t)),
+      ...(coercedStart !== undefined ? { start: coercedStart } : {}),
+      ...(coercedFinish !== undefined ? { finish: coercedFinish } : {}),
+    };
+    if (coercedStart === undefined && "start" in copy) delete copy.start;
+    if (coercedFinish === undefined && "finish" in copy) delete copy.finish;
     delete copy.tagGuesses;
     // Clear a cached start only when its exact value is proven to have come
     // from the legacy automatic matcher. Explicit operator events replay below.
-    if (legacyStarts.some((ev) => ev.op === "start" && ev.athleteId === a.id && ev.ns === a.start)) {
+    if (legacyStarts.some((ev) => ev.op === "start" && ev.athleteId === a.id && ev.ns === copy.start)) {
       copy.start = undefined;
     }
     athletesById.set(copy.id, copy);
@@ -364,7 +419,15 @@ const reduceStandardRaceState = ({
   const unattributedStartTriggers: (TimeSignalStart | TimeSignalGate)[] = [];
 
   for (const ev of signalLog) {
-    if (voidedTargets.has(ev.id)) continue;
+    if (voidedTargets.has(ev.id)) {
+      if ("athleteId" in ev && ev.athleteId && athletesById.has(ev.athleteId)) {
+        touchedAthleteIds.add(ev.athleteId);
+      } else if ("bib" in ev && ev.bib !== undefined) {
+        const ath = athletesByBib.get(ev.bib);
+        if (ath) touchedAthleteIds.add(ath.id);
+      }
+      continue;
+    }
     if (startPolicy?.replayAutomatic && legacyAutomatic(ev)) continue;
 
     if (ev.op === "tag") {
@@ -698,8 +761,8 @@ const reduceStandardRaceState = ({
         ...(isVoided ? { voided: true } : {}),
       });
 
+      touchedAthleteIds.add(athlete.id);
       if (!isVoided) {
-        touchedAthleteIds.add(athlete.id);
         b.active.push({
           tag: ev.tag ?? `manual:${athlete.id}`,
           timer: timerId,
@@ -1189,8 +1252,24 @@ export const reduceRaceStateFromStorage = async (
   const enrichedTagSignals = supportsStartGateTagGuessing(race)
     ? await hydrateEmitElapsedCounters(race, storage, tagSignals)
     : tagSignals;
+  const startDevices = dedicatedStartDevices(race);
   const events: TimeSignalEvent[] = [
-    ...enrichedTagSignals.map(timeSignalToPassEvent),
+    ...enrichedTagSignals.map((sig): TimeSignalEvent => {
+      const passEv = timeSignalToPassEvent(sig);
+      const normTimer = normalizeTimerId(sig.timer);
+      if (startDevices.has(sig.timer) || startDevices.has(normTimer)) {
+        return {
+          v: SIGNAL_EVENT_VERSION,
+          op: "start",
+          id: passEv.id,
+          ns: sig.ns,
+          src: "emit",
+          device: sig.timer,
+          tag: String(sig.tag),
+        };
+      }
+      return passEv;
+    }),
     ...filteredGateSignals.map(gateSignalToGateEvent),
     ...raceEvents,
   ];

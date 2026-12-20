@@ -37,7 +37,7 @@ export interface SprintClassResult {
 export interface SprintState { classes: SprintClassResult[] }
 
 type Reducer = (params: ReduceRaceStateParams) => ReducedRaceState;
-const terminal = (row: SprintRow) => row.place !== null || ["DNS", "DNF", "DSQ"].includes(row.status);
+const terminal = (row: SprintRow) => row.place !== null || ["DNS", "DNF", "DSQ", "LPD"].includes(row.status);
 const timed = (row: SprintRow) => row.result?.status === "FIN" && row.result.usedNs !== null;
 
 /** Rank at the race's published precision. A photo-finish order must be reviewed explicitly. */
@@ -80,7 +80,7 @@ export function qualifySprintRound(heats: SprintHeatResult[], round: "quarterfin
   }
   // Recompute from scratch: late reads, voids and reviewed order can retract a qualifier.
   const overrides = new Map(selected.flatMap(h => h.heat.entries.map(e => [e.athleteId, e.qualification] as const)));
-  const eligible = (row: SprintRow) => !["DNS", "DNF", "DSQ"].includes(row.status);
+  const eligible = (row: SprintRow) => !["DNS", "DNF", "DSQ", "LPD"].includes(row.status);
   const rows = selected.flatMap(h => h.rows);
   for (const row of rows) {
     delete row.qualification;
@@ -144,8 +144,8 @@ export function reduceSprintRace(params: ReduceRaceStateParams, reduce: Reducer)
   const classes: SprintClassResult[] = [];
   for (const config of race.sprint?.classes ?? []) {
     const cutoff = resolveLocalClockOrIsoNs(config.prologueEnd, race)!;
-    // Tag decisions and their voids remain global; all competitors remain visible to ambiguity checks.
-    const prologue = reduce({ ...params, race: standard, events: events.filter(e => e.op === "tag" || e.op === "void" || e.ns < cutoff) });
+    // Tag/flag decisions and their voids remain global; all competitors remain visible to ambiguity checks.
+    const prologue = reduce({ ...params, race: standard, events: events.filter(e => e.op === "tag" || e.op === "flag" || e.op === "void" || e.ns < cutoff) });
     const classAthletes = prologue.athletes.filter(a => a.cat === config.cat);
     const ids = new Set(classAthletes.map(a => a.id));
     for (const key of ["athletesById", "resultsByAthleteId", "auditSignalsByAthleteId", "activeSignalCountByAthleteId", "startSignalByAthleteId"] as const) {
@@ -204,9 +204,11 @@ export function reduceSprintRace(params: ReduceRaceStateParams, reduce: Reducer)
           status: athlete.status ?? result?.status ?? "UNKNOWN" };
       });
       rankSprintRows(rows, race, heat);
-      if (heat.entries.some(e => e.place !== undefined) && rows.some(r => timed(r) && r.place === null)) issues.push("incomplete-finish-order");
+      const hasManualOrder = heat.entries.some(e => e.place !== undefined);
+      if (hasManualOrder && rows.some(r => timed(r) && r.place === null)) issues.push("incomplete-finish-order");
       const places = rows.flatMap(r => r.place === null ? [] : [r.place]);
       if (new Set(places).size === places.length && places.some((p, i) => p !== i + 1)) issues.push("finish-order-gap");
+      if (!hasManualOrder && heat.round === "final" && new Set(places).size !== places.length) issues.push("photo-finish-tie");
       // Stage-labelled feed, while the normal result map continues to expose the prologue.
       if (heatState) base.liveEvents.push(...heatState.liveEvents.map(e => ({ ...e, eventId: `${heat.id}:${e.eventId}`,
         station: { ...e.station, name: `${heat.round} ${heat.number} · ${e.station.name}` } })));

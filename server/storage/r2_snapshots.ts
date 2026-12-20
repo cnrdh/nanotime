@@ -9,7 +9,10 @@ import {
   getPairedIdealAthleteIds,
   redactResultForPublicIdeal,
 } from "../timing/ideal.ts";
-import { reduceRaceStateFromStorage } from "../timing/reduce_race.ts";
+import {
+  type ReducedRaceState,
+  reduceRaceStateFromStorage,
+} from "../timing/reduce_race.ts";
 import type { Race, SignalChunk } from "../types.ts";
 import {
   publishRaceSignalChunks,
@@ -48,6 +51,11 @@ export interface R2BucketLike {
   ): Promise<unknown>;
   get(key: string): Promise<R2ObjectBodyLike | null>;
   delete?(keys: string | string[]): Promise<unknown>;
+  list?(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<{
+    objects: Array<{ key: string }>;
+    truncated?: boolean;
+    cursor?: string;
+  }>;
 }
 
 export type RaceSnapshotKind =
@@ -94,19 +102,24 @@ export const raceSnapshotKey = (
 export const buildRaceTimesNdjson = async (
   race: Race,
   storage: StorageBackend,
+  precomputedReduced?: ReducedRaceState | null,
 ): Promise<string> => {
   const timeZone = race.active.timeZone || "Europe/Oslo";
-  const athletes = await storage.listRaceAthletes(race.id);
+  const athletes = precomputedReduced
+    ? precomputedReduced.athletes
+    : await storage.listRaceAthletes(race.id);
   if (athletes.length === 0) return "";
 
-  const [reduced, storedResults] = await Promise.all([
-    reduceRaceStateFromStorage(race, storage, {
-      athletes,
-      includeGates: true,
-      includeLiveEvents: false,
-    }),
-    storage.listRaceResults(race.id),
-  ]);
+  const [reduced, storedResults] = precomputedReduced
+    ? [precomputedReduced, await storage.listRaceResults(race.id)]
+    : await Promise.all([
+      reduceRaceStateFromStorage(race, storage, {
+        athletes,
+        includeGates: true,
+        includeLiveEvents: false,
+      }),
+      storage.listRaceResults(race.id),
+    ]);
 
   const storedResultsByAthlete = new Map<string, RaceResultRecord>(
     storedResults.map((r) => [r.athleteId, r]),
@@ -195,7 +208,7 @@ export const publishRaceSnapshots = async (
   race: Race,
   storage: StorageBackend,
   bucket: R2BucketLike,
-  opts: { only?: RaceSnapshotKind[]; persistManifest?: boolean } = {},
+  opts: { only?: RaceSnapshotKind[]; persistManifest?: boolean; reduced?: ReducedRaceState | null } = {},
 ): Promise<PublishRaceSnapshotsResult> => {
   const kinds: RaceSnapshotKind[] = opts.only ?? [
     "signal",
@@ -245,7 +258,7 @@ export const publishRaceSnapshots = async (
           break;
         }
         case "times":
-          body = await buildRaceTimesNdjson(race, storage);
+          body = await buildRaceTimesNdjson(race, storage, opts.reduced);
           break;
         case "live": {
           const events = await listLivePassEventsFromStorage(race, storage);
@@ -278,15 +291,42 @@ export const publishRaceSnapshots = async (
 export const deleteRaceSnapshots = async (
   raceId: string,
   bucket: R2BucketLike | undefined,
+  storage?: StorageBackend,
 ): Promise<string[]> => {
   if (!bucket?.delete) return [];
-  const keys: string[] = [
+  const keySet = new Set<string>([
     raceSnapshotKey(raceId, "meta"),
     raceSnapshotKey(raceId, "startlist"),
     raceSnapshotKey(raceId, "times"),
     raceSnapshotKey(raceId, "live"),
-  ];
-  await bucket.delete(keys);
+  ]);
+  if (storage) {
+    try {
+      const chunks = await storage.listRaceSignalChunks(raceId, 0);
+      for (const ch of chunks) {
+        if (ch.name) keySet.add(signalChunkKey(raceId, ch.name));
+        if (ch.raw) keySet.add(rawEmitChunkKey(raceId, ch.raw));
+      }
+      if (chunks.length > 0) {
+        await storage.replaceRaceSignalChunks(raceId, []);
+      }
+    } catch {
+      // Best-effort chunk manifest cleanup
+    }
+  }
+  if (bucket.list) {
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const listed = await bucket.list({ prefix: `v0/race/${raceId}/`, cursor, limit: 500 });
+      for (const obj of listed.objects ?? []) keySet.add(obj.key);
+      if (!listed.truncated || !listed.cursor) break;
+      cursor = listed.cursor;
+    }
+  }
+  const keys = [...keySet];
+  for (let i = 0; i < keys.length; i += 100) {
+    await bucket.delete(keys.slice(i, i + 100));
+  }
   return keys;
 };
 

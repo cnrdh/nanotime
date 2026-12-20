@@ -640,6 +640,7 @@ export class T0Race extends LitElement {
           metaPromise,
           consumePrefetchedStartlist(id) ?? getStartlist(id),
         ]);
+        if (!this.isConnected) return;
         if (meta) {
           const machine = new RaceStateMachine(meta as Race, athletes);
           this.#machine = machine;

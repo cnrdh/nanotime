@@ -1,4 +1,5 @@
 import type { Race } from "../../types.ts";
+import { parseEmitText } from "./parse.ts";
 import type { EmitIncident } from "./types.ts";
 import type { PollCheckpoint } from "../../storage/types.ts";
 import { compactEmitMinDate, emitPlainDateTime } from "./time_cursor.ts";
@@ -18,8 +19,56 @@ export interface EmitRelayPlan { ok: true; races: EmitRelayRace[] }
 export interface EmitRelayBatch {
   raceId: string;
   incidents: EmitIncident[];
+  /** Optional compact alternative: raw verbatim Emit OriginalMessage lines. */
+  lines?: string[];
   /** Included only when every queued incident through these cursors is in this or an acknowledged batch. */
   checkpoints?: PollCheckpoint[];
+}
+
+/**
+ * Parse a verbatim Emit raw OriginalMessage line into an EmitIncident.
+ * Used when browsers or relays upload compact `{ lines: string[] }` payloads.
+ */
+export function emitIncidentFromRawLine(rawLine: string): EmitIncident {
+  const line = rawLine.replace(/\r?\n$/, "");
+  if (!line || line.length > 8192) throw new Error("Invalid Emit raw line length");
+  const parsed = parseEmitText(line) as unknown as Record<string, unknown>;
+  const id = typeof parsed["!"] === "number" && Number.isSafeInteger(parsed["!"]) ? parsed["!"] : -1;
+  const unitId = typeof parsed.Y === "number" && Number.isSafeInteger(parsed.Y) ? parsed.Y : -1;
+  const incidentNumber = typeof parsed.M === "number" && Number.isSafeInteger(parsed.M) ? parsed.M : 0;
+  const postCode = typeof parsed.C === "number" && Number.isSafeInteger(parsed.C) ? parsed.C : undefined;
+  const rawZ = typeof parsed.z === "string" ? parsed.z.trim() : "";
+  if (!rawZ) throw new Error("Missing Emit server timestamp (z) in raw line");
+  const serverTimeStamp = rawZ.replace(" ", "T");
+  const b = parsed.B;
+  let messageType = "Unknown";
+  let incidentTimeStamp: string | undefined;
+  let transponderNumber: number | undefined;
+  switch (b) {
+    case "M":
+      messageType = "TagPassMessage";
+      if (typeof parsed.E === "string") incidentTimeStamp = parsed.E;
+      if (typeof parsed.N === "number" && Number.isSafeInteger(parsed.N)) transponderNumber = parsed.N;
+      break;
+    case "P":
+      messageType = "PortMessage";
+      if (typeof parsed.F === "string") incidentTimeStamp = parsed.F.split(" ")[1];
+      break;
+    default:
+      messageType = typeof b === "string" && b ? `EmitMessage:${b}` : "Unknown";
+      break;
+  }
+  return {
+    Id: id,
+    UnitId: unitId,
+    IncidentNumber: incidentNumber,
+    ...(postCode !== undefined ? { PostCode: postCode } : {}),
+    MessageType: messageType,
+    OriginalMessage: rawLine,
+    ServerTimeStamp: serverTimeStamp,
+    ...(incidentTimeStamp !== undefined ? { IncidentTimeStamp: incidentTimeStamp } : {}),
+    ...(transponderNumber !== undefined ? { TransponderNumber: transponderNumber } : {}),
+  } as EmitIncident;
 }
 export interface EmitRelayAck {
   ok: true;

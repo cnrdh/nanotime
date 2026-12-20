@@ -14,6 +14,10 @@ import {
   type T0RaceContext,
 } from "./context.ts";
 import { raceResolution, VALID_RESOLUTIONS } from "../helpers/duration.ts";
+import {
+  clearBrowserEmitFetchCache,
+  fetchRaceTimingInBrowser,
+} from "../helpers/emit_browser_fetch.ts";
 import { defaultRaceLinks, safeExternalHref } from "../helpers/race_links.ts";
 import { t0Icon } from "./icon.ts";
 import type {
@@ -628,6 +632,18 @@ export class T0RaceSetup extends LitElement {
   #pendingVisibility: Promise<void> | null = null;
   #savedFlashTimer: ReturnType<typeof setTimeout> | null = null;
   #autoFetchTimer: ReturnType<typeof setInterval> | null = null;
+  #fetchAbort: AbortController | null = null;
+
+  #onVisibilityChange = () => {
+    if (document.hidden) {
+      this.#fetchAbort?.abort();
+      this.#fetchAbort = null;
+      return;
+    }
+    if (this.#autoFetch && !this.#fetchingTiming && this.isConnected) {
+      void this.#fetchTimingOnce();
+    }
+  };
 
   protected override createRenderRoot() {
     return this;
@@ -647,6 +663,11 @@ export class T0RaceSetup extends LitElement {
 
   #stopAutoFetch() {
     this.#autoFetch = false;
+    this.#fetchAbort?.abort();
+    this.#fetchAbort = null;
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.#onVisibilityChange);
+    }
     if (this.#autoFetchTimer !== null) {
       clearInterval(this.#autoFetchTimer);
       this.#autoFetchTimer = null;
@@ -1383,7 +1404,10 @@ export class T0RaceSetup extends LitElement {
     const field = event.target;
     if (!(field instanceof Element) || !field.matches("input, select, textarea") ||
       field.closest("t0-startlist-editor, t0-sprint-editor")) return;
-    const task = field.closest<HTMLElement>("[data-setup-task]")?.dataset.setupTask as SetupTask | undefined;
+    const card = field.closest<HTMLElement>("[data-setup-task]");
+    const nextTarget = event.relatedTarget;
+    if (card && nextTarget instanceof Node && card.contains(nextTarget)) return;
+    const task = card?.dataset.setupTask as SetupTask | undefined;
     if (task) void this.#saveTask(task);
   };
 
@@ -1646,11 +1670,29 @@ export class T0RaceSetup extends LitElement {
           bucketResolutionMs: bucketResVal !== undefined ? bucketResVal : null,
         };
 
+        const isClearingSprint =
+          this.race.competition === "sprint" &&
+          this.#competition !== "sprint" &&
+          Boolean(this.race.sprint);
+        if (
+          isClearingSprint &&
+          typeof globalThis.confirm === "function" &&
+          !globalThis.confirm(
+            this.context?.lang === "en"
+              ? "Switch competition type? This will remove the existing sprint heat schedule and qualification setup."
+              : "Bytte konkurransetype? Dette fjerner eksisterende sprintoppsett og heatplan.",
+          )
+        ) {
+          this.#competition = "sprint";
+          this.#dirtyTasks.delete("competition");
+          return false;
+        }
+
         const saved = await this.#patchRaceSlice(
           "competition",
           {
             competition: this.#competition,
-            ...(this.#competition !== "sprint" ? { sprint: null } : {}),
+            ...(isClearingSprint ? { sprint: null } : {}),
             startType: this.#startType,
             runs: runsOut.length > 0 ? runsOut : null,
             timing: timingPayload,
@@ -1689,43 +1731,43 @@ export class T0RaceSetup extends LitElement {
     if (this.#dirtyTasks.has("stations")) {
       const ok = await this.#saveTask("stations");
       if (!ok) return;
+      clearBrowserEmitFetchCache(this.race.id);
+    }
+    if (this.#dirtyTasks.has("when")) {
+      const ok = await this.#saveTask("when");
+      if (!ok) return;
+      clearBrowserEmitFetchCache(this.race.id);
     }
     if (this.#stations.length === 0) return;
 
     const lang = this.context?.lang ?? "nb";
     const msg = copy(lang);
     const raceId = this.race.id;
+    const ac = new AbortController();
+    this.#fetchAbort?.abort();
+    this.#fetchAbort = ac;
     this.#fetchingTiming = true;
     this.#fetchError = "";
 
+    const MAX_ROUNDS = 5;
     try {
+      let rounds = 0;
       do {
-        const res = await fetch(
-          `/api/race/${encodeURIComponent(raceId)}/sync`,
-          {
-            method: "POST",
-            credentials: "same-origin",
-          },
-        );
-        const data = (await res.json().catch(() => ({}))) as {
-          ok?: boolean;
-          polledAt?: string;
-          summary?: TimingFetchSummary;
-          error?: string;
-          message?: string;
-        };
-        if (!res.ok || !data.ok || !data.summary) {
-          this.#fetchError = data.error || data.message || msg.fetchFailed;
-          return;
-        }
+        rounds += 1;
+        const summary = await fetchRaceTimingInBrowser({
+          raceId,
+          signal: ac.signal,
+          maxPagesPerStation: 2,
+          forceRefreshPlan: rounds === 1 && !this.#autoFetch,
+        });
 
-        if (!this.isConnected || this.race.id !== raceId) return;
+        if (ac.signal.aborted || !this.isConnected || this.race.id !== raceId) return;
 
         const tz = this.#timeZone || this.race.active?.timeZone || "Europe/Oslo";
         let clock = "";
-        if (data.polledAt) {
+        if (summary.polledAt) {
           try {
-            clock = Temporal.Instant.from(data.polledAt)
+            clock = Temporal.Instant.from(summary.polledAt)
               .toZonedDateTimeISO(tz)
               .toPlainTime()
               .toString({ smallestUnit: "second" });
@@ -1734,18 +1776,26 @@ export class T0RaceSetup extends LitElement {
           }
         }
         this.#lastFetchAt = clock || new Date().toTimeString().slice(0, 8);
-        this.#lastFetchSummary = data.summary;
-        this.#fetchError = data.summary.errors.join(" · ");
+        this.#lastFetchSummary = summary;
+        this.#fetchError = summary.errors.join(" · ");
 
-        if (this.race.machine) {
+        if (summary.uploadedBatches > 0 && this.race.machine) {
           await this.race.machine.refreshFromServer();
         }
-      } while (this.isConnected && this.race.id === raceId &&
-        this.#lastFetchSummary?.complete === false && !this.#fetchError &&
-        this.#lastFetchSummary.pages > 0);
-    } catch {
-      this.#fetchError = msg.fetchFailed;
+      } while (
+        rounds < MAX_ROUNDS &&
+        !ac.signal.aborted &&
+        this.isConnected &&
+        this.race.id === raceId &&
+        this.#lastFetchSummary?.complete === false &&
+        !this.#fetchError &&
+        this.#lastFetchSummary.pages > 0
+      );
+    } catch (err) {
+      if (ac.signal.aborted) return;
+      this.#fetchError = err instanceof Error && err.message ? err.message : msg.fetchFailed;
     } finally {
+      if (this.#fetchAbort === ac) this.#fetchAbort = null;
       this.#fetchingTiming = false;
     }
   };
@@ -1757,8 +1807,12 @@ export class T0RaceSetup extends LitElement {
     }
     if (this.#stations.length === 0) return;
     this.#autoFetch = true;
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.#onVisibilityChange);
+    }
     void this.#fetchTimingOnce();
     this.#autoFetchTimer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       if (!this.#fetchingTiming) {
         void this.#fetchTimingOnce();
       }

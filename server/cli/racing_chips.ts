@@ -112,11 +112,12 @@ export async function runRacingChipsCli(config: RacingChipsConfig, io: {
     db.exec(config.apply ? "BEGIN IMMEDIATE" : "BEGIN"); transaction = true;
     const race = await storage.getRace(config.raceId);
     if (!race) throw Error(`Race not found: ${config.raceId}`);
-    const state = await reduceRaceStateFromStorage(race, storage);
+    const initialStarters = await storage.listRaceAthletes(race.id);
+    const state = await reduceRaceStateFromStorage(race, storage, { athletes: initialStarters });
     const report = findRacingChips(race, state, config);
     const selected = report.candidates.filter(r => !config.tags.length || r.tags.some(t => config.tags.includes(t)));
     for (const tag of config.tags) if (!selected.some(r => r.tags.includes(tag))) throw Error(`Tag ${tag} is not an unassigned chip or an existing EmiTag placeholder`);
-    const projected = projectRacingChips(race, state, selected);
+    const projected = projectRacingChips(race, state, selected, initialStarters);
     const admitted: string[] = [];
     if (config.apply) {
       if (config.tags.length && selected.some(r => r.status !== "ready" && r.status !== "existing")) {

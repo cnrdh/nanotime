@@ -94,21 +94,21 @@ export const createLiveWatchHandler = (
     const debugParam = c.req.query("debug");
     const isDebug = debugParam === "1" || debugParam === "true";
 
-    if (isDebug) {
-      const user = await readSessionUser(c, authConfig, storage);
-      if (!user || !user.canPoll) {
-        throw new HTTPException(user ? 403 : 401, {
-          message: user ? "Operator role required for debug stream" : "Authentication required",
-        });
-      }
-    }
-
     const race = await assertCanViewRace(
       c,
       await storage.getRace(id),
       authConfig,
       storage,
     );
+
+    if (isDebug) {
+      const user = await readSessionUser(c, authConfig, storage);
+      if (!user || !(await canOperateRace(user, race, storage))) {
+        throw new HTTPException(user ? 403 : 401, {
+          message: user ? "Operator role required for debug stream" : "Authentication required",
+        });
+      }
+    }
 
     const loadEvents = () =>
       isDebug

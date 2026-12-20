@@ -25,7 +25,7 @@ import type {
   ClientIdealGroupEntry,
   ClientRunEntry,
 } from "../timing/race_machine.ts";
-import { type GeoFilter, geoPredicate } from "../helpers/geo_filter.ts";
+import { type GeoFilter, geoFilterLabels, geoPredicate, hasGeoFilter } from "../helpers/geo_filter.ts";
 import type { IdealResultSummary } from "t0/server/storage/types.ts";
 import {
   formatIdealFinishPair,
@@ -1105,21 +1105,24 @@ export class T0Result extends LitElement {
     const counts = raceCounts(this.race, lang);
     const machine = this.race?.machine;
     const isHydrating = Boolean(machine && !machine.hydrated);
+    const geoPred = geoPredicate(this.#geo, this.race?.geoIndex);
     const groups = machine
       ? machine.getIdealGroups({
         query: this.#query,
         topN: this.#topN > 0 ? this.#topN : undefined,
+        ...(geoPred ? { predicate: geoPred } : {}),
       })
       : this.#getFallbackIdealGroups();
 
     const activeFilters: string[] = [];
     if (this.#topN === 3) activeFilters.push(t("common.podium", lang));
     else if (this.#topN === 6) activeFilters.push(t("common.top6", lang));
+    activeFilters.push(...geoFilterLabels(this.#geo, lang));
 
     const pairedTotal = machine
       ? [...machine.getResults().values()].filter((r) => Boolean(r.ideal)).length
       : this.times.filter((r) => Boolean(r.ideal)).length;
-    const isFiltered = Boolean(this.#query.trim() || this.#topN > 0);
+    const isFiltered = Boolean(this.#query.trim() || this.#topN > 0 || hasGeoFilter(this.#geo));
     const visibleTotal = groups.reduce((s, g) => s + g.entries.length, 0);
 
     return html`
@@ -1663,7 +1666,7 @@ const resultRow = (
               handleAthleteLinkClick(e, row, rank)}">${gn ?? ""} <span class="font-bold">${fn ?? ""}</span></a>
         </span>
         <span class="text-xs sm:text-sm text-muted-foreground"
-          style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.45rem;">
+          style="display: grid; grid-auto-flow: column; grid-auto-columns: max-content; justify-content: start; align-items: center; gap: 0.25rem 0.45rem;">
           ${bib !== undefined
             ? html`
               <span class="t0-bib-badge mono"
@@ -2051,7 +2054,7 @@ const renderAllStationsTable = ({
                         ? html`<span class="text-xs text-muted-foreground">${cat}</span>`
                         : null}
                     </span>
-                    <span class="t0-splits-athlete-sub text-xs text-muted-foreground" style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.4rem;">
+                    <span class="t0-splits-athlete-sub text-xs text-muted-foreground" style="display: grid; grid-auto-flow: column; grid-auto-columns: max-content; justify-content: start; align-items: center; gap: 0.25rem 0.4rem;">
                       ${!compact && bib !== undefined
                         ? html`
                           <span class="t0-bib-badge mono"

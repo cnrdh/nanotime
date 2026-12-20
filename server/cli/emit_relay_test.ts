@@ -140,3 +140,32 @@ test("once mode bounds a persistent busy response and retains the batch on timeo
     }finally{rmSync(dir,{recursive:true,force:true});}
   }
 });
+
+test("outbox preserves same-Id PortMessage and TagPassMessage, filters removed station checkpoints, and quarantines poison batches without wedging other races",async()=>{
+  const store=new EmitRelayStore(":memory:",target);
+  try{
+    const raceB:EmitRelayRace={raceId:"race-b",name:"Race B",from:"2026-12-20",until:"2026-12-20",serials:[serial],checkpoints:[]};
+    const stA=store.stationStorage(race);
+    const stB=store.stationStorage(raceB);
+    const tagRow=row(42);
+    const portRow:EmitIncident={...row(42),MessageType:"PortMessage",OriginalMessage:`!42\tY${serial}\tBP\tF0-1 12:00:00.123\tC248\tM42\tz2026-12-20 12:00:00\t`};
+    assert.equal((await stA.saveIncident(tagRow)).inserted,true);
+    assert.equal((await stA.saveIncident(portRow)).inserted,true,"PortMessage and TagPassMessage sharing the same Emit Id must both persist");
+    assert.equal((await stB.saveIncident(row(99))).inserted,true);
+    await stA.savePollCheckpoint({serial,nextRequest:next,updatedAt:new Date().toISOString()});
+    await stA.savePollCheckpoint({serial:999999,nextRequest:`https://api.emit.se/v1/incidents/999999?MinDate=20261220000000`,updatedAt:new Date().toISOString()});
+
+    const scopeA=JSON.stringify(["emit-time-v1",race.raceId,"20261220000000",race.until]);
+    const validSerials=new Map([[scopeA,new Set([serial])]]);
+    const batchA=store.nextBatch(validSerials)!;
+    assert.equal(batchA.batch.raceId,race.raceId);
+    assert.equal(batchA.batch.incidents.length,2);
+    assert.deepEqual(batchA.batch.checkpoints?.map(c=>c.serial),[serial],"removed station must be filtered from batch checkpoints");
+
+    store.quarantine(batchA,"HTTP 400: simulated poison row");
+    assert.equal(store.quarantined(),2);
+    assert.equal(store.pending(),1);
+    const batchB=store.nextBatch()!;
+    assert.equal(batchB.batch.raceId,raceB.raceId,"quarantining race A must unblock race B");
+  }finally{store.close();}
+});

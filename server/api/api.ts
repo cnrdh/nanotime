@@ -1,10 +1,15 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
+import { HTTPException } from "hono/http-exception";
 import type { R2BucketLike } from "../storage/r2_snapshots.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import { LiveEventBus } from "../timing/live_bus.ts";
-import { type AuthConfig, createAuthRoutes } from "./auth.ts";
+import { type AuthConfig, createAuthRoutes, isValidRaceId } from "./auth.ts";
+import {
+  createRaceEmitBatchesHandler,
+  createRaceEmitCheckpointsHandler,
+} from "./emit_ingest.ts";
 import { createOrgGetHandler, createRaceGetHandler } from "./kv_handlers.ts";
 import { createLiveSimHandler } from "./live_sim_handler.ts";
 import { createRaceAthletesHandler } from "./race_athletes_handler.ts";
@@ -40,6 +45,17 @@ const nanotimeRootHandler = (c: Context) => {
   });
 };
 
+const withOptionalRaceLock = (
+  lock: RaceTimingLock | undefined,
+  handler: (c: Context) => Promise<Response>,
+) =>
+  lock
+    ? (c: Context) => {
+      const id = c.req.param("id");
+      return id && isValidRaceId(id) ? lock(id, () => handler(c)) : handler(c);
+    }
+    : handler;
+
 export const createNanotimeApi = (
   storage: StorageBackend,
   bus: LiveEventBus = new LiveEventBus(),
@@ -47,7 +63,18 @@ export const createNanotimeApi = (
   r2?: R2BucketLike,
   raceTimingLock?: RaceTimingLock,
 ) => {
-  return new Hono()
+  const emitCheckpoints = createRaceEmitCheckpointsHandler(storage, authConfig);
+  const emitBatches = createRaceEmitBatchesHandler(storage, authConfig, r2, raceTimingLock);
+  const app = new Hono();
+  app.onError((error, c) => {
+    if (error instanceof HTTPException) {
+      if (error.res) return error.getResponse();
+      return c.json({ ok: false, error: error.message }, error.status);
+    }
+    console.error(JSON.stringify({ event: "api_error", path: c.req.path, error: String(error) }));
+    return c.json({ ok: false, error: "Internal server error" }, 500);
+  });
+  return app
     .use("/*", cors())
     .route("/auth", createAuthRoutes(authConfig, storage))
     .get("/", nanotimeRootHandler)
@@ -55,22 +82,26 @@ export const createNanotimeApi = (
     .get("/org/:id", createOrgGetHandler(storage))
     .get("/race/list", createRacelistHandler(storage, authConfig))
     .post("/race", createRaceCreateHandler(storage, authConfig, r2))
+    .get("/race/:id/emit-checkpoints", emitCheckpoints)
+    .post("/race/:id/emit-batches", emitBatches)
+    .get("/races/:id/emit-checkpoints", emitCheckpoints)
+    .post("/races/:id/emit-batches", emitBatches)
     .get("/race/:id/chunks", createSignalChunksHandler(storage, authConfig))
     .get("/race/:id/signal/:name", createSignalChunkNdjsonHandler(storage, authConfig))
     .get("/race/:id/raw/emit/:name", createRawEmitChunkTextHandler(storage, authConfig))
     .post("/race/:id/sync", createRaceSyncHandler(storage, authConfig, r2, undefined, raceTimingLock))
-    .post("/race/:id/signal", createAppendSignalEventHandler(storage, authConfig, r2))
-    .post("/race/:id/athletes", createAddRaceAthletesHandler(storage, authConfig, r2))
+    .post("/race/:id/signal", withOptionalRaceLock(raceTimingLock, createAppendSignalEventHandler(storage, authConfig, r2)))
+    .post("/race/:id/athletes", withOptionalRaceLock(raceTimingLock, createAddRaceAthletesHandler(storage, authConfig, r2)))
     .patch(
       "/race/:id/athletes/:athleteId",
-      createPatchRaceAthleteHandler(storage, authConfig, r2),
+      withOptionalRaceLock(raceTimingLock, createPatchRaceAthleteHandler(storage, authConfig, r2)),
     )
     .delete(
       "/race/:id/athletes/:athleteId",
-      createDeleteRaceAthleteHandler(storage, authConfig, r2),
+      withOptionalRaceLock(raceTimingLock, createDeleteRaceAthleteHandler(storage, authConfig, r2)),
     )
     .get("/race/:id", createRaceGetHandler(storage, authConfig))
-    .patch("/race/:id", createRaceSetupHandler(storage, authConfig, r2))
+    .patch("/race/:id", withOptionalRaceLock(raceTimingLock, createRaceSetupHandler(storage, authConfig, r2)))
     .get("/emits/:raceid/:serial", createRaceEmitsHandler(storage, authConfig))
     .get("/athletes/:raceid", createRaceAthletesHandler(storage, authConfig))
     .get("/times/:raceid/:athleteid?", createTimesHandler(storage, authConfig))

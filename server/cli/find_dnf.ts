@@ -572,9 +572,10 @@ export const hydrateRemoteD1Storage = async (
       ns: string;
       id: string | null;
       code: number | null;
+      elapsed_ns: string | null;
     }>(
       d1Name,
-      `SELECT race_id, tag, timer, seq, ns, id, code FROM race_tag_signals WHERE race_id = ${rid};`,
+      `SELECT race_id, tag, timer, seq, ns, id, code, elapsed_ns FROM race_tag_signals WHERE race_id = ${rid};`,
     );
     for (const r of tagRows) {
       await storage.saveRaceTagSignal({
@@ -585,6 +586,7 @@ export const hydrateRemoteD1Storage = async (
         ns: BigInt(r.ns),
         ...(r.id !== null ? { id: r.id } : {}),
         ...(r.code !== null ? { code: Number(r.code) } : {}),
+        ...(r.elapsed_ns !== null && r.elapsed_ns !== undefined ? { elapsedNs: BigInt(r.elapsed_ns) } : {}),
       });
     }
 

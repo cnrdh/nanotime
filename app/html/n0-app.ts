@@ -95,7 +95,9 @@ export class N0App extends LitElement {
       initialMatch?.element === "t0-account" ||
       initialMatch?.element === "t0-race-new" ||
       (initialMatch?.element === "t0-race" &&
-        initialMatch.params.tab === "setup")
+        (initialMatch.params.tab === "setup" ||
+          initialMatch.params.tab === "timing" ||
+          initialMatch.params.tab === "debug"))
     ) {
       void this.#loadAuth();
     } else if (typeof globalThis.requestIdleCallback === "function") {
@@ -131,7 +133,18 @@ export class N0App extends LitElement {
     this.#authLoadPromise = (async () => {
       try {
         const res = await fetch("/api/auth/me", { credentials: "same-origin" });
-        if (!res.ok) return;
+        if (!res.ok) {
+          this.context = {
+            ...this.context,
+            auth: {
+              loaded: true,
+              authenticated: false,
+              configured: this.context.auth?.configured ?? true,
+              user: null,
+            },
+          };
+          return;
+        }
         const data = await res.json();
         this.context = {
           ...this.context,
@@ -143,7 +156,15 @@ export class N0App extends LitElement {
           },
         };
       } catch {
-        // ignore offline/dev errors
+        this.context = {
+          ...this.context,
+          auth: {
+            loaded: true,
+            authenticated: false,
+            configured: this.context.auth?.configured ?? false,
+            user: null,
+          },
+        };
       } finally {
         this.#authLoadPromise = null;
       }

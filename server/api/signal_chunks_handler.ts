@@ -238,7 +238,13 @@ export const createSignalChunksHandler = (
       raceId,
       status,
       chunks,
-      competitionConfig: { competition: race.competition ?? "standard", startType: race.startType, runs: race.runs, sprint: race.sprint },
+      competitionConfig: {
+        competition: race.competition ?? "standard",
+        startType: race.startType,
+        runs: race.runs,
+        sprint: race.sprint,
+        timing: race.timing,
+      },
     });
   };
 };
@@ -713,13 +719,8 @@ export const createAppendSignalEventHandler = (
     }
 
     const { inserted } = await storage.saveRaceEvent(raceId, event);
-    const undoesGuess = event.op === "void" && (await storage.listRaceEvents(raceId))
-      .some(e => e.id === event.target && e.op === "tag" && e.guess);
-    // Also heal the result projection if a prior request saved its event but failed
-    // before recomputing. Retrying the same immutable decision is harmless.
-    if ((event.op === "tag" && event.guess) || undoesGuess || isStartGateTagGuessingEnabled(race)) {
-      await recomputeRaceResults(race, storage);
-    }
+    // Always keep persisted race_results aligned with operator signal events (void/flag/pass/start/tag).
+    await recomputeRaceResults(race, storage);
     if (inserted) invalidateDualChunkCache(storage, raceId);
     let chunk = null;
     if (inserted && r2 && isRacePublic(race)) {

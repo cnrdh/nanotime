@@ -2679,8 +2679,10 @@ test("nt emit discover --live combines HTML tags.php + Emit API polling with ded
   assertEquals(summary.apiIncidentsInserted, 2);
   assertEquals(summary.apiSignalsInserted, 0);
   assertEquals(summary.apiGateSignalsInserted, 1);
-  const scope = raceEmitPollScope("race-live-dual", "2026-12-18", "2026-12-18");
-  assertExists(await storage.getPollCheckpoint(876400206, scope));
+  const discoverScope = JSON.stringify(["emit-discover-v1", "race-live-dual", "2026-12-18", "2026-12-18"]);
+  assertExists(await storage.getPollCheckpoint(876400206, discoverScope));
+  const pollScope = raceEmitPollScope("race-live-dual", "2026-12-18", "2026-12-18");
+  assert.equal(await storage.getPollCheckpoint(876400206, pollScope), null);
   assert.equal(await storage.getPollCheckpoint(876400206), null);
 
   // Race timers now point to Emit API (not nsftiming)

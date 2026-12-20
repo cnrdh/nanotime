@@ -355,18 +355,24 @@ export class D1Storage implements StorageBackend {
     raceIds?: string[],
   ): Promise<{ inserted: boolean }[]> {
     const inserted: { inserted: boolean }[] = [];
+    const dirtyRaces = new Set<string>();
     for (let offset = 0; offset < statements.length; offset += this.#batchChunkSize) {
       const chunk = statements.slice(offset, offset + this.#batchChunkSize);
-      const batch = raceIds ? chunk.flatMap((statement, i) => [statement,
-        this.#db.prepare(`INSERT INTO race_signal_cursors (race_id, cursor)
-          SELECT ?, 1 WHERE changes() > 0
-          ON CONFLICT(race_id) DO UPDATE SET cursor = cursor + 1`)
-          .bind(raceIds[offset + i]),
-      ]) : chunk;
-      const results = await this.#db.batch(batch);
+      const results = await this.#db.batch(chunk);
       for (let i = 0; i < chunk.length; i++) {
-        inserted.push({ inserted: Number(results[i * (raceIds ? 2 : 1)].meta?.changes ?? 0) > 0 });
+        const changed = Number(results[i].meta?.changes ?? 0) > 0;
+        inserted.push({ inserted: changed });
+        if (changed && raceIds) dirtyRaces.add(raceIds[offset + i]);
       }
+    }
+    if (dirtyRaces.size > 0) {
+      const bumpStmts = [...dirtyRaces].map((raceId) =>
+        this.#db.prepare(
+          `INSERT INTO race_signal_cursors (race_id, cursor) VALUES (?, 1)
+           ON CONFLICT(race_id) DO UPDATE SET cursor = cursor + 1`,
+        ).bind(raceId)
+      );
+      await this.#db.batch(bumpStmts);
     }
     return inserted;
   }
@@ -870,23 +876,34 @@ export class D1Storage implements StorageBackend {
     signalId: string,
     match: { athleteId: string; deviationNs: bigint } | null,
   ): Promise<void> {
-    const res = await this.#db
-      .prepare(
-        `UPDATE race_gate_signals
-         SET matched_athlete_id = ?, deviation_ns = ?
-         WHERE race_id = ? AND timer = ? AND id = ?`,
-      )
-      .bind(
-        match ? match.athleteId : null,
-        match ? BigInt(match.deviationNs).toString() : null,
-        raceId,
-        timer,
-        signalId,
-      )
-      .run();
-    if (Number(res.meta?.changes ?? 0) > 0) {
-      await this.#bumpCursor(raceId);
-    }
+    await this.updateRaceGateSignalMatches(raceId, [{ timer, signalId, match }]);
+  }
+
+  async updateRaceGateSignalMatches(
+    raceId: string,
+    updates: Array<{
+      timer: string;
+      signalId: string;
+      match: { athleteId: string; deviationNs: bigint } | null;
+    }>,
+  ): Promise<void> {
+    if (updates.length === 0) return;
+    const stmts = updates.map((u) =>
+      this.#db
+        .prepare(
+          `UPDATE race_gate_signals
+           SET matched_athlete_id = ?, deviation_ns = ?
+           WHERE race_id = ? AND timer = ? AND id = ?`,
+        )
+        .bind(
+          u.match ? u.match.athleteId : null,
+          u.match ? BigInt(u.match.deviationNs).toString() : null,
+          raceId,
+          u.timer,
+          u.signalId,
+        )
+    );
+    await this.#saveBatch(stmts, updates.map(() => raceId));
   }
 
   async saveRaceResult(result: RaceResultRecord): Promise<void> {
@@ -961,30 +978,37 @@ export class D1Storage implements StorageBackend {
   }
 
   async replaceRaceSignalChunks(raceId: string, chunks: SignalChunk[]): Promise<void> {
-    const stmts = [
+    const deleteStmt = this.#db
+      .prepare("DELETE FROM race_signal_chunks WHERE race_id = ?")
+      .bind(raceId);
+    if (chunks.length === 0) {
+      await deleteStmt.run();
+      await this.#bumpCursor(raceId);
+      return;
+    }
+    const insertStmts = chunks.map((c) =>
       this.#db
-        .prepare("DELETE FROM race_signal_chunks WHERE race_id = ?")
-        .bind(raceId),
-      ...chunks.map((c) =>
-        this.#db
-          .prepare(
-            `INSERT INTO race_signal_chunks (
-              race_id, seq, name, line_count, from_ns, until_ns, raw_name, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .bind(
-            raceId,
-            c.seq,
-            c.name,
-            c.lines,
-            c.fromNs ?? null,
-            c.untilNs ?? null,
-            c.raw ?? null,
-            c.createdAt ?? new Date().toISOString(),
-          )
-      ),
-    ];
-    await this.#db.batch(stmts);
+        .prepare(
+          `INSERT INTO race_signal_chunks (
+            race_id, seq, name, line_count, from_ns, until_ns, raw_name, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          raceId,
+          c.seq,
+          c.name,
+          c.lines,
+          c.fromNs ?? null,
+          c.untilNs ?? null,
+          c.raw ?? null,
+          c.createdAt ?? new Date().toISOString(),
+        )
+    );
+    const firstChunkSize = Math.max(1, this.#batchChunkSize - 1);
+    await this.#db.batch([deleteStmt, ...insertStmts.slice(0, firstChunkSize)]);
+    for (let offset = firstChunkSize; offset < insertStmts.length; offset += this.#batchChunkSize) {
+      await this.#db.batch(insertStmts.slice(offset, offset + this.#batchChunkSize));
+    }
     await this.#bumpCursor(raceId);
   }
 
@@ -1026,25 +1050,33 @@ export class D1Storage implements StorageBackend {
     raceId: string,
     event: TimeSignalEvent,
   ): Promise<{ inserted: boolean }> {
-    const res = await this.#db
-      .prepare(
-        `INSERT OR IGNORE INTO race_events (race_id, id, ns, at, op, by, src, data)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        raceId,
-        event.id,
-        event.ns.toString(),
-        Temporal.Now.instant().toString(),
-        event.op,
-        signalActor(event),
-        event.src,
-        stringifyTimeSignal(event),
-      )
-      .run();
-    const inserted = Number(res.meta?.changes ?? 0) > 0;
-    if (inserted) await this.#bumpCursor(raceId);
-    return { inserted };
+    return (await this.saveRaceEvents(raceId, [event]))[0];
+  }
+
+  async saveRaceEvents(
+    raceId: string,
+    events: TimeSignalEvent[],
+  ): Promise<{ inserted: boolean }[]> {
+    if (events.length === 0) return [];
+    const nowIso = Temporal.Now.instant().toString();
+    const stmts = events.map((event) =>
+      this.#db
+        .prepare(
+          `INSERT OR IGNORE INTO race_events (race_id, id, ns, at, op, by, src, data)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          raceId,
+          event.id,
+          event.ns.toString(),
+          nowIso,
+          event.op,
+          signalActor(event),
+          event.src,
+          stringifyTimeSignal(event),
+        )
+    );
+    return this.#saveBatch(stmts, events.map(() => raceId));
   }
 
   async listRaceEvents(raceId: string): Promise<TimeSignalEvent[]> {
