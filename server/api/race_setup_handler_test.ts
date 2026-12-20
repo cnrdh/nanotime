@@ -1274,3 +1274,168 @@ it("keeps sport and discipline optional and validates, persists, and resets them
   assert.equal("sport" in getAfterResetJson.race, false);
   assert.equal("discipline" in getAfterResetJson.race, false);
 });
+
+it("PATCH /api/race/:id republishes signal chunks and manifest when standard race toggles private->public or self-heals empty manifest", async () => {
+  const storage = new InMemoryStorage();
+  await storage.saveOrg({
+    id: "org_a",
+    name: "Org A",
+    country: "NO",
+    operators: ["op-a@example.com"],
+  });
+
+  const race = makeSeedRace(
+    "race_republish_chunks",
+    [{ id: "org_a", name: "Org A", country: "NO" }],
+    "completed",
+  );
+  race.public = true;
+  race.timers = [
+    {
+      id: "876200564",
+      type: "emit",
+      serial: 876200564,
+      code: 248,
+      role: "finish",
+      via: "https://api.emit.se/v1",
+      name: "Mål",
+    },
+  ];
+  race.groups = [
+    {
+      name: "5 km",
+      timers: [{ name: "Mål", role: "finish", ids: ["876200564:248"], km: 5 }],
+    },
+  ];
+  await storage.saveRace(race);
+  await storage.saveRaceAthletes(race.id, [
+    {
+      id: "ath_1",
+      type: "athlete",
+      bib: 1,
+      gn: "Ada",
+      fn: "Lovelace",
+      gender: "f",
+      group: "5 km",
+      cat: "Kvinner",
+      startplanned: "11:00:00",
+      tags: ["4417978"],
+    },
+  ]);
+
+  const finishNs = Temporal.ZonedDateTime.from(race.active.from)
+    .add({ minutes: 15 })
+    .epochNanoseconds;
+  await storage.saveRaceTagSignal({
+    raceId: race.id,
+    timer: "876200564",
+    code: 248,
+    tag: "4417978",
+    seq: 1n,
+    ns: finishNs,
+  });
+
+  const r2Store = new Map<string, string | Uint8Array>();
+  const r2: R2BucketLike = {
+    put: async (key, value) => {
+      if (typeof value === "string") {
+        r2Store.set(key, value);
+      } else if (value instanceof ArrayBuffer) {
+        r2Store.set(key, new Uint8Array(value.slice(0)));
+      } else if (ArrayBuffer.isView(value)) {
+        r2Store.set(
+          key,
+          new Uint8Array(
+            value.buffer.slice(
+              value.byteOffset,
+              value.byteOffset + value.byteLength,
+            ),
+          ),
+        );
+      }
+    },
+    get: async (key) => {
+      const val = r2Store.get(key);
+      if (val === undefined) return null;
+      return {
+        body: null,
+        text: async () =>
+          typeof val === "string" ? val : new TextDecoder().decode(val),
+        arrayBuffer: async () =>
+          typeof val === "string"
+            ? new TextEncoder().encode(val).buffer
+            : val.slice().buffer,
+      };
+    },
+    delete: async (keys) => {
+      for (const k of Array.isArray(keys) ? keys : [keys]) {
+        r2Store.delete(k);
+      }
+    },
+    list: async (opts) => ({
+      objects: [...r2Store.keys()]
+        .filter((k) => !opts?.prefix || k.startsWith(opts.prefix))
+        .map((key) => ({ key })),
+      truncated: false,
+    }),
+  };
+
+  const api = createNanotimeApi(storage, new LiveEventBus(), AUTH_CONFIG, r2);
+  const opCookie = await makeCookie("op-a@example.com", "Op A");
+  const patch = (body: unknown) =>
+    api.fetch(
+      new Request(`https://nanotime.app/race/${race.id}`, {
+        method: "PATCH",
+        headers: {
+          origin: "https://nanotime.app",
+          "content-type": "application/json",
+          cookie: opCookie,
+        },
+        body: JSON.stringify(body),
+      }),
+    );
+
+  // 1. Take race offline -> wipes R2 snapshots and D1 chunk manifest
+  const unpubRes = await patch({ public: false });
+  assert.equal(unpubRes.status, 200);
+  assert.equal(r2Store.size, 0);
+  assert.equal((await storage.listRaceSignalChunks(race.id, 0)).length, 0);
+
+  // 2. Re-publish standard race -> MUST rebuild & upload signal/*.nte0 + manifest + meta.json signalChunks
+  const repubRes = await patch({ public: true });
+  assert.equal(repubRes.status, 200);
+
+  const storedChunks = await storage.listRaceSignalChunks(race.id, 0);
+  assert.equal(storedChunks.length, 1);
+  const chunkName = storedChunks[0].name;
+  assert.ok(chunkName.endsWith(".nte0"));
+  assert.ok(
+    r2Store.has(`v0/race/${race.id}/signal/${chunkName}`),
+    "signal chunk must be uploaded to R2 when republishing a standard race",
+  );
+  const metaAfterRepub = JSON.parse(
+    r2Store.get(`v0/race/${race.id}/meta.json`) as string,
+  ) as { race: Race };
+  assert.equal(metaAfterRepub.race.signalChunks?.length, 1);
+  assert.equal(metaAfterRepub.race.signalChunks?.[0].name, chunkName);
+
+  // Public signal endpoint must serve the republished chunk directly from R2
+  const sigRes = await api.fetch(
+    new Request(`https://nanotime.app/race/${race.id}/signal/${chunkName}`),
+  );
+  assert.equal(sigRes.status, 200);
+  assert.equal(sigRes.headers.get("x-nanotime-source"), "r2");
+
+  // 3. Self-heal an already-broken public race with missing R2 signal chunks & empty manifest
+  await storage.replaceRaceSignalChunks(race.id, []);
+  r2Store.delete(`v0/race/${race.id}/signal/${chunkName}`);
+  const healRes = await patch({ name: "Healed Race Name" });
+  assert.equal(healRes.status, 200);
+  const healedChunks = await storage.listRaceSignalChunks(race.id, 0);
+  assert.equal(healedChunks.length, 1);
+  assert.ok(r2Store.has(`v0/race/${race.id}/signal/${healedChunks[0].name}`));
+  const healedMeta = JSON.parse(
+    r2Store.get(`v0/race/${race.id}/meta.json`) as string,
+  ) as { race: Race };
+  assert.equal(healedMeta.race.signalChunks?.length, 1);
+});
