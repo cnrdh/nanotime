@@ -10,7 +10,6 @@ import { context, type T0AppContext, type T0RaceContext } from "./context.ts";
 import { getNdjson } from "../helpers/t0api.ts";
 import { countryName } from "../helpers/country.ts";
 import { flagIcon, medalIcon } from "./badge_svg.ts";
-import { athleteProfileHref } from "../helpers/links.ts";
 import {
   formatDurationAtResolution,
   raceResolution,
@@ -707,11 +706,7 @@ export class T0AthleteDialog extends LitElement {
               >
                 <div style="display: grid; gap: 0.35rem;">
                   <h2 class="text-xl sm:text-2xl font-medium" style="margin: 0; letter-spacing: -0.02em;">
-                    <a
-                      href="${athleteProfileHref(ath)}"
-                      style="text-decoration: none; color: inherit;"
-                      @click="${() => this.close()}"
-                    >${ath.gn} <span class="font-bold">${ath.fn}</span></a>
+                    ${ath.gn} <span class="font-bold">${ath.fn}</span>
                   </h2>
                   ${heatLabel ? html`<span class="text-sm text-muted-foreground">${heatLabel}</span>` : null}
                 </div>

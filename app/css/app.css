@@ -2682,14 +2682,64 @@ t0-debug-details {
   align-items: start;
 }
 
+.t0-info-facts-section {
+  display: grid;
+  gap: 0.55rem;
+}
+
 .t0-info-hero {
   display: grid;
-  gap: 0.9rem;
   min-width: 0;
-  padding: 1rem 1.1rem;
+  padding: 0.25rem 1rem;
   border-radius: var(--radius);
   border: 1px solid var(--border);
   background: var(--card);
+}
+
+.t0-info-facts {
+  display: grid;
+  margin: 0;
+}
+
+.t0-info-fact-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 11rem) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+  padding-block: 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.t0-info-fact-row:last-child {
+  border-bottom: 0;
+}
+
+.t0-info-fact-label {
+  font-size: 0.8rem;
+  color: var(--muted-foreground);
+  font-weight: 450;
+}
+
+.t0-info-fact-value {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.t0-info-card-actions {
+  display: grid;
+  justify-items: end;
+}
+
+@media (max-width: 520px) {
+  .t0-info-fact-row {
+    grid-template-columns: 1fr;
+    gap: 0.15rem;
+  }
 }
 
 .t0-info-hero-head {
