@@ -253,7 +253,7 @@ export class T0Race extends LitElement {
   #pendingAthleteParam: string | null = null;
   #activeAthleteId: string | null = null;
   #setupImportStarted = false;
-  #operatorChunkMode = false;
+  #chunkFetchMode: "public" | "operator-fresh" | "operator-private" = "public";
 
   #filters: RaceFilterState = {
     query: "",
@@ -460,8 +460,25 @@ export class T0Race extends LitElement {
     else this.#handleAfterPrint();
   };
 
-  #buildMachineFetchers(operatorMode: boolean): RaceMachineFetchers {
-    if (operatorMode) {
+  #desiredChunkMode(
+    race: Race | undefined,
+  ): "public" | "operator-fresh" | "operator-private" {
+    if (!race || !this.context?.auth?.loaded) return "public";
+    if (!canEditRace(this.context.auth.user, race)) return "public";
+    // Only Ideal-time races (which redact unpaired Run 1 from public R2) and
+    // private races (not published to public R2) differ in chunk contents.
+    // Public standard/sprint races share identical content-hashed R2 chunks
+    // and only need preferFreshManifest so completed races see fresh edits.
+    if (race.competition === "ideal" || race.public === false) {
+      return "operator-private";
+    }
+    return "operator-fresh";
+  }
+
+  #buildMachineFetchers(
+    mode: "public" | "operator-fresh" | "operator-private",
+  ): RaceMachineFetchers {
+    if (mode === "operator-private") {
       return {
         preferFreshManifest: true,
         fetchChunkManifest: async (raceId, afterSeq, signal) => {
@@ -498,6 +515,7 @@ export class T0Race extends LitElement {
       };
     }
     return {
+      ...(mode === "operator-fresh" ? { preferFreshManifest: true } : {}),
       fetchChunkManifest: async (raceId, afterSeq, signal) => {
         const res = await fetch(
           apiUrl(`/race/${raceId}/chunks?after=${afterSeq}`),
@@ -529,10 +547,15 @@ export class T0Race extends LitElement {
 
   #syncOperatorChunkMode() {
     if (!this.#machine || !this.context?.auth?.loaded) return;
-    const wantOp = canEditRace(this.context.auth.user, this.#machine.race);
-    if (wantOp !== this.#operatorChunkMode) {
-      this.#operatorChunkMode = wantOp;
-      void this.#machine.resetAndRefresh(this.#buildMachineFetchers(wantOp));
+    const wantMode = this.#desiredChunkMode(this.#machine.race);
+    if (wantMode === this.#chunkFetchMode) return;
+    const prevMode = this.#chunkFetchMode;
+    this.#chunkFetchMode = wantMode;
+    const fetchers = this.#buildMachineFetchers(wantMode);
+    if (wantMode === "operator-private" || prevMode === "operator-private") {
+      void this.#machine.resetAndRefresh(fetchers);
+    } else if (wantMode === "operator-fresh" && this.#machine.phase === "completed") {
+      void this.#machine.refreshFromServer({ reset: false, fetchers });
     }
   }
 
@@ -674,12 +697,9 @@ export class T0Race extends LitElement {
             }
           });
 
-          const opMode = Boolean(
-            this.context?.auth?.loaded &&
-              canEditRace(this.context.auth.user, meta as Race),
-          );
-          this.#operatorChunkMode = opMode;
-          machine.start(this.#buildMachineFetchers(opMode));
+          const mode = this.#desiredChunkMode(meta as Race);
+          this.#chunkFetchMode = mode;
+          machine.start(this.#buildMachineFetchers(mode));
         } else {
           this.#notFound = true;
         }

@@ -6,6 +6,8 @@ import { genId } from "../helpers/id.ts";
 import {
   publishRaceSnapshots,
   type R2BucketLike,
+  serveR2RawEmitChunk,
+  serveR2SignalChunk,
 } from "../storage/r2_snapshots.ts";
 import {
   appendLiveSignalChunk,
@@ -256,6 +258,7 @@ export const createSignalChunksHandler = (
 export const createSignalChunkNdjsonHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
+  r2?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
@@ -277,6 +280,16 @@ export const createSignalChunkNdjsonHandler = (
 
     const visibility: "public" | "operator" =
       isOperatorQuery && race.competition === "ideal" ? "operator" : "public";
+    if (visibility === "public" && isRacePublic(race) && r2) {
+      const r2Hit = await serveR2SignalChunk(r2, raceId, name);
+      if (r2Hit) {
+        if (!isOperatorQuery) return r2Hit;
+        const headers = new Headers(r2Hit.headers);
+        headers.set("vary", "Cookie");
+        headers.set("cache-control", "private, no-store");
+        return new Response(r2Hit.body, { status: r2Hit.status, headers });
+      }
+    }
     const storedChunks = visibility === "public"
       ? await storage.listRaceSignalChunks(raceId, 0)
       : [];
@@ -328,6 +341,7 @@ export const createSignalChunkNdjsonHandler = (
 export const createRawEmitChunkTextHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
+  r2?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
@@ -349,6 +363,16 @@ export const createRawEmitChunkTextHandler = (
 
     const visibility: "public" | "operator" =
       isOperatorQuery && race.competition === "ideal" ? "operator" : "public";
+    if (visibility === "public" && isRacePublic(race) && r2) {
+      const r2Hit = await serveR2RawEmitChunk(r2, raceId, name);
+      if (r2Hit) {
+        if (!isOperatorQuery) return r2Hit;
+        const headers = new Headers(r2Hit.headers);
+        headers.set("vary", "Cookie");
+        headers.set("cache-control", "private, no-store");
+        return new Response(r2Hit.body, { status: r2Hit.status, headers });
+      }
+    }
     const storedChunks = visibility === "public"
       ? await storage.listRaceSignalChunks(raceId, 0)
       : [];

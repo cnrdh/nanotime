@@ -832,4 +832,56 @@ describe("Ideal-time Round 1 visibility & privacy enforcement (M3 + Worker)", ()
     )!.text();
     assert.equal(timesAfterSwitch.includes("PT6M"), false);
   });
+
+  it("serves public standard-race ?operator=1 signal chunks from R2 without rebuilding from storage", async () => {
+    const storage = new InMemoryStorage();
+    const r2 = new MockR2Bucket();
+    const { org, race: idealBase, pairedAth, rawLines } = buildTodayIdealFixture(
+      "race_std_op_r2",
+    );
+    const race: Race = {
+      ...idealBase,
+      competition: "standard",
+      startType: "mass",
+      runs: undefined,
+    };
+    await storage.saveOrg(org);
+    await storage.saveRace(race);
+    await storage.saveRaceAthletes(race.id, [pairedAth]);
+    await processIncidentIntoSignals({
+      race,
+      incident: { OriginalMessage: rawLines.pR1 },
+      storage,
+    });
+    const pub = await publishRaceSnapshots(race, storage, r2);
+    const chunk = pub.signalChunks?.[0];
+    assert.ok(chunk?.name);
+
+    let signalListCalls = 0;
+    const origListTags = storage.listRaceTagSignals.bind(storage);
+    storage.listRaceTagSignals = async (...args) => {
+      signalListCalls++;
+      return origListTags(...args);
+    };
+
+    const api = createNanotimeApi(storage, new LiveEventBus(), AUTH_CONFIG, r2);
+    const opCookie = await makeCookie("op@ksl.no", "Op");
+
+    // Unauthenticated ?operator=1 still rejected with 401
+    const unauthRes = await api.fetch(
+      new Request(`https://nanotime.app/race/${race.id}/signal/${chunk.name}?operator=1`),
+    );
+    assert.equal(unauthRes.status, 401);
+
+    // Authenticated operator ?operator=1 serves directly from R2 with 0 storage signal reads
+    const opRes = await api.fetch(
+      new Request(`https://nanotime.app/race/${race.id}/signal/${chunk.name}?operator=1`, {
+        headers: { cookie: opCookie },
+      }),
+    );
+    assert.equal(opRes.status, 200);
+    assert.equal(opRes.headers.get("vary"), "Cookie");
+    assert.equal(opRes.headers.get("cache-control"), "private, no-store");
+    assert.equal(signalListCalls, 0);
+  });
 });
