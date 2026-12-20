@@ -5,6 +5,7 @@ import type { Starter, StarterStatusFlag } from "t0/server/types.ts";
 import type { TimeSignalEvent } from "t0/server/timing/signal_event.ts";
 import type { T0RaceContext } from "./context.ts";
 import type { AthleteAuditEntry } from "../timing/race_machine.ts";
+import { type MessageKey, t } from "../helpers/language.ts";
 import { t0Icon, type IconName } from "./icon.ts";
 import {
   clockStringToEpochNs,
@@ -24,82 +25,31 @@ const STATUS_FLAGS: readonly StarterStatusFlag[] = [
   "FIN",
 ];
 
-const copy = (lang: string) => {
-  const isNo = lang === "nb" || lang === "nn" || lang === "no";
-  return isNo
-    ? {
-      panelTitle: "Operatørhandlinger",
-      badge: "Operatør",
-      flagTitle: "Sett statusflagg",
-      flagNone: "Ingen",
-      clear: "Fjern",
-      chipsTitle: "Administrer brikker (emiTag)",
-      noChips: "Ingen brikker koblet",
-      linkChipLabel: "Koble brikke-ID",
-      linkChipPlaceholder: "f.eks. 4100007",
-      link: "Koble",
-      remove: "Fjern",
-      passTitle: "Registrer manuell / kameratid",
-      passSummary: "Mål eller mellomtid",
-      station: "Stasjon",
-      source: "Kilde",
-      clock: "Klokkeslett (TT:MM:SS.sss)",
-      nowPlaceholder: "Nå hvis tom",
-      now: "Nå",
-      noteOptional: "Merknad (valgfri)",
-      notePassPlaceholder: "Målfoto…",
-      recordPass: "Registrer tid",
-      startTitle: "Overstyr starttid",
-      startPlanned: "Planlagt",
-      noteStartPlaceholder: "Årsak…",
-      setStart: "Sett starttid",
-      auditTitle: "Signalhistorikk og annullering",
+type AthleteOpKey = Exclude<
+  Extract<MessageKey, `athleteOp.${string}`> extends `athleteOp.${infer K}` ? K
+    : never,
+  "auditZero" | "auditOne" | "auditMany"
+>;
+
+const copy = (
+  lang: string,
+): Readonly<Record<AthleteOpKey, string>> & { auditCount: (n: number) => string } =>
+  new Proxy(
+    {
       auditCount: (n: number) =>
-        n === 0 ? "Ingen hendelser" : n === 1 ? "1 hendelse" : `${n} hendelser`,
-      noAudit: "Ingen registrerte signaler ennå.",
-      voidBtn: "Annuller",
-      voided: "annullert",
-      errTagRequired: "Skriv inn brikke-ID for å koble.",
-      errStartClock: "Ugyldig starttid (forventet TT:MM:SS eller TT:MM:SS.sss).",
-      errPassClock: "Ugyldig klokkeslett (forventet TT:MM:SS eller TT:MM:SS.sss).",
-    }
-    : {
-      panelTitle: "Operator actions",
-      badge: "Operator",
-      flagTitle: "Set status flag",
-      flagNone: "None",
-      clear: "Clear",
-      chipsTitle: "Manage chips (emiTag)",
-      noChips: "No chips linked",
-      linkChipLabel: "Link chip / tag ID",
-      linkChipPlaceholder: "e.g. 4100007",
-      link: "Link",
-      remove: "Remove",
-      passTitle: "Record manual / camera time",
-      passSummary: "Finish or split",
-      station: "Station",
-      source: "Source",
-      clock: "Clock (HH:MM:SS.sss)",
-      nowPlaceholder: "Now if blank",
-      now: "Now",
-      noteOptional: "Note (optional)",
-      notePassPlaceholder: "Photo finish…",
-      recordPass: "Record time",
-      startTitle: "Override start time",
-      startPlanned: "Planned",
-      noteStartPlaceholder: "Reason…",
-      setStart: "Set start",
-      auditTitle: "Signal history & void",
-      auditCount: (n: number) =>
-        n === 0 ? "No events" : n === 1 ? "1 event" : `${n} events`,
-      noAudit: "No audit signals recorded yet.",
-      voidBtn: "Void",
-      voided: "voided",
-      errTagRequired: "Enter a chip / tag ID to link.",
-      errStartClock: "Invalid start time (expected HH:MM:SS or HH:MM:SS.sss).",
-      errPassClock: "Invalid pass time (expected HH:MM:SS or HH:MM:SS.sss).",
-    };
-};
+        n === 0
+          ? t("athleteOp.auditZero", lang)
+          : n === 1
+          ? t("athleteOp.auditOne", lang)
+          : t("athleteOp.auditMany", lang, { count: n }),
+    } as Record<AthleteOpKey, string> & { auditCount: (n: number) => string },
+    {
+      get: (target, prop) =>
+        prop === "auditCount"
+          ? target.auditCount
+          : t(`athleteOp.${String(prop)}` as MessageKey, lang),
+    },
+  );
 
 const formatAuditSummary = (ev: TimeSignalEvent): string => {
   switch (ev.op) {

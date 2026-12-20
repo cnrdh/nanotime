@@ -1,6 +1,7 @@
 import { html, LitElement, nothing } from "lit";
 import { customElement, property, query, state } from "lit/decorators.js";
 import "../css/geo-select.css";
+import { t } from "../helpers/language.ts";
 import { t0Icon } from "./icon.ts";
 import {
   applyGeoFilter,
@@ -18,40 +19,21 @@ import type { Starter } from "t0/server/types.ts";
 
 type Scope = "all" | GeoDimension;
 
-const copy = (lang: string, mode: "place" | "club") => {
-  const isNo = lang === "nb" || lang === "nn" || lang === "no";
-  return isNo
-    ? {
-      trigger: mode === "place" ? "Sted" : "Klubb",
-      search: mode === "place" ? "Søk land, fylke, kommune…" : "Søk klubb, lag…",
-      all: "Alle",
-      clear: "Fjern alle",
-      none: "Ingen treff",
-      remove: "Fjern filter",
-      dims: {
-        country: "Land",
-        county: "Fylke",
-        municipality: "Kommune",
-        club: "Klubb",
-        team: "Lag",
-      } as Record<GeoDimension, string>,
-    }
-    : {
-      trigger: mode === "place" ? "Place" : "Club",
-      search: mode === "place" ? "Search country, county, municipality…" : "Search club, team…",
-      all: "All",
-      clear: "Clear all",
-      none: "No matches",
-      remove: "Remove filter",
-      dims: {
-        country: "Country",
-        county: "County",
-        municipality: "Municipality",
-        club: "Club",
-        team: "Team",
-      } as Record<GeoDimension, string>,
-    };
-};
+const copy = (lang: string, mode: "place" | "club") => ({
+  trigger: t(mode === "place" ? "geoFilter.placeTrigger" : "geoFilter.clubTrigger", lang),
+  search: t(mode === "place" ? "geoFilter.searchPlace" : "geoFilter.searchClub", lang),
+  all: t("geoFilter.all", lang),
+  clear: t("geoFilter.clearAll", lang),
+  none: t("geoFilter.noMatches", lang),
+  remove: t("geoFilter.removeFilter", lang),
+  dims: {
+    country: t("geoFilter.country", lang),
+    county: t("geoFilter.county", lang),
+    municipality: t("geoFilter.municipality", lang),
+    club: t("geoFilter.club", lang),
+    team: t("geoFilter.team", lang),
+  } as Record<GeoDimension, string>,
+});
 
 declare global {
   interface HTMLElementTagNameMap {

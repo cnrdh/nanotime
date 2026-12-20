@@ -281,7 +281,7 @@ export class T0Startlist extends LitElement {
     if (this.#selectedCat) activeFilters.push(this.#selectedCat);
     const nb = lang === "nb";
     if (canEdit && this.#guessOnly) activeFilters.push(t("tagGuess.suggestions", lang, { count: guessCount }));
-    if (this.#noTagOnly) activeFilters.push(lang === "nb" || lang === "nn" ? "Uten brikke" : "Without tag");
+    if (this.#noTagOnly) activeFilters.push(t("common.withoutTag", lang));
     const withoutTagCount =
       baseAthletes.filter((a) => matchesQuery(a) && starterTags(a).length === 0).length;
 
@@ -458,15 +458,13 @@ export class T0Startlist extends LitElement {
                           type="button"
                           class="t0-chip"
                           aria-pressed="${this.#noTagOnly}"
-                          title="${nb
-                            ? "Deltakere uten brikke"
-                            : "Athletes without a tag"}"
+                          title="${t("common.athletesWithoutTag", lang)}"
                           @click="${() => {
                             this.#noTagOnly = !this.#noTagOnly;
                           }}"
                         >
                           ${t0Icon("tag-off")}
-                          <span>${lang === "nb" || lang === "nn" ? "Uten brikke" : "Without tag"}</span>
+                          <span>${t("common.withoutTag", lang)}</span>
                           <span class="t0-facet-count mono">${withoutTagCount}</span>
                           ${chipCheck(this.#noTagOnly)}
                         </button>
