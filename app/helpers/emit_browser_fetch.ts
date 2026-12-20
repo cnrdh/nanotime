@@ -59,10 +59,27 @@ export const clearBrowserEmitFetchCache = (raceId?: string): void => {
 const incidentDedupKey = (row: EmitIncident): string =>
   `${row.UnitId}:${row.ServerTimeStamp.slice(0, 10)}:${row.MessageType || ""}:${row.Id}`;
 
-const incidentKnownEventId = (row: EmitIncident): string =>
-  row.MessageType === "PortMessage"
-    ? `emit:${row.UnitId}:gate:${row.Id}`
-    : `emit:${row.UnitId}:${row.Id}`;
+const isTimingSignalIncident = (row: EmitIncident): boolean => {
+  switch (row.MessageType) {
+    case "TagPassMessage":
+    case "PortMessage":
+      return true;
+    default:
+      return false;
+  }
+};
+
+const isKnownIncident = (
+  row: EmitIncident,
+  knownEventIds?: ReadonlySet<string>,
+): boolean => {
+  if (!knownEventIds || knownEventIds.size === 0) return false;
+  if (knownEventIds.has(`emit:${row.UnitId}:${row.Id}`)) return true;
+  if (row.MessageType === "PortMessage" && knownEventIds.has(`emit:${row.UnitId}:gate:${row.Id}`)) {
+    return true;
+  }
+  return false;
+};
 
 const utf8ByteLength = (text: string): number => new TextEncoder().encode(text).byteLength;
 
@@ -192,11 +209,12 @@ export const fetchRaceTimingInBrowser = async (
             nextCheckpoints.set(serial, cp);
           },
           saveIncident: async (row: EmitIncident) => {
+            if (!isTimingSignalIncident(row)) return { inserted: false };
             const key = incidentDedupKey(row);
             if (
               entry!.ackedKeys.has(key) ||
               stagedKeySet.has(key) ||
-              opts.knownEventIds?.has(incidentKnownEventId(row))
+              isKnownIncident(row, opts.knownEventIds)
             ) {
               return { inserted: false };
             }
@@ -208,11 +226,12 @@ export const fetchRaceTimingInBrowser = async (
           },
           saveIncidents: async (rows: EmitIncident[]) =>
             rows.map((row) => {
+              if (!isTimingSignalIncident(row)) return { inserted: false };
               const key = incidentDedupKey(row);
               if (
                 entry!.ackedKeys.has(key) ||
                 stagedKeySet.has(key) ||
-                opts.knownEventIds?.has(incidentKnownEventId(row))
+                isKnownIncident(row, opts.knownEventIds)
               ) {
                 return { inserted: false };
               }
@@ -229,7 +248,7 @@ export const fetchRaceTimingInBrowser = async (
           storage: stationStorage,
           transport: {
             fetchPage: (url, signal) => {
-              assertEmitCursor(url, serial, plan.from);
+              assertEmitCursor(url, serial, plan.from, plan.until);
               return baseTransport.fetchPage(url, signal);
             },
           },

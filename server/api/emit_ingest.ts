@@ -119,7 +119,7 @@ async function buildRaceCheckpoints(
     // Incomplete server processing needs replay before its cursor is safe to reuse.
     if (cp && !cp.resultsPending && !cp.publicationPending) {
       try {
-        assertEmitCursor(cp.nextRequest, serial, from);
+        assertEmitCursor(cp.nextRequest, serial, from, until);
         checkpoints.push(cp);
       } catch {
         /* Start at the race date if the old checkpoint is incompatible. */
@@ -194,7 +194,7 @@ function validateAndNormalizeBatch(
       if (!cp || !serials.includes(cp.serial)) throw Error("Invalid checkpoint station");
       if (seenCheckpointSerials.has(cp.serial)) throw Error("Duplicate checkpoint station");
       seenCheckpointSerials.add(cp.serial);
-      assertEmitCursor(cp.nextRequest, cp.serial, from);
+      assertEmitCursor(cp.nextRequest, cp.serial, from, until);
     }
     return { incidents, checkpoints, from, until };
   } catch (error) {

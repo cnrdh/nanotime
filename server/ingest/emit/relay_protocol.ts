@@ -85,10 +85,19 @@ export function raceEmitWindow(race: Race): {from: string; until: string} {
   return {from, until};
 }
 
-export function assertEmitCursor(url: string, serial: number, from: string): void {
+export function assertEmitCursor(url: string, serial: number, from: string, until?: string): void {
   const u = new URL(url);
-  if (u.origin !== "https://api.emit.se" || u.pathname !== `/v1/incidents/${serial}` ||
-      u.username || u.password || u.hash || compactEmitMinDate(u.searchParams.get("MinDate") ?? "") !== compactEmitMinDate(from)) {
+  const rawMinDate = u.searchParams.get("MinDate") ?? "";
+  const minDate = compactEmitMinDate(rawMinDate);
+  const floor = compactEmitMinDate(from);
+  const ceilingDay = until ? compactEmitMinDate(until).slice(0, 8) : undefined;
+  if (
+    u.origin !== "https://api.emit.se" ||
+    u.pathname !== `/v1/incidents/${serial}` ||
+    u.username || u.password || u.hash ||
+    minDate < floor ||
+    (ceilingDay !== undefined && minDate.slice(0, 8) > ceilingDay)
+  ) {
     throw new Error("Invalid Emit continuation URL");
   }
 }
@@ -108,7 +117,7 @@ export function parseRelayPlan(value: unknown): EmitRelayPlan {
         Temporal.PlainDate.compare(emitPlainDateTime(r.from).toPlainDate(), Temporal.PlainDate.from(r.until)) > 0) throw new Error("Invalid Emit relay dates");
     for (const cp of r.checkpoints) {
       if (!cp || !r.serials.includes(cp.serial)) throw new Error("Invalid relay checkpoint station");
-      assertEmitCursor(cp.nextRequest, cp.serial, r.from);
+      assertEmitCursor(cp.nextRequest, cp.serial, r.from, r.until);
     }
   }
   return plan;
