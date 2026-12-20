@@ -86,6 +86,7 @@
     "starters": "Deltakarar",
     "classes": "Klassar",
     "courses": "Løyper",
+    "roundNumber": "Runde {n}",
     "timingStations": "Tidtakingsstasjonar",
     "competition": "Konkurranse",
     "competitionStandard": "Standard",

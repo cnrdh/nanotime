@@ -15,6 +15,7 @@ import {
 } from "../helpers/race_links.ts";
 import { canEditRace } from "../helpers/race_auth.ts";
 import { buildRaceSchedule } from "../helpers/race_schedule.ts";
+import { splitCourseIntoRounds } from "../helpers/course_rounds.ts";
 import { t0Icon } from "./icon.ts";
 import type { Org, Race, RaceLink } from "t0/server/types.ts";
 
@@ -357,19 +358,13 @@ export class T0Info extends LitElement {
                     `;
                   }
                   return html`
-                    <details class="t0-schedule-item" ?open=${schedule.length === 1}>
+                    <details class="t0-schedule-item" open>
                       <summary class="t0-schedule-trigger">
                         <span class="t0-schedule-clock mono" title="${t("info.firstStart", lang)}">
                           ${timeText}
                         </span>
                         <span class="t0-schedule-meta">
                           <span class="t0-schedule-name">${ev.name}</span>
-                          ${ev.subtitle
-                            ? html`<span class="t0-schedule-sub text-xs text-muted-foreground">${ev.subtitle}</span>`
-                            : null}
-                          ${ev.detailLine
-                            ? html`<span class="t0-schedule-sub text-xs text-muted-foreground" title="${ev.detailLine}">${ev.detailLine}</span>`
-                            : null}
                         </span>
                         <span class="t0-schedule-chevron" aria-hidden="true">
                           ${t0Icon("chevron-down")}
@@ -442,6 +437,26 @@ export class T0Info extends LitElement {
               </div>
               <div class="t0-info-sublist">
                 ${coursesWithSplits.map((g) => {
+                  const rounds = splitCourseIntoRounds(g);
+                  if (rounds.length >= 2) {
+                    return html`
+                      <div class="t0-info-course-block">
+                        <strong class="mono text-xs">${g.name}</strong>
+                        <div class="t0-info-round-cards">
+                          ${rounds.map((r) => html`
+                            <div class="t0-info-round-card">
+                              <span class="t0-info-round-label text-xs">
+                                ${t("info.roundNumber", lang, { n: r.round })}
+                              </span>
+                              <span class="t0-info-round-splits text-xs text-muted-foreground">
+                                ${r.timers.map((pt) => pt.name).join(" → ")}
+                              </span>
+                            </div>
+                          `)}
+                        </div>
+                      </div>
+                    `;
+                  }
                   const pts = (g.timers ?? []).map((pt) => pt.name).join(" → ");
                   return html`
                     <div class="t0-info-course-row text-sm">

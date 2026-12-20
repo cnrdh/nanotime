@@ -87,6 +87,7 @@
     "starters": "Starters",
     "classes": "Classes",
     "courses": "Courses",
+    "roundNumber": "Lap {n}",
     "timingStations": "Timing stations",
     "competition": "Competition",
     "competitionStandard": "Standard",

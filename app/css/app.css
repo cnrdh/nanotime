@@ -2791,7 +2791,7 @@ t0-debug-details {
 
 .t0-info-sublist {
   display: grid;
-  gap: 0.4rem;
+  gap: 0.6rem;
   padding: 0.35rem 0.5rem 0;
 }
 
@@ -2800,6 +2800,36 @@ t0-debug-details {
   grid-template-columns: auto minmax(0, 1fr);
   gap: 0.5rem;
   align-items: baseline;
+}
+
+.t0-info-course-block {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.t0-info-round-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.5rem;
+}
+
+.t0-info-round-card {
+  display: grid;
+  gap: 0.25rem;
+  align-content: start;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.t0-info-round-label {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.t0-info-round-splits {
+  line-height: 1.45;
 }
 
 .t0-info-links-head {
