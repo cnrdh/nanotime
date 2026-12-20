@@ -56,11 +56,11 @@ const formatAuditSummary = (ev: TimeSignalEvent): string => {
     case "pass":
       return [
         ev.station ? `station:${ev.station}` : "",
-        ev.device ? `dev:${ev.device}` : ev.timer ? `timer:${ev.timer}` : "",
+        ev.timer ? `timer:${ev.timer}` : "",
         ev.tag ? `#${ev.tag}` : "",
       ]
         .filter(Boolean)
-        .join(" · ") || "pass";
+        .join(" ") || "pass";
     case "start":
       return "Start override";
     case "tag": {

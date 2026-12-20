@@ -589,8 +589,8 @@ export class T0AthleteDialog extends LitElement {
     switch (ev.op) {
       case "pass":
         return ev.station
-          ? `${ev.station}${ev.tag ? ` · #${ev.tag}` : ""}`
-          : this.#timerName(String(ev.device ?? ev.timer ?? ""));
+          ? `${ev.station}${ev.tag ? ` #${ev.tag}` : ""}`
+          : this.#timerName(String(ev.timer ?? ""));
       case "start":
         return ev.tag ? `Start (#${ev.tag})` : "Start override";
       case "tag": {

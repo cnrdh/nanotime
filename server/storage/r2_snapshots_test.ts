@@ -177,9 +177,9 @@ describe("R2 per-race snapshots", () => {
     assert.equal(sigEvent.v, 0);
     assert.equal(sigEvent.op, "pass");
     assert.equal(sigEvent.src, "emit");
-    assert.equal(sigEvent.device, "1001");
+    assert.equal(sigEvent.timer, "1001");
     assert.equal(sigEvent.by, undefined);
-    assert.equal("timer" in sigEvent ? sigEvent.timer : undefined, undefined);
+    assert.equal("device" in sigEvent, false);
     assert.equal("code" in sigEvent ? sigEvent.code : undefined, undefined);
     assert.equal("seq" in sigEvent ? sigEvent.seq : undefined, undefined);
     assert.equal("tag" in sigEvent ? sigEvent.tag : undefined, "555111");
@@ -606,7 +606,7 @@ describe("R2 per-race snapshots", () => {
         "2026-12-12T10:00:00.250+01:00[Europe/Oslo]",
       ).epochNanoseconds,
       src: "gate",
-      device: "1001",
+      timer: "1001",
       gate: "start",
       state: "release",
     });
@@ -620,7 +620,7 @@ describe("R2 per-race snapshots", () => {
         "2026-12-12T10:00:00.500+01:00[Europe/Oslo]",
       ).epochNanoseconds,
       src: "gate",
-      device: "1001",
+      timer: "1001",
     });
 
     // Dedicated start-only chip mat -> generic start signal from emit with tag
@@ -632,7 +632,7 @@ describe("R2 per-race snapshots", () => {
         "2026-12-12T10:00:01.000+01:00[Europe/Oslo]",
       ).epochNanoseconds,
       src: "emit",
-      device: "2002",
+      timer: "2002",
       tag: "555111",
     });
   });

@@ -400,7 +400,7 @@ const matchStartGateSignalWithRace = async ({
     id: `gate-match:${signal.timer}:${cleanGateId}`,
     ns: signal.ns,
     src: "gate",
-    device: signal.timer,
+    timer: signal.timer,
     athleteId: updatedStarter.id,
     ...(updatedStarter.bib !== undefined ? { bib: updatedStarter.bib } : {}),
   };

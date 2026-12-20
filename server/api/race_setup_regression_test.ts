@@ -444,7 +444,7 @@ describe("Race Setup Gate 2 Empirical Regression Suite", () => {
         id: "p1",
         ns: baseZdt.add({ minutes: 5 }).epochNanoseconds,
         src: "emit",
-        device: "200",
+        timer: "200",
         tag: "tag1",
       },
       {
@@ -453,7 +453,7 @@ describe("Race Setup Gate 2 Empirical Regression Suite", () => {
         id: "p2",
         ns: baseZdt.add({ minutes: 10, seconds: 1, milliseconds: 234 }).epochNanoseconds,
         src: "emit",
-        device: "300",
+        timer: "300",
         tag: "tag1",
       },
     ]);

@@ -5,7 +5,7 @@ import type { Group, Race, Starter } from "../types.ts";
 import { computeAthleteResult, computePlannedStartNs, isSignalWithinRaceDates } from "./engine.ts";
 import { resolveLocalClockOrIsoNs } from "./ideal.ts";
 import { reduceRaceState, type ReducedRaceState } from "./reduce_race.ts";
-import { signalDevice, type TimeSignalEvent } from "./signal_event.ts";
+import { signalTimer, type TimeSignalEvent } from "./signal_event.ts";
 
 const SECOND = 1_000_000_000n;
 const START_GUARD = 3n * SECOND;
@@ -197,7 +197,7 @@ export function placeholderStart(row: RacingChipCandidate): TimeSignalEvent {
   const h = row.selected!;
   return { v: 0, op: "start", id: `unknown-bib-start:${row.athleteId}`, athleteId: row.athleteId,
     ns: BigInt(h.startNs), src: h.startSource === "operator" ? "operator" : "gate",
-    ...(h.startReceiver ? { device: h.startReceiver } : {}), by: "nt tag racing-chips",
+    ...(h.startReceiver ? { timer: h.startReceiver } : {}), by: "nt tag racing-chips",
     note: `Reviewed unidentified racer ${row.name}; class ${h.className}; start ${h.startSource}${h.startEventId ? ` (${h.startEventId})` : ""}` };
 }
 
@@ -214,7 +214,7 @@ export function findRacingChips(race: Race, state: ReducedRaceState, options: Ra
   for (const e of events) {
     if (e.op !== "pass" || e.src !== "emit" || !e.tag || !/^\d+$/.test(e.tag) || BigInt(e.tag) === 0n) continue;
     const list = reads.get(e.tag) ?? [];
-    list.push({ id: e.id, timer: norm(signalDevice(e) ?? ""), tag: e.tag, ns: e.ns, seq: BigInt(list.length) });
+    list.push({ id: e.id, timer: norm(signalTimer(e) ?? ""), tag: e.tag, ns: e.ns, seq: BigInt(list.length) });
     reads.set(e.tag, list);
   }
   for (const [tag, list] of reads) {
@@ -224,7 +224,7 @@ export function findRacingChips(race: Race, state: ReducedRaceState, options: Ra
   const owned = new Set(state.athletes.flatMap(tagsOf));
   const startTimers = new Set(race.timers.filter(t => t.role === "start").flatMap(t => [norm(String(t.id)), String((t as { serial?: number }).serial ?? "")]).filter(Boolean));
   const policy = race.timing?.startGate?.receiverPriority.map(norm);
-  const gates = events.filter(e => e.op === "start" && e.src === "gate" && !e.athleteId && e.bib === undefined && !e.tag && (!policy || policy.includes(norm(signalDevice(e) ?? ""))));
+  const gates = events.filter(e => e.op === "start" && e.src === "gate" && !e.athleteId && e.bib === undefined && !e.tag && (!policy || policy.includes(norm(signalTimer(e) ?? ""))));
   const knownStarts: { a: Starter; ns: bigint; source: string }[] = [];
   for (const a of state.athletes) {
     const planned = computePlannedStartNs(race, a);
@@ -310,10 +310,10 @@ export function findRacingChips(race: Race, state: ReducedRaceState, options: Ra
             if (estimated < from || estimated > until) continue;
             let nearby = gates.filter(g => abs(g.ns - estimated) <= START_GUARD && g.ns >= from && g.ns <= until);
             if (policy?.length && nearby.length) {
-              const preferred = policy.find(id => nearby.some(g => norm(signalDevice(g) ?? "") === id));
-              nearby = nearby.filter(g => norm(signalDevice(g) ?? "") === preferred);
+              const preferred = policy.find(id => nearby.some(g => norm(signalTimer(g) ?? "") === id));
+              nearby = nearby.filter(g => norm(signalTimer(g) ?? "") === preferred);
             } else {
-              const same = nearby.filter(g => norm(signalDevice(g) ?? "") === read.timer);
+              const same = nearby.filter(g => norm(signalTimer(g) ?? "") === read.timer);
               if (same.length) nearby = same;
             }
             if (nearby.length) anchors.push(...nearby.map(event => ({ ns: event.ns, from: event.ns, until: event.ns, source: "gate+chip" as const, event })));
@@ -337,7 +337,7 @@ export function findRacingChips(race: Race, state: ReducedRaceState, options: Ra
           const elapsed = finish - anchor.ns;
           hypotheses.push({ className: profile.cat, classGender: profile.classGender, group: profile.group.name, peers: profile.peers,
             startNs: anchor.ns.toString(), start: timestamp(anchor.ns, race), startFrom: timestamp(anchor.from, race), startUntil: timestamp(anchor.until, race),
-            startSource: anchor.source, startEventId: anchor.event?.id ?? null, startReceiver: anchor.event ? signalDevice(anchor.event) ?? null : null,
+            startSource: anchor.source, startEventId: anchor.event?.id ?? null, startReceiver: anchor.event ? signalTimer(anchor.event) ?? null : null,
             finishNs: finish.toString(), finish: timestamp(finish, race), elapsedNs: elapsed.toString(), elapsed: elapsedClock(elapsed)!,
             classRange: { minimum: elapsedClock(profile.low)!, maximum: elapsedClock(profile.high)! },
             passes: trace.passes.map(p => ({ name: p.name, time: timestamp(p.ns!, race), ns: p.ns!.toString(), receiver: p.timer! })),

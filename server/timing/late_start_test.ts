@@ -22,7 +22,7 @@ const athlete: Starter = { id: "6762432", bib: 414, gn: "Birk Emanuel", fn: "Ska
 const startGate = { raceId: race.id, id: "6372572", timer: "876200564", ns: actual, prefix: [0, 1] as [number, number], code: 248, seq: 1n };
 const photocell = { ...startGate, id: "6372822", ns: ns("12:08:37.883"), prefix: [1, 1] as [number, number], seq: 2n };
 const chip = { raceId: race.id, id: "27652427", timer: "876200564", tag: "7", ns: ns("12:08:37.505"), seq: 3n, code: 248 };
-const legacy: TimeSignalEvent = { v: 0, id: "gate-match:876200564:6372572", op: "start", src: "gate", ns: actual, device: "876200564", athleteId: athlete.id, bib: 414 };
+const legacy: TimeSignalEvent = { v: 0, id: "gate-match:876200564:6372572", op: "start", src: "gate", ns: actual, timer: "876200564", athleteId: athlete.id, bib: 414 };
 const events = [gateSignalToGateEvent(startGate), gateSignalToGateEvent(photocell), timeSignalToPassEvent(chip), legacy];
 const reduce = (input = events, starters = [athlete], configuredRace = race) => reduceRaceState({ race: configuredRace, initialStarters: starters, events: input, includeLiveEvents: true });
 const stable = ({ updatedAt: _, ...result }: ReturnType<typeof computeAthleteResult>) => result;

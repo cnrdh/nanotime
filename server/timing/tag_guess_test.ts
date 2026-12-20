@@ -27,8 +27,8 @@ const race: Race = {
 };
 const athlete: Starter = { id: "a", bib: 1, gn: "Test", fn: "Skier", tags: ["registered"], group: "5km", cat: "Senior", startplanned: "10:00:00" };
 const tag = "00AB:Z9";
-const gate: TimeSignalEvent = { v: 0, id: "gate", op: "start", src: "gate", device: "f", ns: ns(0.027) };
-const read = (tag: string, seconds: number, device: string, op: "pass" | "start" = "pass"): TimeSignalEvent => ({ v: 0, id: `${tag}:${device}:${seconds}`, op, src: "rfid", tag, ns: ns(seconds), device });
+const gate: TimeSignalEvent = { v: 0, id: "gate", op: "start", src: "gate", timer: "f", ns: ns(0.027) };
+const read = (tag: string, seconds: number, timer: string, op: "pass" | "start" = "pass"): TimeSignalEvent => ({ v: 0, id: `${tag}:${timer}:${seconds}`, op, src: "rfid", tag, ns: ns(seconds), timer });
 const events = [gate, read(tag, 0.127, "s"), read(tag, 300, "m"), read(tag, 900, "f")];
 const run = (input = events, starters = [athlete], config = race) => reduceRaceState({ race: config, initialStarters: starters, events: input });
 const get = (r: ReturnType<typeof run>) => r.athletesById.get("a")!;
@@ -108,7 +108,7 @@ test("calibration uses confirmed chips and physical gates; chip-start encoding m
   const stored = get(run(target, starters));
   assert.equal(stored.tagGuesses?.[0].offsetMs, -1100);
   assert.equal(stored.tagGuesses?.[0].diffMs, -1100);
-  const binaryStarts = target.map(e => e.op === "pass" && e.device === "s" ? { ...e, op: "start" as const } : e);
+  const binaryStarts = target.map(e => e.op === "pass" && e.timer === "s" ? { ...e, op: "start" as const } : e);
   assert.deepEqual(get(run(binaryStarts, starters)), stored);
   assert.equal(get(run([...binaryStarts, decision(true)], starters)).start, ns(.027));
 });
@@ -153,7 +153,7 @@ test("settings/API reviews persist evidence, reject stale decisions, retain rece
   const decision = (await storage.listRaceEvents(race.id)).find(e => e.id === "review")!;
   assert.deepEqual(decodeSignalFrame(encodeSignalFrame([decision]))[0], decision);
   const originalConfig = { ...race, timing: undefined };
-  const chipStarts = events.map(e => e.op === "pass" && e.device === "s" ? { ...e, op: "start" as const } : e);
+  const chipStarts = events.map(e => e.op === "pass" && e.timer === "s" ? { ...e, op: "start" as const } : e);
   assert.equal(get(run([...chipStarts, decision], [athlete], originalConfig)).start, ns(.027));
   assert.deepEqual((await storage.listRaceAthletes(race.id))[0].tags, ["registered"]);
   await recomputeRaceResults(off, storage);

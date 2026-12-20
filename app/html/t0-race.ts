@@ -1003,22 +1003,49 @@ export class T0Race extends LitElement {
     // Keep the access/sign-in message for direct setup/timing links; never render Debug without access.
     const sheetTab: RaceSheetTab = this.#sheetTab === "debug" && !showDebug ? "timing" : this.#sheetTab;
 
+    const isLiveFullscreen = activeTab === "live";
+    const isDebugFullscreen = this.#sheetOpen && sheetTab === "debug";
+
     return html`
-      <div class="t0-race-shell">
-        <main style="display: grid; align-content: start; gap: 0.75rem; padding-top: 1.25rem;">
+      <div class="t0-race-shell${isLiveFullscreen ? " t0-race-shell-fullscreen" : ""}">
+        <main class="t0-race-main${isLiveFullscreen ? " t0-race-main-fullscreen" : ""}">
           ${racePrintHeader({
             race,
             activeTab,
             lang,
           })}
-          ${raceHeader({
-            race,
-            lang,
-            showTimingButton: canEdit,
-            sheetOpen: this.#sheetOpen && sheetTab === "timing",
-            onOpenTiming: (opener) => this.#openSheet("timing", opener),
-          })}
-          <div class="t0-tabs-bar">
+          ${isLiveFullscreen
+            ? html`
+              <div class="t0-fullscreen-bar">
+                <div class="t0-fullscreen-title">
+                  ${race?.public === false
+                    ? html`
+                      <span
+                        class="t0-private-indicator"
+                        role="img"
+                        aria-label="${t("home.private", lang)}"
+                        title="${t("home.private", lang)}"
+                      >
+                        ${t0Icon("lock")}
+                      </span>
+                    `
+                    : null}
+                  <span class="t0-fullscreen-icon" aria-hidden="true">${t0Icon("activity")}</span>
+                  <h1 class="t0-fullscreen-race-name">${race?.name}</h1>
+                </div>
+                <div class="t0-fullscreen-right">
+                  <t0-logo></t0-logo>
+                </div>
+              </div>
+            `
+            : raceHeader({
+              race,
+              lang,
+              showTimingButton: canEdit,
+              sheetOpen: this.#sheetOpen && sheetTab === "timing",
+              onOpenTiming: (opener) => this.#openSheet("timing", opener),
+            })}
+          <div class="t0-tabs-bar${isLiveFullscreen ? " t0-tabs-bar-compact" : ""}">
             <nav class="t0-tabs" role="tablist">
               ${publicTabs.map(({ key, text, icon }, idx) => {
                 const isActive = activeTab === key;
@@ -1041,15 +1068,29 @@ export class T0Race extends LitElement {
                 `;
               })}
             </nav>
-            <button
-              type="button"
-              class="t0-view-toggle"
-              aria-label="${t("common.printPdf", lang)}"
-              title="${t("common.printPdf", lang)}"
-              @click="${() => globalThis.print?.()}"
-            >
-              ${t0Icon("printer")}
-            </button>
+            <div class="t0-tabs-bar-actions">
+              ${isLiveFullscreen && canEdit
+                ? html`
+                  <button type="button" class="t0-race-tools-btn"
+                    aria-label=${t("nav.timing", lang)}
+                    title=${t("nav.timing", lang)}
+                    aria-haspopup="dialog" aria-controls="t0-race-sheet" aria-expanded=${this.#sheetOpen && sheetTab === "timing"}
+                    @click=${(e: MouseEvent) => this.#openSheet("timing", e.currentTarget as HTMLElement)}>
+                    ${t0Icon("stopwatch")}
+                    <span>${t("nav.timing", lang)}</span>
+                  </button>
+                `
+                : null}
+              <button
+                type="button"
+                class="t0-view-toggle"
+                aria-label="${t("common.printPdf", lang)}"
+                title="${t("common.printPdf", lang)}"
+                @click="${() => globalThis.print?.()}"
+              >
+                ${t0Icon("printer")}
+              </button>
+            </div>
           </div>
           ${this.#renderActiveTab(activeTab, lang, canEdit, startlistOnly, showDebug)}
           ${racePrintFooter({ race, activeTab, lang })}
@@ -1058,7 +1099,7 @@ export class T0Race extends LitElement {
         <t0-athlete-dialog></t0-athlete-dialog>
         <dialog
           id="t0-race-sheet"
-          class="t0-dialog t0-race-sheet${this.#sheetOpen && sheetTab === "debug"
+          class="t0-dialog t0-race-sheet${isDebugFullscreen
             ? " t0-race-sheet-wide"
             : ""}"
           aria-labelledby="t0-race-sheet-title"
@@ -1069,9 +1110,24 @@ export class T0Race extends LitElement {
           ${this.#sheetOpen ? html`
             <header class="t0-race-sheet-header">
               <div class="t0-race-sheet-title-row">
-                <h2 id="t0-race-sheet-title">${sheetTitle(sheetTab, lang)}</h2>
-                <button type="button" class="t0-clear-btn t0-race-sheet-close"
-                  aria-label=${t("common.close", lang)} @click=${this.#closeSheet}>×</button>
+                ${isDebugFullscreen
+                  ? html`
+                    <h1 id="t0-race-sheet-title" class="t0-fullscreen-title">
+                      <span class="t0-fullscreen-icon" aria-hidden="true">${t0Icon("bug")}</span>
+                      <span class="t0-fullscreen-race-name">${race?.name}</span>
+                      <span class="t0-fullscreen-mode">${sheetTitle(sheetTab, lang)}</span>
+                    </h1>
+                    <div class="t0-fullscreen-right">
+                      <t0-logo></t0-logo>
+                      <button type="button" class="t0-clear-btn t0-race-sheet-close"
+                        aria-label=${t("common.close", lang)} @click=${this.#closeSheet}>×</button>
+                    </div>
+                  `
+                  : html`
+                    <h2 id="t0-race-sheet-title">${sheetTitle(sheetTab, lang)}</h2>
+                    <button type="button" class="t0-clear-btn t0-race-sheet-close"
+                      aria-label=${t("common.close", lang)} @click=${this.#closeSheet}>×</button>
+                  `}
               </div>
             </header>
             <div class="t0-race-sheet-body" id="t0-race-sheet-panel"

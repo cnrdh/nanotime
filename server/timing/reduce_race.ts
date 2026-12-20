@@ -25,7 +25,7 @@ import {
   resolveGateChannel,
   SIGNAL_EVENT_VERSION,
   signalActor,
-  signalDevice,
+  signalTimer,
   type TimeSignalEvent,
   type TimeSignalGate,
   type TimeSignalPass,
@@ -149,11 +149,11 @@ const coerceBigIntOpt = (v: unknown): bigint | undefined => {
 };
 
 /**
- * Returns device serials whose ONLY configured role in this race is `"start"`
+ * Returns timer serials whose ONLY configured role in this race is `"start"`
  * (i.e. a dedicated chip start mat without a shared finish/split loop), so
- * chip passes from those devices emit `op: "start"` directly.
+ * chip passes from those timers emit `op: "start"` directly.
  */
-export const dedicatedStartDevices = (race: Race): Set<string> => {
+export const dedicatedStartTimers = (race: Race): Set<string> => {
   const startIds = new Set<string>();
   const nonStartIds = new Set<string>();
   const record = (id: unknown, role: string | undefined) => {
@@ -307,8 +307,8 @@ export const resolveTimerIdForPass = (
       return String((raceTimer as Partial<EmitStation>).serial ?? raceTimer.id);
     }
   }
-  const dev = signalDevice(ev);
-  if (dev) return String(dev);
+  const timer = signalTimer(ev);
+  if (timer) return String(timer);
   return hint || "finish";
 };
 
@@ -415,7 +415,7 @@ const reduceStandardRaceState = ({
   // 4. Pass 1a: Replay non-voided tag & flag mutations first (so retroactive chip links apply to start events too)
   const startSignalByAthleteId = new Map<string, { eventId: string; receiver: string | null; source: TimeSignalEvent["src"] }>();
   const operatorStarts: TimeSignalStart[] = [];
-  const startDeviceByAthleteId = new Map<string, string>();
+  const startTimerByAthleteId = new Map<string, string>();
   const attributedHardwareStarts: TimeSignalStart[] = [];
   const unattributedStartTriggers: (TimeSignalStart | TimeSignalGate)[] = [];
 
@@ -516,9 +516,9 @@ const reduceStandardRaceState = ({
     for (const ath of resolveStartBearers(ev)) {
       if (operatorStartedIds.has(ath.id)) continue;
       ath.start = ev.ns;
-      const device = signalDevice(ev);
-      if (device) startDeviceByAthleteId.set(ath.id, normalizeTimerId(device));
-      startSignalByAthleteId.set(ath.id, { eventId: ev.id, receiver: device ? normalizeTimerId(device) : null, source: ev.src });
+      const timer = signalTimer(ev);
+      if (timer) startTimerByAthleteId.set(ath.id, normalizeTimerId(timer));
+      startSignalByAthleteId.set(ath.id, { eventId: ev.id, receiver: timer ? normalizeTimerId(timer) : null, source: ev.src });
       touchedAthleteIds.add(ath.id);
     }
   }
@@ -550,7 +550,7 @@ const reduceStandardRaceState = ({
     const priority = startPolicy?.receiverPriority;
     if (priority) unattributedStartTriggers.sort((a, b) => {
       const rank = (ev: TimeSignalEvent) => {
-        const i = priority.indexOf(normalizeTimerId(signalDevice(ev) ?? ""));
+        const i = priority.indexOf(normalizeTimerId(signalTimer(ev) ?? ""));
         return i < 0 ? Number.MAX_SAFE_INTEGER : i;
       };
       return rank(a) - rank(b) || compareSignalEvents(a, b);
@@ -564,10 +564,10 @@ const reduceStandardRaceState = ({
         // Explicit non-default portStatus=0 disables trigger-only v0 start matching
         continue;
       }
-      const dev = signalDevice(ev);
-      if (!dev) continue;
-      const normTimer = normalizeTimerId(dev);
-      if (!allowedStations.has(dev) && !allowedStations.has(normTimer)) {
+      const timer = signalTimer(ev);
+      if (!timer) continue;
+      const normTimer = normalizeTimerId(timer);
+      if (!allowedStations.has(timer) && !allowedStations.has(normTimer)) {
         continue;
       }
 
@@ -593,7 +593,7 @@ const reduceStandardRaceState = ({
 
       if (best && !tied) {
         best.athlete.start = gateNs;
-        startDeviceByAthleteId.set(best.athlete.id, normTimer);
+        startTimerByAthleteId.set(best.athlete.id, normTimer);
         startSignalByAthleteId.set(best.athlete.id, { eventId: ev.id, receiver: normTimer, source: ev.src });
         startedSet.add(best.athlete.id);
         touchedAthleteIds.add(best.athlete.id);
@@ -606,9 +606,9 @@ const reduceStandardRaceState = ({
     for (const ath of resolveStartBearers(ev)) {
       if (fixedStartIds.has(ath.id)) continue;
       ath.start = ev.ns;
-      const device = signalDevice(ev);
-      if (device) startDeviceByAthleteId.set(ath.id, normalizeTimerId(device));
-      startSignalByAthleteId.set(ath.id, { eventId: ev.id, receiver: device ? normalizeTimerId(device) : null, source: ev.src });
+      const timer = signalTimer(ev);
+      if (timer) startTimerByAthleteId.set(ath.id, normalizeTimerId(timer));
+      startSignalByAthleteId.set(ath.id, { eventId: ev.id, receiver: timer ? normalizeTimerId(timer) : null, source: ev.src });
       touchedAthleteIds.add(ath.id);
     }
   }
@@ -701,11 +701,11 @@ const reduceStandardRaceState = ({
       if (!isVoided) {
         const { gate, state } = resolveGateChannel(ev);
         if (gate === "finish" && state === "trigger") {
-          const dev = signalDevice(ev);
-          if (dev) {
+          const timer = signalTimer(ev);
+          if (timer) {
             finishPhotocells.push({
               ev,
-              deviceNorm: normalizeTimerId(dev),
+              deviceNorm: normalizeTimerId(timer),
               ns: ev.ns,
             });
           }
@@ -720,11 +720,11 @@ const reduceStandardRaceState = ({
     );
     if (!hasIdentity && ev.src === "photocell") {
       if (!isVoided) {
-        const dev = signalDevice(ev);
-        if (dev) {
+        const timer = signalTimer(ev);
+        if (timer) {
           finishPhotocells.push({
             ev,
-            deviceNorm: normalizeTimerId(dev),
+            deviceNorm: normalizeTimerId(timer),
             ns: ev.ns,
           });
         }
@@ -738,11 +738,11 @@ const reduceStandardRaceState = ({
     const nsBig = ev.ns;
     const nsStr = nsBig.toString();
     const z = zdtIsoFromNs(nsBig, timeZone);
-    const dev = signalDevice(ev);
+    const timer = signalTimer(ev);
     const actor = signalActor(ev);
     const seqBig = BigInt(ev.seq ?? idx);
     const station = includeLiveEvents && !isVoided
-      ? resolveStationInfo(race, dev, ev.station)
+      ? resolveStationInfo(race, timer, ev.station)
       : null;
 
     for (const athlete of bearers) {
@@ -779,7 +779,7 @@ const reduceStandardRaceState = ({
             ev,
             nsBig,
             timerId,
-            dev,
+            dev: timer,
             actor,
             bearersCount: bearers.length,
             station,
@@ -1001,15 +1001,15 @@ const reduceStandardRaceState = ({
 
     for (const [athleteId, crossing] of crossingsByAthlete) {
       const bucket = signalsByAthlete.get(athleteId)!;
-      const startDevice = startDeviceByAthleteId.get(athleteId);
+      const startTimer = startTimerByAthleteId.get(athleteId);
       const pairs = pairedByAthlete.get(athleteId) ?? [];
-      const selected = pairs.find((p) => p.fin.deviceNorm === startDevice)
+      const selected = pairs.find((p) => p.fin.deviceNorm === startTimer)
         ?? pairs.find((p) => p.fin.activeIdx === crossing.originalIdx)
         ?? pairs.sort((a, b) => a.pc.ns < b.pc.ns ? -1 : a.pc.ns > b.pc.ns ? 1 : a.pc.ev.id.localeCompare(b.pc.ev.id))[0];
       // If no pulse was available, keep start and chip finish on the same
       // receiver when possible. Earliest-across-receivers mixes their clocks.
       // A valid paired photocell still takes precedence over a raw chip read.
-      const fin = selected?.fin ?? (startDevice ? crossing.candidates.get(startDevice) : undefined);
+      const fin = selected?.fin ?? (startTimer ? crossing.candidates.get(startTimer) : undefined);
       if (!fin || (!selected && fin.activeIdx === crossing.originalIdx)) continue;
       const finishNs = selected?.pc.ns ?? fin.bmNs;
       // Exclude only this crossing's automatic alternatives from the derived
@@ -1187,7 +1187,7 @@ export const timeSignalToPassEvent = (sig: TimeSignal): TimeSignalPass => {
     id,
     ns: sig.ns,
     src: "emit",
-    device: sig.timer,
+    timer: sig.timer,
     tag: String(sig.tag),
     ...(sig.elapsedNs !== undefined ? { elapsedNs: sig.elapsedNs } : {}),
   };
@@ -1208,7 +1208,7 @@ export const gateSignalToGateEvent = (
       id,
       ns: sig.ns,
       src: "gate",
-      device: sig.timer,
+      timer: sig.timer,
     };
   }
   if (ch.gate === "finish" && ch.state === "trigger") {
@@ -1218,7 +1218,7 @@ export const gateSignalToGateEvent = (
       id,
       ns: sig.ns,
       src: "photocell",
-      device: sig.timer,
+      timer: sig.timer,
       station: "finish",
     };
   }
@@ -1228,7 +1228,7 @@ export const gateSignalToGateEvent = (
     id,
     ns: sig.ns,
     src: "gate",
-    device: sig.timer,
+    timer: sig.timer,
     gate: ch.gate,
     state: ch.state,
   };
@@ -1271,19 +1271,19 @@ export const reduceRaceStateFromStorage = async (
   const enrichedTagSignals = supportsStartGateTagGuessing(race)
     ? await hydrateEmitElapsedCounters(race, storage, tagSignals)
     : tagSignals;
-  const startDevices = dedicatedStartDevices(race);
+  const startTimers = dedicatedStartTimers(race);
   const events: TimeSignalEvent[] = [
     ...enrichedTagSignals.map((sig): TimeSignalEvent => {
       const passEv = timeSignalToPassEvent(sig);
       const normTimer = normalizeTimerId(sig.timer);
-      if (startDevices.has(sig.timer) || startDevices.has(normTimer)) {
+      if (startTimers.has(sig.timer) || startTimers.has(normTimer)) {
         return {
           v: SIGNAL_EVENT_VERSION,
           op: "start",
           id: passEv.id,
           ns: sig.ns,
           src: "emit",
-          device: sig.timer,
+          timer: sig.timer,
           tag: String(sig.tag),
         };
       }

@@ -64,7 +64,7 @@ export const FLAG_HAS_TAIL = 1 << 2;
 export type SignalIdMode = "none" | "seq" | "ulid" | "uuid";
 
 const HEADER_BYTES = 24;
-const DEVICE_NONE = 255;
+const TIMER_NONE = 255;
 
 const textEnc = new TextEncoder();
 const textDec = new TextDecoder();
@@ -250,13 +250,13 @@ export interface SignalFrameView {
   readonly idMode: SignalIdMode;
   readonly count: number;
   readonly baseNs: bigint;
-  readonly devices: readonly string[];
+  readonly timers: readonly string[];
   /** Zero-copy view of Unix epoch nanoseconds. */
   readonly ns: BigInt64Array;
   /** Zero-copy view of numeric chip/tag ID or bib (`0` when absent/non-numeric). */
   readonly subject: Uint32Array;
-  /** Zero-copy view of device index (`255` = none). */
-  readonly deviceIdx: Uint8Array;
+  /** Zero-copy view of timer index (`255` = none). */
+  readonly timerIdx: Uint8Array;
   /** Zero-copy view of packed `(src << 4) | (subjectIsBib << 3) | op`. */
   readonly opSrc: Uint8Array;
   /** Zero-copy view of numeric station sequence/incident ID (`0` = see sparse tail), if `idMode === "seq"`. */
@@ -288,10 +288,10 @@ const seqPrefixForSrc = (src: SignalSource): string =>
 const extractSeqNumericId = (
   id: string,
   src: SignalSource,
-  device: string | undefined,
+  timer: string | undefined,
 ): number | null => {
-  if (!device) return null;
-  const prefix = `${seqPrefixForSrc(src)}:${device}:`;
+  if (!timer) return null;
+  const prefix = `${seqPrefixForSrc(src)}:${timer}:`;
   if (!id.startsWith(prefix)) return null;
   return parseUint32Strict(id.slice(prefix.length));
 };
@@ -305,8 +305,7 @@ const detectIdMode = (events: readonly TimeSignalEvent[]): number => {
   const sample = Math.min(events.length, 32);
   for (let i = 0; i < sample; i++) {
     const ev = events[i];
-    const dev = ev.device ?? ("timer" in ev ? ev.timer : undefined);
-    if (extractSeqNumericId(ev.id, ev.src, dev) !== null) seqHits++;
+    if (extractSeqNumericId(ev.id, ev.src, ev.timer) !== null) seqHits++;
     else if (encodeUlid16(ev.id, probe, 0)) ulidHits++;
     else if (encodeUuid16(ev.id, probe, 0)) uuidHits++;
   }
@@ -355,23 +354,23 @@ export const encodeSignalFrame = (
   const includeRaw = opts.includeRaw ?? false;
   const n = events.length;
 
-  // 1. Build device string table (up to 254 distinct devices; overflow falls back to sparse tail)
-  const devices: string[] = [];
-  const deviceMap = new Map<string, number>();
-  const deviceBytesList: Uint8Array[] = [];
-  let deviceTableBytes = 0;
+  // 1. Build timer string table (up to 254 distinct timers; overflow falls back to sparse tail)
+  const timers: string[] = [];
+  const timerMap = new Map<string, number>();
+  const timerBytesList: Uint8Array[] = [];
+  let timerTableBytes = 0;
   let baseNs = n > 0 ? events[0].ns : 0n;
 
   for (let i = 0; i < n; i++) {
     const ev = events[i];
     if (ev.ns < baseNs) baseNs = ev.ns;
-    const dev = ev.device ?? ("timer" in ev ? ev.timer : undefined);
-    if (dev && !deviceMap.has(dev) && devices.length < 255) {
-      deviceMap.set(dev, devices.length);
-      devices.push(dev);
-      const b = textEnc.encode(dev);
-      deviceBytesList.push(b);
-      deviceTableBytes += 2 + b.byteLength;
+    const timer = ev.timer;
+    if (timer && !timerMap.has(timer) && timers.length < 255) {
+      timerMap.set(timer, timers.length);
+      timers.push(timer);
+      const b = textEnc.encode(timer);
+      timerBytesList.push(b);
+      timerTableBytes += 2 + b.byteLength;
     }
   }
 
@@ -382,16 +381,16 @@ export const encodeSignalFrame = (
     ? new Uint8Array(n * 16)
     : null;
   const subjectTemp = new Uint32Array(n);
-  const devIdxTemp = new Uint8Array(n);
+  const timerIdxTemp = new Uint8Array(n);
   const opSrcTemp = new Uint8Array(n);
 
   for (let i = 0; i < n; i++) {
     const ev = events[i];
     const opCode = OP_TO_CODE[ev.op];
     const srcCode = SRC_TO_CODE[ev.src] ?? 8;
-    const dev = ev.device ?? ("timer" in ev ? ev.timer : undefined);
-    const devIdx = dev !== undefined ? (deviceMap.get(dev) ?? DEVICE_NONE) : DEVICE_NONE;
-    devIdxTemp[i] = devIdx;
+    const timer = ev.timer;
+    const timerIdx = timer !== undefined ? (timerMap.get(timer) ?? TIMER_NONE) : TIMER_NONE;
+    timerIdxTemp[i] = timerIdx;
 
     let extra: SparseExtra | null = null;
     const setExtra = (k: string, v: unknown) => {
@@ -399,8 +398,8 @@ export const encodeSignalFrame = (
       extra[k] = v;
     };
 
-    if (dev !== undefined && devIdx === DEVICE_NONE) {
-      setExtra("device", dev);
+    if (timer !== undefined && timerIdx === TIMER_NONE) {
+      setExtra("timer", timer);
     }
     if (ev.v !== SIGNAL_EVENT_VERSION) setExtra("v", ev.v);
     if (ev.by !== undefined) setExtra("by", ev.by);
@@ -414,8 +413,8 @@ export const encodeSignalFrame = (
 
     switch (idModeCode) {
       case ID_MODE_SEQ: {
-        const num = extractSeqNumericId(ev.id, ev.src, dev);
-        if (num !== null && devIdx !== DEVICE_NONE) {
+        const num = extractSeqNumericId(ev.id, ev.src, timer);
+        if (num !== null && timerIdx !== TIMER_NONE) {
           seqTemp![i] = num;
         } else {
           seqTemp![i] = 0;
@@ -537,14 +536,14 @@ export const encodeSignalFrame = (
   if (tailBytes && tailBytes.byteLength > 0) flags |= FLAG_HAS_TAIL;
 
   // 3. Compute exact aligned offsets
-  const nsOffset = alignUp(HEADER_BYTES + deviceTableBytes, 8);
+  const nsOffset = alignUp(HEADER_BYTES + timerTableBytes, 8);
   const subjectOffset = nsOffset + n * 8;
   let cursor = subjectOffset + n * 4;
   const seqOffset = seqTemp ? cursor : 0;
   if (seqTemp) cursor += n * 4;
   const id128Offset = id128Temp ? cursor : 0;
   if (id128Temp) cursor += n * 16;
-  const deviceIdxOffset = cursor;
+  const timerIdxOffset = cursor;
   cursor += n;
   const opSrcOffset = cursor;
   cursor += n;
@@ -562,17 +561,17 @@ export const encodeSignalFrame = (
   u8[3] = NTE0_MAGIC_3;
   u8[4] = NTE0_VERSION;
   u8[5] = flags;
-  dv.setUint16(6, devices.length, true);
+  dv.setUint16(6, timers.length, true);
   dv.setUint32(8, n, true);
   dv.setUint32(12, tailBytes?.byteLength ?? 0, true);
   dv.setBigInt64(16, baseNs, true);
 
-  let devCursor = HEADER_BYTES;
-  for (const db of deviceBytesList) {
-    dv.setUint16(devCursor, db.byteLength, true);
-    devCursor += 2;
-    u8.set(db, devCursor);
-    devCursor += db.byteLength;
+  let timerCursor = HEADER_BYTES;
+  for (const tb of timerBytesList) {
+    dv.setUint16(timerCursor, tb.byteLength, true);
+    timerCursor += 2;
+    u8.set(tb, timerCursor);
+    timerCursor += tb.byteLength;
   }
 
   const nsView = new BigInt64Array(buf, nsOffset, n);
@@ -586,7 +585,7 @@ export const encodeSignalFrame = (
   if (id128Temp) {
     u8.set(id128Temp, id128Offset);
   }
-  u8.set(devIdxTemp, deviceIdxOffset);
+  u8.set(timerIdxTemp, timerIdxOffset);
   u8.set(opSrcTemp, opSrcOffset);
   if (tailBytes) {
     u8.set(tailBytes, tailOffset);
@@ -624,27 +623,27 @@ export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
   const flags = aligned[5];
   const idModeCode = flags & ID_MODE_MASK;
   const hasTail = (flags & FLAG_HAS_TAIL) !== 0;
-  const deviceCount = dv.getUint16(6, true);
+  const timerCount = dv.getUint16(6, true);
   const count = dv.getUint32(8, true);
   const tailByteLength = dv.getUint32(12, true);
   const baseNs = dv.getBigInt64(16, true);
 
-  let devCursor = HEADER_BYTES;
-  const devices: string[] = new Array(deviceCount);
-  for (let d = 0; d < deviceCount; d++) {
-    if (devCursor + 2 > aligned.byteLength) {
-      throw new Error("Truncated NT0 device table");
+  let timerCursor = HEADER_BYTES;
+  const timers: string[] = new Array(timerCount);
+  for (let d = 0; d < timerCount; d++) {
+    if (timerCursor + 2 > aligned.byteLength) {
+      throw new Error("Truncated NT0 timer table");
     }
-    const len = dv.getUint16(devCursor, true);
-    devCursor += 2;
-    if (devCursor + len > aligned.byteLength) {
-      throw new Error("Truncated NT0 device entry");
+    const len = dv.getUint16(timerCursor, true);
+    timerCursor += 2;
+    if (timerCursor + len > aligned.byteLength) {
+      throw new Error("Truncated NT0 timer entry");
     }
-    devices[d] = textDec.decode(aligned.subarray(devCursor, devCursor + len));
-    devCursor += len;
+    timers[d] = textDec.decode(aligned.subarray(timerCursor, timerCursor + len));
+    timerCursor += len;
   }
 
-  const nsOffset = alignUp(devCursor, 8);
+  const nsOffset = alignUp(timerCursor, 8);
   const subjectOffset = nsOffset + count * 8;
   let cursor = subjectOffset + count * 4;
   const hasSeq = idModeCode === ID_MODE_SEQ;
@@ -653,7 +652,7 @@ export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
   if (hasSeq) cursor += count * 4;
   const id128Offset = hasId128 ? cursor : 0;
   if (hasId128) cursor += count * 16;
-  const deviceIdxOffset = cursor;
+  const timerIdxOffset = cursor;
   cursor += count;
   const opSrcOffset = cursor;
   cursor += count;
@@ -669,12 +668,12 @@ export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
     idMode: idModeNameFromCode(idModeCode),
     count,
     baseNs,
-    devices,
+    timers,
     ns: new BigInt64Array(buf, baseOff + nsOffset, count),
     subject: new Uint32Array(buf, baseOff + subjectOffset, count),
     seq: hasSeq ? new Uint32Array(buf, baseOff + seqOffset, count) : null,
     id128: hasId128 ? aligned.subarray(id128Offset, id128Offset + count * 16) : null,
-    deviceIdx: aligned.subarray(deviceIdxOffset, deviceIdxOffset + count),
+    timerIdx: aligned.subarray(timerIdxOffset, timerIdxOffset + count),
     opSrc: aligned.subarray(opSrcOffset, opSrcOffset + count),
     tailBytes: hasTail && tailByteLength > 0
       ? aligned.subarray(tailOffset, tailOffset + tailByteLength)
@@ -685,7 +684,7 @@ export const viewSignalFrame = (bytes: Uint8Array): SignalFrameView => {
 /** Materialize a full `TimeSignalEvent[]` array from an NT0 binary frame. */
 export const decodeSignalFrame = (bytes: Uint8Array): TimeSignalEvent[] => {
   const view = viewSignalFrame(bytes);
-  const { count, idMode, devices, ns, subject, seq, id128, deviceIdx, opSrc, tailBytes } = view;
+  const { count, idMode, timers, ns, subject, seq, id128, timerIdx, opSrc, tailBytes } = view;
 
   let sparseMap: Map<number, SparseExtra> | null = null;
   if (tailBytes) {
@@ -700,11 +699,15 @@ export const decodeSignalFrame = (bytes: Uint8Array): TimeSignalEvent[] => {
     const op = CODE_TO_OP[packed & 0x07] ?? "raw";
     const subjectIsBib = (packed & 0x08) !== 0;
     const src = CODE_TO_SRC[(packed >>> 4) & 0x0f] ?? "system";
-    const devIdx = deviceIdx[i];
+    const tIdx = timerIdx[i];
     const extra = sparseMap?.get(i);
-    const device = devIdx !== DEVICE_NONE
-      ? devices[devIdx]
-      : (typeof extra?.device === "string" ? extra.device : undefined);
+    const timer = tIdx !== TIMER_NONE
+      ? timers[tIdx]
+      : typeof extra?.timer === "string"
+      ? extra.timer
+      : typeof extra?.device === "string"
+      ? extra.device
+      : undefined;
 
     const evNs = ns[i];
 
@@ -714,18 +717,18 @@ export const decodeSignalFrame = (bytes: Uint8Array): TimeSignalEvent[] => {
     } else {
       switch (idMode) {
         case "seq":
-          id = seq && seq[i] !== 0 && device
-            ? `${seqPrefixForSrc(src)}:${device}:${seq[i]}`
-            : `${src}:${device ?? "0"}:${i}:${evNs}`;
+          id = seq && seq[i] !== 0 && timer
+            ? `${seqPrefixForSrc(src)}:${timer}:${seq[i]}`
+            : `${src}:${timer ?? "0"}:${i}:${evNs}`;
           break;
         case "ulid":
-          id = (id128 && decodeUlid16(id128, i * 16)) ?? `${src}:${device ?? "0"}:${i}:${evNs}`;
+          id = (id128 && decodeUlid16(id128, i * 16)) ?? `${src}:${timer ?? "0"}:${i}:${evNs}`;
           break;
         case "uuid":
-          id = (id128 && decodeUuid16(id128, i * 16)) ?? `${src}:${device ?? "0"}:${i}:${evNs}`;
+          id = (id128 && decodeUuid16(id128, i * 16)) ?? `${src}:${timer ?? "0"}:${i}:${evNs}`;
           break;
         default:
-          id = `${src}:${device ?? "0"}:${i}:${evNs}`;
+          id = `${src}:${timer ?? "0"}:${i}:${evNs}`;
           break;
       }
     }
@@ -735,7 +738,7 @@ export const decodeSignalFrame = (bytes: Uint8Array): TimeSignalEvent[] => {
       id,
       ns: evNs,
       src,
-      ...(device !== undefined ? { device } : {}),
+      ...(timer !== undefined ? { timer } : {}),
       ...(typeof extra?.by === "string" ? { by: extra.by } : {}),
       ...(typeof extra?.raw === "string" ? { raw: extra.raw } : {}),
       ...(typeof extra?.note === "string" ? { note: extra.note } : {}),

@@ -1,8 +1,8 @@
 import type { Race, Starter, TagGuess } from "../types.ts";
-import { signalDevice, type TimeSignalEvent } from "./signal_event.ts";
+import { signalTimer, type TimeSignalEvent } from "./signal_event.ts";
 import {
   corroborateTagResets,
-  normalizeChipDevice as norm,
+  normalizeChipTimer as norm,
   readAtCheckpoint,
   type ChipRead,
   type TagResetEvidence,
@@ -44,13 +44,13 @@ export function guessTagsFromStartGate({ race, athletes, events, gateStarts, all
     list.push(e); reads.set(e.tag, list);
   }
   for (const list of reads.values()) list.sort((a, b) => cmp(a.ns, b.ns) || a.id.localeCompare(b.id));
-  const device = (e: ChipRead) => norm(signalDevice(e) ?? "");
-  const startDevices = (a: Starter): Set<string> => {
+  const timer = (e: ChipRead) => norm(signalTimer(e) ?? "");
+  const startTimers = (a: Starter): Set<string> => {
     const group = race.groups?.find(g => g.name === a.group);
     const configured = group?.timers?.filter(t => t.role === "start").flatMap(t => t.ids ?? []) ?? [];
     return new Set((configured.length ? configured : (race.timers ?? []).filter(t => t.role === "start").map(t => t.id)).map(norm));
   };
-  const startsByAthlete = new Map(athletes.map(a => [a.id, startDevices(a)]));
+  const startsByAthlete = new Map(athletes.map(a => [a.id, startTimers(a)]));
   const offsets = new Map<string, bigint[]>();
   const calibrationKey = (start: GuessStart, receiver: string) => `${start.receiver ?? ""}/${receiver}`;
   for (const a of athletes) {
@@ -58,7 +58,7 @@ export function guessTagsFromStartGate({ race, athletes, events, gateStarts, all
     if (!gate) continue;
     const best = new Map<string, bigint>();
     for (const t of tagsOf(a)) for (const e of reads.get(t) ?? []) {
-      const d = device(e), delta = e.ns - gate.ns;
+      const d = timer(e), delta = e.ns - gate.ns;
       if (!startsByAthlete.get(a.id)!.has(d) || abs(delta) > CALIBRATION_WINDOW) continue;
       if (!best.has(d) || abs(delta) < abs(best.get(d)!)) best.set(d, delta);
     }
@@ -80,8 +80,8 @@ export function guessTagsFromStartGate({ race, athletes, events, gateStarts, all
     const matched = new Set<string>();
     const checkpoints = courseFor(athlete);
     for (const e of reads.get(a) ?? []) {
-      const d = device(e);
-      if (d && (reads.get(b) ?? []).some(f => device(f) === d && abs(f.ns - e.ns) <= FINGERPRINT_WINDOW)) {
+      const d = timer(e);
+      if (d && (reads.get(b) ?? []).some(f => timer(f) === d && abs(f.ns - e.ns) <= FINGERPRINT_WINDOW)) {
         if (!courseOnly && startsByAthlete.get(athlete.id)!.has(d)) matched.add("start");
         // Redundant receivers at one checkpoint do not prove a shared bearer.
         for (const [index, checkpoint] of checkpoints.entries()) {
@@ -127,16 +127,16 @@ export function guessTagsFromStartGate({ race, athletes, events, gateStarts, all
       for (const a of athletes) {
         const gate = gateStarts.get(a.id);
         if (!gate?.eventId || a.status === "DNS" || a.status === "DSQ") continue;
-        const options = trace.filter(e => startsByAthlete.get(a.id)!.has(device(e)) && abs(e.ns - gate.ns - offset(gate, device(e))) <= START_MATCH_WINDOW);
-        options.sort((a, b) => cmp(abs(a.ns - gate.ns - offset(gate, device(a))), abs(b.ns - gate.ns - offset(gate, device(b)))) || a.id.localeCompare(b.id));
-        if (options[0]) matches.push({ athlete: a, gate, read: options[0], offset: offset(gate, device(options[0])) });
+        const options = trace.filter(e => startsByAthlete.get(a.id)!.has(timer(e)) && abs(e.ns - gate.ns - offset(gate, timer(e))) <= START_MATCH_WINDOW);
+        options.sort((a, b) => cmp(abs(a.ns - gate.ns - offset(gate, timer(a))), abs(b.ns - gate.ns - offset(gate, timer(b)))) || a.id.localeCompare(b.id));
+        if (options[0]) matches.push({ athlete: a, gate, read: options[0], offset: offset(gate, timer(options[0])) });
       }
       // Evaluate all athletes, including registered-chip bearers and manually rejected candidates.
       if (matches.length !== 1) continue;
       selected = matches[0];
       const { athlete, read } = selected;
       if (rejected.get(athlete.id)?.has(tag)) continue;
-      if ([...allStarts].some(([id, start]) => id !== athlete.id && abs(read.ns - start.ns - offset(start, device(read))) <= START_MATCH_WINDOW)) continue;
+      if ([...allStarts].some(([id, start]) => id !== athlete.id && abs(read.ns - start.ns - offset(start, timer(read))) <= START_MATCH_WINDOW)) continue;
     }
     const { athlete, gate, read, offset: off, reset } = selected;
     if (athlete.status === "DNS" || athlete.status === "DSQ" || rejected.get(athlete.id)?.has(tag)) continue;
@@ -145,11 +145,11 @@ export function guessTagsFromStartGate({ race, athletes, events, gateStarts, all
     const checkpoint = new Set((first?.ids ?? []).map(norm));
     const minLegNs = BigInt(Math.round(Math.max(2, (first?.km ?? 0) * 60) * 1e9)); // at most 60 km/h
     const maxLegNs = BigInt(Math.round((first?.km ? first.km * 3600 : 7200) * 1e9));
-    const courseSupport = !!reset || trace.some(e => e.ns >= gate.ns + minLegNs && e.ns <= gate.ns + maxLegNs && device(e) !== device(read) && checkpoint.has(device(e)));
+    const courseSupport = !!reset || trace.some(e => e.ns >= gate.ns + minLegNs && e.ns <= gate.ns + maxLegNs && timer(e) !== timer(read) && checkpoint.has(timer(e)));
     const knownWithReads = tagsOf(athlete).filter(t => reads.has(t));
     const supported = courseSupport && (!knownWithReads.length || knownWithReads.some(t => fingerprint(tag, t, athlete, !!reset)));
     const guess: TagGuess = { tag, reason: "startgate", diffMs: Number((reset?.resetNs ?? read.ns) - gate.ns) / 1e6,
-      offsetMs: Number(off) / 1e6, gateEventId: gate.eventId!, readEventId: read.id, receiver: device(read), supported, applied: false,
+      offsetMs: Number(off) / 1e6, gateEventId: gate.eventId!, readEventId: read.id, receiver: timer(read), supported, applied: false,
       ...(reset ? { evidence: "elapsed-counter" as const, resetNs: reset.resetNs.toString(), supportEventIds: reset.reads.map(r => r.id) } : {}),
     };
     const list = out.get(athlete.id) ?? []; list.push(guess); out.set(athlete.id, list);

@@ -439,7 +439,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
     assert.ok(ev0 && ev0.op === "pass");
     assert.equal(ev0.v, 0);
     assert.equal(ev0.id, "emit:876200564:4242");
-    assert.equal(ev0.device, "876200564");
+    assert.equal(ev0.timer, "876200564");
     assert.equal(ev0.raw, synth0);
     assert.equal(parseEmitText(ev0.raw!).M, 0);
 
@@ -631,7 +631,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         id: "emit:876200564:1",
         ns: start1,
         src: "gate",
-        device: "876200564",
+        timer: "876200564",
       },
       // a1 finish BM + leading/trailing photocell (v0 src: "photocell")
       {
@@ -640,7 +640,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         id: "emit:876200564:10",
         ns: bm1,
         src: "emit",
-        device: "876200564",
+        timer: "876200564",
         tag: "4233292",
       },
       {
@@ -649,7 +649,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         id: "emit:876200564:11",
         ns: pc1Lead,
         src: "photocell",
-        device: "876200564",
+        timer: "876200564",
         station: "finish",
       },
       {
@@ -658,7 +658,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         id: "emit:876200564:12",
         ns: pc1Trail,
         src: "photocell",
-        device: "876200564",
+        timer: "876200564",
         station: "finish",
       },
       // a2 finish BM + legacy v1 op:"gate" F1-1 photocells (-11ms and +54ms)
@@ -668,7 +668,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         id: "emit:876200564:20",
         ns: bm2,
         src: "emit",
-        device: "876200564",
+        timer: "876200564",
         tag: "2002",
       },
       {
@@ -696,7 +696,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         id: "emit:876200564:30",
         ns: bm3,
         src: "emit",
-        device: "876200564",
+        timer: "876200564",
         tag: "2003",
       },
       {
@@ -705,7 +705,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         id: "emit:876200564:31",
         ns: bm4,
         src: "emit",
-        device: "876200564",
+        timer: "876200564",
         tag: "2004",
       },
       {
@@ -714,7 +714,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         id: "emit:876200564:32",
         ns: pc3,
         src: "photocell",
-        device: "876200564",
+        timer: "876200564",
         station: "finish",
       },
       {
@@ -723,7 +723,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         id: "emit:876200564:33",
         ns: pc4,
         src: "photocell",
-        device: "876200564",
+        timer: "876200564",
         station: "finish",
       },
       // a5 camera finish + nearby photocell
@@ -735,7 +735,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         src: "camera",
         by: "cam:finish",
         athleteId: "a5",
-        device: "876200564",
+        timer: "876200564",
         station: "finish",
       },
       {
@@ -744,7 +744,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
         id: "emit:876200564:40",
         ns: pc5,
         src: "photocell",
-        device: "876200564",
+        timer: "876200564",
         station: "finish",
       },
     ];
@@ -977,7 +977,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
       id: "emit:876100196:28207122",
       ns: backupNs,
       src: "emit",
-      device: "876100196",
+      timer: "876100196",
       tag: "1240",
     };
     const primaryEv: RaceSignalEvent = {
@@ -986,7 +986,7 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
       id: "emit:876200569:28207120",
       ns: primaryNs,
       src: "emit",
-      device: "876200569",
+      timer: "876200569",
       tag: "1240",
     };
 
@@ -1109,28 +1109,28 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
 
     const events: RaceSignalEvent[] = [
       // Even Broberg: 2.0 km at 12:26:03, drops out across Mål at 12:40:05 (20:05)
-      { v: 0, op: "pass", id: "e1", ns: zdtNs("2026-12-20T12:26:03+01:00[Europe/Oslo]"), src: "emit", device: "876300010", tag: "4473344" },
-      { v: 0, op: "pass", id: "e2", ns: zdtNs("2026-12-20T12:40:05.016+01:00[Europe/Oslo]"), src: "emit", device: "876200541", tag: "4473344" },
+      { v: 0, op: "pass", id: "e1", ns: zdtNs("2026-12-20T12:26:03+01:00[Europe/Oslo]"), src: "emit", timer: "876300010", tag: "4473344" },
+      { v: 0, op: "pass", id: "e2", ns: zdtNs("2026-12-20T12:40:05.016+01:00[Europe/Oslo]"), src: "emit", timer: "876200541", tag: "4473344" },
       // Emil Tenold: drops out across Mål at 12:51:08 (31:08)
-      { v: 0, op: "pass", id: "e3", ns: zdtNs("2026-12-20T12:51:08.100+01:00[Europe/Oslo]"), src: "emit", device: "876200541", tag: "4473355" },
+      { v: 0, op: "pass", id: "e3", ns: zdtNs("2026-12-20T12:51:08.100+01:00[Europe/Oslo]"), src: "emit", timer: "876200541", tag: "4473355" },
       // Halvor Sellesbakk: finishes cleanly at 13:11:01.800 (51:01.8)
-      { v: 0, op: "pass", id: "e4", ns: zdtNs("2026-12-20T12:25:10+01:00[Europe/Oslo]"), src: "emit", device: "876300010", tag: "4473366" },
-      { v: 0, op: "pass", id: "e5", ns: zdtNs("2026-12-20T13:11:01.800+01:00[Europe/Oslo]"), src: "emit", device: "876200541", tag: "4473366" },
+      { v: 0, op: "pass", id: "e4", ns: zdtNs("2026-12-20T12:25:10+01:00[Europe/Oslo]"), src: "emit", timer: "876300010", tag: "4473366" },
+      { v: 0, op: "pass", id: "e5", ns: zdtNs("2026-12-20T13:11:01.800+01:00[Europe/Oslo]"), src: "emit", timer: "876200541", tag: "4473366" },
       // Start-area glitch (+0.4s) on 9.8 km followed by real 5 km split and 28:00 finish
-      { v: 0, op: "pass", id: "g1", ns: zdtNs("2026-12-20T12:20:00.400+01:00[Europe/Oslo]"), src: "emit", device: "876200541", tag: "4473377" },
-      { v: 0, op: "pass", id: "g2", ns: zdtNs("2026-12-20T12:34:00.000+01:00[Europe/Oslo]"), src: "emit", device: "876300010", tag: "4473377" },
-      { v: 0, op: "pass", id: "g3", ns: zdtNs("2026-12-20T12:48:00.000+01:00[Europe/Oslo]"), src: "emit", device: "876200541", tag: "4473377" },
+      { v: 0, op: "pass", id: "g1", ns: zdtNs("2026-12-20T12:20:00.400+01:00[Europe/Oslo]"), src: "emit", timer: "876200541", tag: "4473377" },
+      { v: 0, op: "pass", id: "g2", ns: zdtNs("2026-12-20T12:34:00.000+01:00[Europe/Oslo]"), src: "emit", timer: "876300010", tag: "4473377" },
+      { v: 0, op: "pass", id: "g3", ns: zdtNs("2026-12-20T12:48:00.000+01:00[Europe/Oslo]"), src: "emit", timer: "876200541", tag: "4473377" },
       // Multi-lap 15 km (all 5 specs role="finish"): 5 laps at 6m each -> 30:00 finish
       ...[6, 12, 18, 24, 30].map((m, idx): RaceSignalEvent => ({
         v: 0, op: "pass", id: `ml${idx}`,
         ns: zdtNs(`2026-12-20T12:${String(20 + m).padStart(2, "0")}:00+01:00[Europe/Oslo]`),
-        src: "emit", device: "876200541", tag: "4473388",
+        src: "emit", timer: "876200541", tag: "4473388",
       })),
       // Multi-lap 15 km DNF after 2 laps (12m) -> stays STARTED (earlier role="finish" lap does not count as finish)
       ...[6, 12].map((m, idx): RaceSignalEvent => ({
         v: 0, op: "pass", id: `md${idx}`,
         ns: zdtNs(`2026-12-20T12:${String(20 + m).padStart(2, "0")}:00+01:00[Europe/Oslo]`),
-        src: "emit", device: "876200541", tag: "4473399",
+        src: "emit", timer: "876200541", tag: "4473399",
       })),
       // Operator manual finish override (even at 20:00 on 4x5km, must NEVER be rejected)
       { v: 0, op: "pass", id: "op1", ns: zdtNs("2026-12-20T12:40:00+01:00[Europe/Oslo]"), src: "operator", station: "finish", athleteId: "999", tag: "4473300" },

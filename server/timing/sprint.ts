@@ -193,7 +193,7 @@ export function reduceSprintRace(params: ReduceRaceStateParams, reduce: Reducer)
       const heatEvents: TimeSignalEvent[] = gunNs === null ? [] : events.filter(e =>
         e.op === "void" || (e.ns >= gunNs! && e.ns < end && (e.op === "pass" || e.op === "gate")));
       if (gunNs !== null) for (const a of roster) heatEvents.push({ v: 0, op: "start", id: `sprint:${heat.id}:${a.id}`, ns: gunNs,
-        src: pulse ? "gate" : "operator", ...(pulse?.device ? { device: pulse.device } : {}), athleteId: a.id });
+        src: pulse ? "gate" : "operator", ...(pulse?.timer ? { timer: pulse.timer } : {}), athleteId: a.id });
       const heatState = gunNs === null ? null : reduce({ ...params, initialStarters: roster, events: heatEvents,
         race: { ...standard, startType: "mass", timing: { ...race.timing, guessTagsFromStartGate: false },
           runs: [{ run: 1, start: heat.gun!, end: heat.end }] }, gateOptions: { ...params.gateOptions, stationSerials: [] } });

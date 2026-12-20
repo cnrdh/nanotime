@@ -154,6 +154,105 @@ body {
   gap: 1.25rem;
 }
 
+.t0-race-shell.t0-race-shell-fullscreen {
+  padding-inline: 1rem;
+  padding-bottom: 1.25rem;
+}
+
+.t0-race-main {
+  display: grid;
+  align-content: start;
+  gap: 0.75rem;
+  padding-top: 1.25rem;
+}
+
+.t0-race-main.t0-race-main-fullscreen {
+  gap: 0.5rem;
+  padding-top: 0.65rem;
+}
+
+.t0-fullscreen-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.t0-fullscreen-title {
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: center;
+  justify-content: start;
+  gap: 0.5rem;
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+
+.t0-fullscreen-icon {
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted-foreground);
+  font-size: 1.1rem;
+}
+
+.t0-fullscreen-race-name {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t0-fullscreen-mode {
+  display: inline-grid;
+  place-items: center;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.t0-fullscreen-right {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.t0-fullscreen-right t0-logo a {
+  font-size: 1.2rem !important;
+}
+
+.t0-tabs-bar-actions {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.t0-tabs-bar.t0-tabs-bar-compact {
+  padding-bottom: 0;
+}
+
+.t0-tabs-bar.t0-tabs-bar-compact .t0-tab {
+  padding-block: 0.35rem;
+}
+
 .t0-home-shell > main,
 .t0-race-shell > main {
   min-width: 0;
@@ -1479,6 +1578,12 @@ t0-debug-details {
 .t0-debug-summary {
   cursor: pointer;
   list-style-position: outside;
+  margin-left: 0.9rem;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.t0-debug-summary-plain {
   margin-left: 0.9rem;
   user-select: text;
   overflow-wrap: anywhere;
@@ -3277,6 +3382,14 @@ html.t0-race-sheet-open {
 .t0-dialog.t0-race-sheet.t0-race-sheet-wide {
   width: 100vw;
   border-left-width: 0;
+}
+
+.t0-dialog.t0-race-sheet.t0-race-sheet-wide .t0-race-sheet-header {
+  padding: 0.6rem 1.25rem;
+}
+
+.t0-dialog.t0-race-sheet.t0-race-sheet-wide .t0-race-sheet-body {
+  padding: 0.75rem 1.25rem;
 }
 
 .t0-race-sheet[open] {

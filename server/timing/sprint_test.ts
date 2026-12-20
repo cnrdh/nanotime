@@ -18,7 +18,7 @@ const race: Race = { id: "sprint-test", name: "Sprint", orgs: [], where: { venue
   active: { from: "2026-12-19T09:00:00Z[UTC]", until: "2026-12-19T16:00:00Z[UTC]", timeZone: "UTC" }, timing: { resolution: 10 }, categories: [],
   sprint: { classes: [{ cat: "Junior", prologueEnd: "13:20:00", heats: [heat] }] },
   timers: [{ id: "finish", role: "finish", type: "emit", via: "" }], groups: [{ name: "Sprint", timers: [{ name: "Finish", role: "finish", ids: ["finish"], km: 1.2 }] }] };
-const pass = (id: string, clock: string, tag: string): TimeSignalEvent => ({ id, v: 0, op: "pass", src: "emit", device: "finish", tag, ns: ns(clock) });
+const pass = (id: string, clock: string, tag: string): TimeSignalEvent => ({ id, v: 0, op: "pass", src: "emit", timer: "finish", tag, ns: ns(clock) });
 const prologue = [pass("prologue", "12:02:35.380", athletes[0].tags[0])];
 const heatReads = athletes.slice(0, 6).map((a, i) => pass(`heat-${i}`, `13:52:${String(30 + i).padStart(2, "0")}.100`, a.tags[0]));
 const withGun = (gun = "13:50:01.123"): Race => ({ ...race, sprint: { classes: [{ ...race.sprint!.classes[0], heats: [{ ...heat, gun }] }] } });
@@ -138,12 +138,12 @@ test("later heat counter drift cannot withdraw a prologue tag guess", () => {
   const r: Race = { ...race, timers: [{ id: "193", role: "start", type: "emit", via: "" }, { id: "268", role: "pass", type: "emit", via: "" }, { id: "541", role: "finish", type: "emit", via: "" }], groups: [{ name: "Sprint", timers: [{ name: "Split", role: "pass", ids: ["268"], km: 0.7 }, { name: "Finish", role: "finish", ids: ["541"], km: 1.2 }] }] };
   const start = ns("12:00:00.000");
   const events: TimeSignalEvent[] = [
-    { v: 0, id: "gate", op: "start", src: "gate", ns: start, device: "541" },
-    { v: 0, id: "split", op: "pass", src: "emit", tag: "0xDEAD", device: "268", ns: start + 90_000_000_000n, elapsedNs: 90_000_000_000n },
-    { v: 0, id: "finish", op: "pass", src: "emit", tag: "0xDEAD", device: "541", ns: start + 150_000_000_000n, elapsedNs: 149_900_000_000n },
+    { v: 0, id: "gate", op: "start", src: "gate", ns: start, timer: "541" },
+    { v: 0, id: "split", op: "pass", src: "emit", tag: "0xDEAD", timer: "268", ns: start + 90_000_000_000n, elapsedNs: 90_000_000_000n },
+    { v: 0, id: "finish", op: "pass", src: "emit", tag: "0xDEAD", timer: "541", ns: start + 150_000_000_000n, elapsedNs: 149_900_000_000n },
     // An old counter running through another race extends the reset cluster beyond its agreement window.
-    { v: 0, id: "later-split", op: "pass", src: "emit", tag: "0xDEAD", device: "268", ns: start + 6700_000_000_000n, elapsedNs: 6699_800_000_000n },
-    { v: 0, id: "later-finish", op: "pass", src: "emit", tag: "0xDEAD", device: "541", ns: start + 6760_000_000_000n, elapsedNs: 6759_700_000_000n },
+    { v: 0, id: "later-split", op: "pass", src: "emit", tag: "0xDEAD", timer: "268", ns: start + 6700_000_000_000n, elapsedNs: 6699_800_000_000n },
+    { v: 0, id: "later-finish", op: "pass", src: "emit", tag: "0xDEAD", timer: "541", ns: start + 6760_000_000_000n, elapsedNs: 6759_700_000_000n },
   ];
   const before = reduceRaceState({ race: { ...r, competition: "standard" }, initialStarters: [a], events: events.slice(0, 3) });
   const after = reduceRaceState({ race: r, initialStarters: [a], events });
@@ -185,7 +185,7 @@ for (const fixture of [
         const [whole, hundredths] = seconds.split(".");
         elapsed = (BigInt(minutes) * 6000n + BigInt(whole) * 100n + BigInt(hundredths)) * 10_000_000n;
       }
-      signals.push({ v: 0, id: `finish:${bib}`, op: "pass", src: "emit", device: "finish", tag: athlete.tags[0], ns: gun + elapsed });
+      signals.push({ v: 0, id: `finish:${bib}`, op: "pass", src: "emit", timer: "finish", tag: athlete.tags[0], ns: gun + elapsed });
       return { athleteId: athlete.id, bib, ...(time === "DSQ" ? { status: "DSQ" as const } : {}) };
     }).sort((a, b) => a.bib - b.bib);
     return { id: `q${q.number}`, round: "quarterfinal", number: q.number, plannedStart: q.scheduledStart,

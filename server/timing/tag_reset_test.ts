@@ -29,9 +29,9 @@ const race: Race = {
   ] }], categories: [],
 };
 const starters: Starter[] = [0, 1].map(i => ({ id: `a${i}`, bib: 387 + i, gn: "Skier", fn: String(i), tags: [], group: "Sprint", cat: "Junior", startplanned: i ? "12:53:10" : "12:53:00" }));
-const gate = (i: number): TimeSignalEvent => ({ v: 0, id: `gate-${i}`, op: "start", src: "gate", device: "541", ns: ns(i * 10 + .138) });
-const read = (device: string, seconds: number, chip = tag, reset?: number): TimeSignalPass => ({
-  v: 0, id: `${chip}:${device}:${seconds}`, op: "pass", src: "emit", tag: chip, device, ns: ns(seconds),
+const gate = (i: number): TimeSignalEvent => ({ v: 0, id: `gate-${i}`, op: "start", src: "gate", timer: "541", ns: ns(i * 10 + .138) });
+const read = (timer: string, seconds: number, chip = tag, reset?: number): TimeSignalPass => ({
+  v: 0, id: `${chip}:${timer}:${seconds}`, op: "pass", src: "emit", tag: chip, timer, ns: ns(seconds),
   ...(reset === undefined ? {} : { elapsedNs: ns(seconds) - ns(reset) }),
 });
 const waiting = read("193", .5);
@@ -150,7 +150,7 @@ test("250ms agreement cannot chain through inconsistent clocks; wrap and zero co
 test("two tags need matching split AND finish traces; two nearby finish receivers alone do not suffice", () => {
   const twin = courseReads.map(e => ({ ...e, id: `twin:${e.id}`, tag: "hex-0xFF", ns: e.ns + 100_000_000n }));
   assert.deepEqual(tags(run([...events, ...twin]), "a1"), [tag, "hex-0xFF"]);
-  const competing = twin.map(e => e.device === "268" || e.device === "290" ? { ...e, ns: e.ns + 5_000_000_000n, elapsedNs: e.elapsedNs! + 5_000_000_000n } : e);
+  const competing = twin.map(e => e.timer === "268" || e.timer === "290" ? { ...e, ns: e.ns + 5_000_000_000n, elapsedNs: e.elapsedNs! + 5_000_000_000n } : e);
   assert.deepEqual(tags(run([...events, ...competing]), "a1"), []);
 });
 
@@ -160,8 +160,8 @@ test("Emit parsing and both wire formats preserve exact counters without shippin
   for (const value of [null, "00:60:00", "04:39:37.216", "-00:00:01", "00:00:00.0001", "invalid"]) assert.equal(parseEmitElapsedNs(value), undefined);
   const signal = tagSignalFromEmit(parseEmitText(raw), "UTC")!;
   assert.equal(signal.elapsedNs, 79_854_000_000n);
-  for (const startDevices of [new Set<string>(), new Set(["268"])]) {
-    const event = emitLineToSignalEvent(raw, "UTC", { raw: false, startDevices })!;
+  for (const startTimers of [new Set<string>(), new Set(["268"])]) {
+    const event = emitLineToSignalEvent(raw, "UTC", { raw: false, startTimers })!;
     assert.equal((event as TimeSignalPass).elapsedNs, signal.elapsedNs);
     assert.deepEqual(decodeSignalFrame(encodeSignalFrame([event]))[0], event);
     assert.deepEqual(parseTimeSignal(JSON.parse(stringifyTimeSignal(event))), event);
@@ -187,7 +187,7 @@ test("SQLite/server and binary/browser replay agree for counters stored without 
     await storage.saveRace(race);
     for (const a of starters) await storage.saveRaceAthlete(race.id, a);
     for (const e of [gate(0), gate(1)]) await storage.saveRaceEvent(race.id, e);
-    for (const [i, e] of courseReads.entries()) await storage.saveRaceTagSignal({ raceId: race.id, timer: e.device!, tag: "123", ns: e.ns, seq: BigInt(i + 1), id: `emit:${i + 1}`, elapsedNs: e.elapsedNs });
+    for (const [i, e] of courseReads.entries()) await storage.saveRaceTagSignal({ raceId: race.id, timer: e.timer!, tag: "123", ns: e.ns, seq: BigInt(i + 1), id: `emit:${i + 1}`, elapsedNs: e.elapsedNs });
     const server = await reduceRaceStateFromStorage(race, storage);
     assert.deepEqual(tags(server, "a1"), ["123"]);
     const chunks = await buildRaceDualChunks(race, storage);
