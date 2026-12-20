@@ -217,14 +217,19 @@ t0-topbar-actions {
 
 .t0-race-tools-btn {
   display: inline-grid;
-  place-items: center;
-  width: 2.75rem;
-  height: 2.75rem;
-  padding: 0;
-  border: 0;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2rem;
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: transparent;
-  color: var(--muted-foreground);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -2506,11 +2511,19 @@ t0-debug-details {
 }
 
 .t0-race-title-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.t0-race-title-group {
   display: inline-grid;
   grid-auto-flow: column;
   align-items: center;
   justify-content: start;
-  gap: 0.55rem;
+  gap: 0.5rem;
+  min-width: 0;
 }
 
 .t0-private-indicator {
@@ -2543,7 +2556,15 @@ t0-debug-details {
 
 .t0-info-hero-head {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.75rem;
+}
+
+.t0-info-hero-titles {
+  display: grid;
   gap: 0.2rem;
+  min-width: 0;
 }
 
 .t0-info-hero-title {
@@ -3188,7 +3209,7 @@ html.t0-race-sheet-open {
 .t0-race-sheet-header {
   display: grid;
   gap: 0.75rem;
-  padding: 1.25rem 2rem 0;
+  padding: 1rem 2rem;
   border-bottom: 1px solid var(--border);
   min-width: 0;
 }
@@ -3233,10 +3254,8 @@ html.t0-race-sheet-open {
 }
 
 @media (max-width: 600px) {
-  .t0-race-sheet-header { padding: 1rem 1rem 0; }
+  .t0-race-sheet-header { padding: 0.85rem 1rem; }
   .t0-race-sheet-body { padding: 1rem; }
-  .t0-race-sheet-header .t0-tabs { gap: 0.5rem; margin-block: 0; }
-  .t0-race-sheet-header .t0-tab { padding-inline: 0.35rem; }
 }
 
 @media print {

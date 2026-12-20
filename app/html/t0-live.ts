@@ -1,7 +1,7 @@
 import { tagBadge, sectionTagCount, type TagReadEvidence } from "./tag_badge.ts";
 import { html, LitElement, type PropertyValueMap } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { customElement, state } from "lit/decorators.js";
+import { customElement, property, state } from "lit/decorators.js";
 import { apiUrl, byCat, byGroup, fetchT0, readSignalChunkResponse } from "../helpers/t0api.ts";
 import { countryName } from "../helpers/country.ts";
 import { flagIcon, medalIcon } from "./badge_svg.ts";
@@ -209,6 +209,9 @@ export class T0Live extends LitElement {
     this.race?.updateFilters?.({ filtersOpen });
   }
 
+  @property({ type: Boolean })
+  accessor showDebug = false;
+
   @state()
   accessor #mode: "live" | "sim" = "live";
 
@@ -226,6 +229,19 @@ export class T0Live extends LitElement {
 
   #canEdit(): boolean {
     return canEditRace(this.context?.auth?.user, this.race);
+  }
+
+  #openDebug(opener: HTMLElement) {
+    this.dispatchEvent(
+      new CustomEvent("t0-open-race-sheet", {
+        bubbles: true,
+        composed: true,
+        detail: {
+          tab: "debug",
+          opener,
+        },
+      }),
+    );
   }
 
   #isPastRace(): boolean {
@@ -1086,6 +1102,23 @@ export class T0Live extends LitElement {
 
             <div
               style="display: inline-grid; grid-auto-flow: column; align-items: center; gap: 0.45rem; justify-self: end;">
+              ${this.showDebug
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-chip"
+                    aria-haspopup="dialog"
+                    aria-controls="t0-race-sheet"
+                    aria-label="${t("nav.debug", lang)}"
+                    title="${t("nav.debug", lang)}"
+                    @click="${(e: MouseEvent) =>
+                      this.#openDebug(e.currentTarget as HTMLElement)}"
+                  >
+                    ${t0Icon("bug")}
+                    <span>${t("nav.debug", lang)}</span>
+                  </button>
+                `
+                : null}
               <div class="t0-chip-group" role="group" aria-label="${t(
                 "live.streamMode",
                 lang,

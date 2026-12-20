@@ -194,6 +194,19 @@ export class T0Info extends LitElement {
     );
   }
 
+  #openRaceDetails = (e: MouseEvent) => {
+    this.dispatchEvent(
+      new CustomEvent("t0-open-race-sheet", {
+        bubbles: true,
+        composed: true,
+        detail: {
+          tab: "setup",
+          opener: e.currentTarget as HTMLElement,
+        },
+      }),
+    );
+  };
+
   override render() {
     const { race } = this;
     const lang = this.context?.lang ?? "nb";
@@ -263,9 +276,25 @@ export class T0Info extends LitElement {
         <!-- Essentials: Name, Venue, Time -->
         <section class="t0-info-hero">
           <div class="t0-info-hero-head">
-            <h2 class="t0-info-hero-title">${race.name}</h2>
-            ${orgName
-              ? html`<p class="t0-info-hero-org text-sm text-muted-foreground">${orgName}</p>`
+            <div class="t0-info-hero-titles">
+              <h2 class="t0-info-hero-title">${race.name}</h2>
+              ${orgName
+                ? html`<p class="t0-info-hero-org text-sm text-muted-foreground">${orgName}</p>`
+                : null}
+            </div>
+            ${canEdit
+              ? html`
+                <button
+                  type="button"
+                  class="t0-btn-secondary"
+                  aria-haspopup="dialog"
+                  aria-controls="t0-race-sheet"
+                  @click="${this.#openRaceDetails}"
+                >
+                  ${t0Icon("calendar-event")}
+                  <span>${t("info.editDetails", lang)}</span>
+                </button>
+              `
               : null}
           </div>
 
