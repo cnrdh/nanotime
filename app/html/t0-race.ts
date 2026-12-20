@@ -163,13 +163,17 @@ const resolveVisibleTab = (
 
 type RaceSheetTab = "setup" | "timing" | "debug";
 
-const sheetNav = (lang: string, canEdit: boolean, showDebug: boolean) => [
-  ...(canEdit ? [
-    { key: "setup" as const, text: t("nav.setup", lang), icon: "calendar-event" },
-    { key: "timing" as const, text: t("nav.timing", lang), icon: "stopwatch" },
-  ] : []),
-  ...(showDebug ? [{ key: "debug" as const, text: t("nav.debug", lang), icon: "bug" }] : []),
-];
+const sheetTitle = (tab: RaceSheetTab, lang: string): string => {
+  switch (tab) {
+    case "timing":
+      return t("nav.timing", lang);
+    case "debug":
+      return t("nav.debug", lang);
+    case "setup":
+    default:
+      return t("nav.setup", lang);
+  }
+};
 
 const nav = (
   lang: string,
@@ -232,9 +236,10 @@ export class T0Race extends LitElement {
   accessor #sheetOpen = false;
 
   #changingSheet = false;
+  #sheetOpener: HTMLElement | null = null;
 
   @state()
-  accessor #sheetTab: RaceSheetTab = "setup";
+  accessor #sheetTab: RaceSheetTab = "timing";
 
   @state()
   accessor #setupLoaded = typeof customElements !== "undefined" &&
@@ -567,6 +572,14 @@ export class T0Race extends LitElement {
     this.#syncOperatorChunkMode();
   };
 
+  #handleOpenRaceSheet = (e: Event) => {
+    const detail = (
+      e as CustomEvent<{ tab?: RaceSheetTab; opener?: HTMLElement | null }>
+    ).detail;
+    const tab: RaceSheetTab = detail?.tab ?? "timing";
+    this.#openSheet(tab, detail?.opener ?? null);
+  };
+
   #ensureOperatorBundles(canEdit: boolean, activeTab: RaceTab) {
     if (!canEdit) return;
     if ((activeTab === "setup" || activeTab === "timing") && !this.#setupImportStarted) {
@@ -621,6 +634,7 @@ export class T0Race extends LitElement {
     this.addEventListener("t0-navigate-filter", this.#handleNavigateFilter);
     this.addEventListener("t0-startlist-updated", this.#handleStartlistUpdated);
     this.addEventListener("t0-race-updated", this.#handleRaceUpdated);
+    this.addEventListener("t0-open-race-sheet", this.#handleOpenRaceSheet);
     globalThis.addEventListener?.("beforeprint", this.#handleBeforePrint);
     globalThis.addEventListener?.("afterprint", this.#handleAfterPrint);
     if (typeof globalThis.matchMedia === "function") {
@@ -724,8 +738,9 @@ export class T0Race extends LitElement {
     return true;
   }
 
-  #openSheet() {
-    this.#sheetTab = canEditRace(this.context?.auth?.user, this.race) ? "setup" : "debug";
+  #openSheet(tab: RaceSheetTab = "timing", opener: HTMLElement | null = null) {
+    this.#sheetTab = tab;
+    this.#sheetOpener = opener;
     this.#sheetOpen = true;
     this.#syncUrl();
   }
@@ -754,18 +769,13 @@ export class T0Race extends LitElement {
       this.#sheetDialog?.close();
       document.documentElement.classList.remove("t0-race-sheet-open");
       this.#syncUrl();
-      this.querySelector<HTMLButtonElement>(".t0-race-tools-btn")?.focus({ preventScroll: true });
+      const target = this.#sheetOpener?.isConnected
+        ? this.#sheetOpener
+        : this.querySelector<HTMLButtonElement>(".t0-race-tools-btn");
+      this.#sheetOpener = null;
+      target?.focus({ preventScroll: true });
     });
   };
-
-  async #selectSheetTab(tab: RaceSheetTab): Promise<boolean> {
-    if (tab === this.#sheetTab) return true;
-    return this.#changeSheet(() => {
-      this.#sheetTab = tab;
-      this.#syncUrl();
-      this.querySelector(".t0-race-sheet-body")?.scrollTo({ top: 0, behavior: "instant" });
-    });
-  }
 
   #handleSheetBackdropClick = (e: MouseEvent) => {
     if (e.target !== this.#sheetDialog) return;
@@ -775,7 +785,7 @@ export class T0Race extends LitElement {
     }
   };
 
-  async #handleTabKeydown(e: KeyboardEvent, currentIdx: number, tabs: RaceTab[], inSheet = false) {
+  async #handleTabKeydown(e: KeyboardEvent, currentIdx: number, tabs: RaceTab[]) {
     let nextIdx = currentIdx;
     switch (e.key) {
       case "ArrowRight":
@@ -796,9 +806,7 @@ export class T0Race extends LitElement {
 
     e.preventDefault();
     const tablist = (e.currentTarget as HTMLElement).closest('[role="tablist"]')!;
-    const changed = inSheet
-      ? await this.#selectSheetTab(tabs[nextIdx] as RaceSheetTab)
-      : await this.#selectTab(tabs[nextIdx]);
+    const changed = await this.#selectTab(tabs[nextIdx]);
     if (changed) tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIdx]?.focus();
   }
 
@@ -885,6 +893,7 @@ export class T0Race extends LitElement {
     lang: string,
     canEdit: boolean,
     startlistOnly: boolean,
+    showDebug: boolean,
   ) {
     switch (activeTab) {
       case "info":
@@ -892,7 +901,7 @@ export class T0Race extends LitElement {
       case "startlist":
         return html`<t0-startlist></t0-startlist>`;
       case "live":
-        return html`<t0-live></t0-live>`;
+        return html`<t0-live .showDebug=${showDebug}></t0-live>`;
       case "setup":
         return this.#renderSetupTab(lang, canEdit, startlistOnly, "event");
       case "timing":
@@ -946,9 +955,8 @@ export class T0Race extends LitElement {
     });
     const showDebug = this.#debugEnabled && canShowDebugTab(race, isLoggedIn);
     const publicTabs = nav(lang, { hasAthletes: athletesPresent, beforeStart: startlistOnly });
-    const toolsTabs = sheetNav(lang, canEdit, showDebug);
     // Keep the access/sign-in message for direct setup/timing links; never render Debug without access.
-    const sheetTab: RaceSheetTab = this.#sheetTab === "debug" && !showDebug ? "setup" : this.#sheetTab;
+    const sheetTab: RaceSheetTab = this.#sheetTab === "debug" && !showDebug ? "timing" : this.#sheetTab;
 
     return html`
       <div class="t0-race-shell">
@@ -961,9 +969,9 @@ export class T0Race extends LitElement {
           ${raceHeader({
             race,
             lang,
-            showOperatorTools: canEdit || showDebug,
-            sheetOpen: this.#sheetOpen,
-            onOpenSheet: () => this.#openSheet(),
+            showTimingButton: canEdit,
+            sheetOpen: this.#sheetOpen && sheetTab === "timing",
+            onOpenTiming: (opener) => this.#openSheet("timing", opener),
           })}
           <div class="t0-tabs-bar">
             <nav class="t0-tabs" role="tablist">
@@ -998,7 +1006,7 @@ export class T0Race extends LitElement {
               ${t0Icon("printer")}
             </button>
           </div>
-          ${this.#renderActiveTab(activeTab, lang, canEdit, startlistOnly)}
+          ${this.#renderActiveTab(activeTab, lang, canEdit, startlistOnly, showDebug)}
           ${racePrintFooter({ race, activeTab, lang })}
         </main>
 
@@ -1014,25 +1022,14 @@ export class T0Race extends LitElement {
           ${this.#sheetOpen ? html`
             <header class="t0-race-sheet-header">
               <div class="t0-race-sheet-title-row">
-                <h2 id="t0-race-sheet-title">${canEdit || showDebug ? t("nav.raceTools", lang) : race.name}</h2>
+                <h2 id="t0-race-sheet-title">${sheetTitle(sheetTab, lang)}</h2>
                 <button type="button" class="t0-clear-btn t0-race-sheet-close"
                   aria-label=${t("common.close", lang)} @click=${this.#closeSheet}>×</button>
               </div>
-              <nav class="t0-tabs" role="tablist" aria-label=${t("nav.raceTools", lang)}>
-                ${toolsTabs.map(({ key, text, icon }, idx) => html`
-                  <button type="button" role="tab" class="t0-tab"
-                    id="t0-race-sheet-tab-${key}" aria-controls="t0-race-sheet-panel"
-                    aria-selected=${sheetTab === key} tabindex=${sheetTab === key ? 0 : -1}
-                    @click=${() => this.#selectSheetTab(key)}
-                    @keydown=${(e: KeyboardEvent) => this.#handleTabKeydown(e, idx, toolsTabs.map(item => item.key), true)}>
-                    ${t0Icon(icon)}<span>${text}</span>
-                  </button>
-                `)}
-              </nav>
             </header>
-            <div class="t0-race-sheet-body" id="t0-race-sheet-panel" role="tabpanel"
-              aria-label=${t(`nav.${sheetTab}`, lang)} tabindex="0">
-              ${this.#renderActiveTab(sheetTab, lang, canEdit, startlistOnly)}
+            <div class="t0-race-sheet-body" id="t0-race-sheet-panel"
+              aria-label=${sheetTitle(sheetTab, lang)} tabindex="0">
+              ${this.#renderActiveTab(sheetTab, lang, canEdit, startlistOnly, showDebug)}
             </div>
           ` : null}
         </dialog>
@@ -1075,6 +1072,7 @@ export class T0Race extends LitElement {
     this.removeEventListener("t0-navigate-filter", this.#handleNavigateFilter);
     this.removeEventListener("t0-startlist-updated", this.#handleStartlistUpdated);
     this.removeEventListener("t0-race-updated", this.#handleRaceUpdated);
+    this.removeEventListener("t0-open-race-sheet", this.#handleOpenRaceSheet);
   }
   protected override createRenderRoot() {
     return this;
@@ -1333,15 +1331,15 @@ const racePrintFooter = ({
 const raceHeader = ({
   race,
   lang,
-  showOperatorTools,
+  showTimingButton,
   sheetOpen,
-  onOpenSheet,
+  onOpenTiming,
 }: {
   race: T0RaceContext;
   lang: string;
-  showOperatorTools: boolean;
+  showTimingButton: boolean;
   sheetOpen: boolean;
-  onOpenSheet: () => void;
+  onOpenTiming: (opener: HTMLElement) => void;
 }) => {
   const isOffline = race?.public === false;
   return html`
@@ -1353,23 +1351,26 @@ const raceHeader = ({
         <t0-topbar-actions></t0-topbar-actions>
       </div>
       <div class="t0-race-title-line">
-        <h1 class="text-base sm:text-lg font-semibold"
-          style="letter-spacing: -0.015em; line-height: 1.3; margin: 0; min-width: 0;">
-          ${race?.name}
-        </h1>
-        ${showOperatorTools
+        <div class="t0-race-title-group">
+          <h1 class="text-base sm:text-lg font-semibold"
+            style="letter-spacing: -0.015em; line-height: 1.3; margin: 0; min-width: 0;">
+            ${race?.name}
+          </h1>
+          ${isOffline
+            ? html`<span class="t0-badge t0-badge-offline">${t("home.offline", lang)}</span>`
+            : null}
+        </div>
+        ${showTimingButton
           ? html`
             <button type="button" class="t0-race-tools-btn"
-              aria-label=${t("nav.raceTools", lang)}
-              title=${t("nav.raceTools", lang)}
+              aria-label=${t("nav.timing", lang)}
+              title=${t("nav.timing", lang)}
               aria-haspopup="dialog" aria-controls="t0-race-sheet" aria-expanded=${sheetOpen}
-              @click=${onOpenSheet}>
+              @click=${(e: MouseEvent) => onOpenTiming(e.currentTarget as HTMLElement)}>
               ${t0Icon("stopwatch")}
+              <span>${t("nav.timing", lang)}</span>
             </button>
           `
-          : null}
-        ${isOffline
-          ? html`<span class="t0-badge t0-badge-offline">${t("home.offline", lang)}</span>`
           : null}
       </div>
     </div>
