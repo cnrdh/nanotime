@@ -191,5 +191,16 @@ test("REST /api/race/:id/emit-checkpoints and /emit-batches accept verbatim NDTX
     const gateRes=await postText(gateNdtxt);
     assert.equal(gateRes.status,200,await gateRes.clone().text());
     assert.ok(h.mock.metrics.calls<50,`Expected pure-derived 500 start-gate NDTXT batch < 50 D1 calls, got ${h.mock.metrics.calls}`);
+
+    // Time-advanced same-day checkpoints (saved by CLI overlap polling) are preserved and returned in plans,
+    // while out-of-window cursors are rejected.
+    const sameDayAdvanced=`https://api.emit.se/v1/incidents/${serial}?MinDate=20261220133651&f=${btoa("idMmin=80&idPmin=0&idRmin=0")}`;
+    assert.equal((await postText("",[{serial,nextRequest:sameDayAdvanced}])).status,200);
+    const planRes=await h.call("GET",undefined,"test-only",`/api/admin/emit?raceId=${race.id}`);
+    assert.equal(planRes.status,200);
+    const plan=parseRelayPlan(await planRes.json());
+    assert.equal(plan.races[0].checkpoints[0]?.nextRequest,sameDayAdvanced);
+    assert.equal((await postText("",[{serial,nextRequest:`https://api.emit.se/v1/incidents/${serial}?MinDate=20261219235959`}])).status,400);
+    assert.equal((await postText("",[{serial,nextRequest:`https://api.emit.se/v1/incidents/${serial}?MinDate=20261221000000`}])).status,400);
   }finally{h.mock.close();}
 });

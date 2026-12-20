@@ -71,20 +71,32 @@ function parseUrlCursor(rawUrl: string): ParsedEmitUrlCursor | null {
  * Compare two Emit continuation URLs monotonically.
  * Returns  1 if `a` is strictly ahead of `b`,
  *         -1 if `b` is strictly ahead of `a`,
- *          0 if equal or incomparable (e.g. non-numeric opaque `f` token or differing MinDate).
+ *          0 if equal or incomparable (e.g. non-numeric opaque `f` token or conflicting MinDate/f).
  */
 export function compareEmitCursorUrls(a: string, b: string): -1 | 0 | 1 {
   if (a === b) return 0;
   const pa = parseUrlCursor(a);
   const pb = parseUrlCursor(b);
-  if (!pa || !pb || pa.minDate !== pb.minDate) return 0;
-  if (pa.hasF && !pb.hasF) return 1;
-  if (!pa.hasF && pb.hasF) return -1;
-  if (!pa.hasF && !pb.hasF) return 0;
-  if (pa.idMmin < 0 || pb.idMmin < 0) return 0;
-  const aGeB = pa.idMmin >= pb.idMmin && pa.idPmin >= pb.idPmin && pa.idRmin >= pb.idRmin;
-  const bGeA = pb.idMmin >= pa.idMmin && pb.idPmin >= pa.idPmin && pb.idRmin >= pa.idRmin;
-  if (aGeB && !bGeA) return 1;
-  if (bGeA && !aGeB) return -1;
+  if (!pa || !pb) return 0;
+  if (pa.hasF && pb.hasF && pa.idMmin >= 0 && pb.idMmin >= 0) {
+    const aGeB = pa.idMmin >= pb.idMmin && pa.idPmin >= pb.idPmin && pa.idRmin >= pb.idRmin;
+    const bGeA = pb.idMmin >= pa.idMmin && pb.idPmin >= pa.idPmin && pb.idRmin >= pa.idRmin;
+    if (aGeB && !bGeA) return 1;
+    if (bGeA && !aGeB) return -1;
+    if (aGeB && bGeA && pa.minDate !== pb.minDate) {
+      return pa.minDate > pb.minDate ? 1 : -1;
+    }
+    return 0;
+  }
+  if (pa.minDate === pb.minDate) {
+    if (pa.hasF && !pb.hasF) return 1;
+    if (!pa.hasF && pb.hasF) return -1;
+    return 0;
+  }
+  if (!pa.hasF && !pb.hasF) {
+    return pa.minDate > pb.minDate ? 1 : -1;
+  }
+  if (pa.hasF && pa.minDate > pb.minDate) return 1;
+  if (pb.hasF && pb.minDate > pa.minDate) return -1;
   return 0;
 }

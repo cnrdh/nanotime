@@ -215,4 +215,79 @@ describe("browser-direct Emit timing fetch", () => {
     assert.equal(idle.uploadedBatches, 0);
     assert.equal(posts.length, 1);
   });
+
+  it("resumes time-advanced same-day checkpoints directly and skips canonical PortMessage IDs + non-timing status messages", async () => {
+    clearBrowserEmitFetchCache();
+    const advancedUrl =
+      `https://api.emit.se/v1/incidents/${serial}?MinDate=20261220133651&f=aWRNbWluPTAmaWRQbWluPTY5ODEzNDkmaWRSbWluPTA%3D`;
+    const emitUrls: string[] = [];
+    const posts: Array<{ body: string }> = [];
+
+    const apiFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith(`/api/race/${raceId}/emit-checkpoints`)) {
+        return Response.json({
+          ok: true,
+          raceId,
+          from: "2026-12-20",
+          until: "2026-12-20",
+          serials: [serial],
+          checkpoints: [
+            {
+              serial,
+              nextRequest: advancedUrl,
+              updatedAt: "2026-12-20T14:30:03Z",
+            },
+          ],
+        });
+      }
+      posts.push({ body: String(init?.body ?? "") });
+      return Response.json({ ok: true, raceId, received: 0, inserted: 0, signalsInserted: 0 });
+    };
+
+    const emitTransport = {
+      async fetchPage(url: string): Promise<EmitIncidentApiV1> {
+        emitUrls.push(url);
+        return {
+          Incidents: [
+            {
+              Id: 6981349,
+              UnitId: serial,
+              IncidentNumber: 1601,
+              PostCode: 248,
+              MessageType: "PortMessage",
+              ServerTimeStamp: "2026-12-20T13:38:51",
+              OriginalMessage: `!6981349\tY${serial}\tBP\tF1-1 13:38:51.000\tC248\tM1601\tz2026-12-20 13:38:51\t`,
+            },
+            {
+              Id: 999001,
+              UnitId: serial,
+              IncidentNumber: 1602,
+              PostCode: 248,
+              MessageType: "StatusMessage",
+              ServerTimeStamp: "2026-12-20T13:39:00",
+              OriginalMessage: `!999001\tY${serial}\tBS\tM1602\tz2026-12-20 13:39:00\t`,
+            },
+          ],
+          NextRequest: advancedUrl,
+          NextSet: "aWRNbWluPTAmaWRQbWluPTY5ODEzNDkmaWRSbWluPTA=",
+        } as EmitIncidentApiV1;
+      },
+    };
+
+    // Canonical gate ID in RaceStateMachine is `emit:<serial>:<id>` (no `:gate:`)
+    const knownEventIds = new Set([`emit:${serial}:6981349`]);
+    const summary = await fetchRaceTimingInBrowser({
+      raceId,
+      knownEventIds,
+      apiFetch,
+      emitTransport,
+      now: () => 4_000_000,
+    });
+
+    assert.deepEqual(emitUrls, [advancedUrl]);
+    assert.equal(summary.errors.length, 0);
+    assert.equal(summary.uploadedBatches, 0);
+    assert.equal(posts.length, 0);
+  });
 });

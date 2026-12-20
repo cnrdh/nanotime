@@ -173,7 +173,7 @@ export async function runEmitRelay(cfg: EmitRelayOptions, deps: RelayDeps = {}):
           const result = await pollEmitIncidents({
             serial, storage: store.stationStorage(race),
             transport: {fetchPage: (url, signal) => {
-              assertEmitCursor(url, serial, race.from);
+              assertEmitCursor(url, serial, race.from, race.until);
               return transport.fetchPage(url, signal);
             }}, from: race.from, maxDate: race.until,
             checkpointScope: raceEmitPollScope(race.raceId, race.from, race.until),
