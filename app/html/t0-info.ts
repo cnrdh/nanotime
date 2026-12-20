@@ -365,12 +365,6 @@ export class T0Info extends LitElement {
                         </span>
                         <span class="t0-schedule-meta">
                           <span class="t0-schedule-name">${ev.name}</span>
-                          ${ev.subtitle
-                            ? html`<span class="t0-schedule-sub text-xs text-muted-foreground">${ev.subtitle}</span>`
-                            : null}
-                          ${ev.detailLine
-                            ? html`<span class="t0-schedule-sub text-xs text-muted-foreground" title="${ev.detailLine}">${ev.detailLine}</span>`
-                            : null}
                         </span>
                         <span class="t0-schedule-chevron" aria-hidden="true">
                           ${t0Icon("chevron-down")}
