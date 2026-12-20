@@ -92,3 +92,51 @@ test("HTML upload errors and invalid ACKs leave data pending and exit once mode"
     }finally{rmSync(dir,{recursive:true,force:true});}
   }
 });
+
+test("once mode waits on busy ingestion, honors Retry-After and drains the original queue",async()=>{
+  const dir=mkdtempSync(join(tmpdir(),"emit-relay-busy-")),state=join(dir,"queue.db");
+  const cfg={...parseEmitRelayArgs(["--state",state,"--once"],{}),secret:"test"};
+  let now=1_000_000,output="";
+  const attempts:{at:number;incidents:EmitIncident[]}[]=[],urls:string[]=[];
+  try{
+    await runEmitRelay(cfg,{
+      now:()=>now,sleep:async ms=>{now+=ms;},log:s=>{output+=s+"\n";},write:()=>{},
+      transport:{async fetchPage(url:string){urls.push(url);return {Incidents:url===initial?[row(1)]:[],NextRequest:next} as EmitIncidentApiV1;}},
+      fetch:async(_,init)=>{
+        if(init?.method!=="POST")return Response.json({ok:true,races:[race]});
+        const body=JSON.parse(init.body as string);
+        attempts.push({at:now,incidents:body.incidents});
+        if(attempts.length<=2)return Response.json({ok:false,error:"Timing for this race is still processing"},{status:409,headers:{"Retry-After":"7"}});
+        return Response.json({ok:true,raceId:race.raceId,received:1,inserted:1,signalsInserted:1});
+      },
+    });
+    assert.equal(attempts.length,3);
+    assert.ok(attempts[1].at-attempts[0].at>=7000);
+    assert.ok(attempts[2].at-attempts[1].at>=7000);
+    assert.deepEqual(attempts.map(a=>a.incidents),[[row(1)],[row(1)],[row(1)]]);
+    assert.deepEqual(urls,[initial,next],"waiting for ingestion must not replay or repoll drained Emit history");
+    assert.match(output,/Upload busy:/);assert.match(output,/pending=0/);
+    const store=new EmitRelayStore(state,target);assert.equal(store.pending(),0);store.close();
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test("once mode bounds a persistent busy response and retains the batch on timeout or interruption",async()=>{
+  for(const interrupted of [false,true]){
+    const dir=mkdtempSync(join(tmpdir(),"emit-relay-busy-stop-")),state=join(dir,"queue.db");
+    const cfg={...parseEmitRelayArgs(["--state",state,"--once"],{}),secret:"test"};
+    const ac=new AbortController();let now=1_000_000,posts=0;
+    try{
+      const run=()=>runEmitRelay(cfg,{
+        signal:ac.signal,now:()=>now,sleep:async ms=>{now+=ms;if(interrupted)ac.abort();},log:()=>{},write:()=>{},
+        transport:{async fetchPage(url:string){return {Incidents:url===initial?[row(1)]:[],NextRequest:next} as EmitIncidentApiV1;}},
+        fetch:async(_,init)=>{
+          if(init?.method!=="POST")return Response.json({ok:true,races:[race]});
+          posts++;return Response.json({ok:false,error:"Timing for this race is still processing"},{status:409,headers:{"Retry-After":"5"}});
+        },
+      });
+      if(interrupted){await run();assert.equal(posts,1);}
+      else{await assert.rejects(run,/remained busy for 6 minutes/);assert.equal(now,1_360_000);assert.ok(posts>1&&posts<=12,"backoff must bound server requests");}
+      const store=new EmitRelayStore(state,target);assert.equal(store.pending(),1);assert.deepEqual(store.nextBatch()!.batch.incidents,[row(1)]);store.close();
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  }
+});

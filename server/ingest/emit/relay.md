@@ -20,7 +20,9 @@ The CLI reads `NANOTIME_POLL_SECRET` from the environment (`nt` loads the repo `
 The Worker must have the same secret, including for local Worker testing. This is
 a machine-to-machine endpoint; browser admin cookies are not used.
 Omit `--race-id` to follow today's active races.
-`--once` drains available Emit pages and uploads before exiting; an error exits nonzero.
+`--once` drains available Emit pages and uploads before exiting. A busy upload (HTTP
+409) retries with backoff, honoring `Retry-After`, for up to six minutes so an
+abandoned five-minute lease can expire. Other errors exit nonzero with the queue retained.
 For a local Worker, run `node server/cli/emit_relay.ts --env=local ...`.
 `nt emit poll` without production continues to use the local race database.
 

@@ -76,6 +76,11 @@ test("batch validation, bounded bodies, and competing uploads reject without cha
     const busy=await h.call("POST",{raceId:race.id,incidents:[row()]});assert.equal(busy.status,409);assert.equal(busy.headers.get("retry-after"),"5");
     const syncBusy=await h.call("POST",{},"test-only",`/api/race/${race.id}/sync`);assert.equal(syncBusy.status,409);assert.equal(syncBusy.headers.get("retry-after"),"5");
     assert.equal((await h.storage.listRaceTagSignals(race.id)).length,0);
+    await h.mock.db.prepare("UPDATE emit_ingest_leases SET expires_at=? WHERE race_id=?").bind(Date.now()-1000,race.id).run();
+    const resumed=await h.call("POST",{raceId:race.id,incidents:[row()]});
+    assert.equal(resumed.status,200,"an abandoned expired lease can be reclaimed normally");
+    assert.equal((await h.storage.listRaceTagSignals(race.id)).length,1);
+    assert.equal(await h.mock.db.prepare("SELECT race_id FROM emit_ingest_leases WHERE race_id=?").bind(race.id).first(),null,"successful processing releases the lease");
   }finally{h.mock.close();}
 });
 

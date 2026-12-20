@@ -22,7 +22,7 @@ Options:
   --secret <token>     Bearer credential (env: NANOTIME_POLL_SECRET)
   --state <path>       Durable local queue (default: server/emit-relay.db)
   --timeout-ms <ms>    Network request timeout (default: 60000)
-  --once              Drain Emit and upload queue, then stop; failures exit nonzero
+  --once              Drain and stop; retry busy uploads for up to 6 minutes
   --env <env>         production | local (local Worker at http://localhost:8787)
   -h, --help          Show help
 
@@ -74,17 +74,20 @@ export function parseEmitRelayArgs(argv: string[], env: Record<string, string | 
 interface RelayDeps {
   fetch?: typeof fetch; transport?: EmitTransport; signal?: AbortSignal;
   log?: (line: string) => void; write?: (text: string) => void;
+  now?: () => number; sleep?: typeof sleep;
 }
 
 export async function runEmitRelay(cfg: EmitRelayOptions, deps: RelayDeps = {}): Promise<void> {
+  const now = deps.now ?? Date.now;
+  const waitFor = deps.sleep ?? sleep;
   const signal = deps.signal ?? new AbortController().signal;
   const output = createPollOutput(deps.log, deps.write);
   const fetcher = deps.fetch ?? fetch;
   const store = new EmitRelayStore(cfg.state, cfg.url);
   const terminal = (e: unknown) => e instanceof RemoteRequestError && [400,401,403,404,413,415,422].includes(e.status ?? 0);
   const request = async (url: string, init?: RequestInit) => {
-    const started = Date.now();
-    const timer = setInterval(() => output.log(`${init?.method ?? "GET"} ${url}: waiting ${Math.round((Date.now()-started)/1000)}s`), 10_000);
+    const started = now();
+    const timer = setInterval(() => output.log(`${init?.method ?? "GET"} ${url}: waiting ${Math.round((now()-started)/1000)}s`), 10_000);
     try { return await readRemoteJson(await fetcher(url, {...init, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(cfg.timeoutMs)])})); }
     finally { clearInterval(timer); }
   };
@@ -95,21 +98,27 @@ export async function runEmitRelay(cfg: EmitRelayOptions, deps: RelayDeps = {}):
   let plan: EmitRelayPlan | null = store.loadPlan();
   if (plan && cfg.raceId) plan = {...plan, races: plan.races.filter(r => r.raceId === cfg.raceId)};
   let refreshAt = 0, uploadAt = 0, failures = 0;
+  let busySince: number | null = null;
+  // Allow a five-minute abandoned server lease to expire, without waiting forever.
+  const onceBusyTimeoutMs = 6 * 60_000;
   const pollAt = new Map<string, number>();
   output.log(`Emit GET on this computer → POST new incidents to ${cfg.url}; interval ${cfg.intervalMs}ms; queue ${cfg.state} (${store.pending()} pending)`);
   try {
     while (!signal.aborted) {
-      if (Date.now() >= refreshAt) {
+      if (cfg.once && busySince !== null && now() - busySince >= onceBusyTimeoutMs) {
+        throw Error(`Race remained busy for 6 minutes; check for another poller or stuck server processing. ${store.pending()} incidents remain queued`);
+      }
+      if (now() >= refreshAt) {
         try {
           const url = new URL(cfg.url);
           if (cfg.raceId) url.searchParams.set("raceId", cfg.raceId);
           plan = parseRelayPlan(await request(url.href, {headers}));
-          store.savePlan(plan); refreshAt = Date.now() + 60_000;
+          store.savePlan(plan); refreshAt = now() + 60_000;
           output.log(`Configured ${plan.races.length} race(s), ${plan.races.reduce((n,r)=>n+r.serials.length,0)} station(s)`);
         } catch (error) {
           if (signal.aborted) break;
           if (terminal(error) || cfg.once) throw error;
-          refreshAt = Date.now() + 60_000;
+          refreshAt = now() + 60_000;
           output.error(`Configuration: ${String(error)}${plan ? "; using cached stations" : "; retrying in 60s"}`);
         }
       }
@@ -118,7 +127,7 @@ export async function runEmitRelay(cfg: EmitRelayOptions, deps: RelayDeps = {}):
       // Bounded parallel GETs; all received pages commit to SQLite before their cursor.
       for (let i = 0; i < stations.length && !signal.aborted; i += 4) {
         await Promise.all(stations.slice(i,i+4).map(async ({race, serial, key}) => {
-          if ((pollAt.get(key) ?? 0) > Date.now()) return;
+          if ((pollAt.get(key) ?? 0) > now()) return;
           const result = await pollEmitIncidents({
             serial, storage: store.stationStorage(race),
             transport: {fetchPage: (url, signal) => {
@@ -135,35 +144,41 @@ export async function runEmitRelay(cfg: EmitRelayOptions, deps: RelayDeps = {}):
             onError: () => output.breakLine(),
           });
           emitFailed ||= result.errors > 0;
-          pollAt.set(key, result.stoppedReason === "max_pages" ? 0 : cfg.once && !result.errors ? Infinity : Date.now() + cfg.intervalMs);
+          pollAt.set(key, result.stoppedReason === "max_pages" ? 0 : cfg.once && !result.errors ? Infinity : now() + cfg.intervalMs);
         }));
       }
-      if (Date.now() >= uploadAt) {
+      if (now() >= uploadAt) {
         try {
           // Yield to Emit again after at most four upload batches during catch-up.
           for (let n = 0; n < 4 && !signal.aborted; n++) {
             const queued = store.nextBatch();
             if (!queued) break; // No HTTP POST at all on idle cycles.
-            const started = Date.now();
+            const started = now();
             output.log(`Upload ${queued.batch.raceId}: sending=${queued.batch.incidents.length} pending=${store.pending()}`);
             const ack = parseRelayAck(await request(cfg.url, {method: "POST", headers, body: JSON.stringify(queued.batch)}), queued.batch);
             store.acknowledge(queued);
-            failures = 0; uploadAt = 0;
-            output.log(`Upload ${ack.raceId}: accepted=${ack.received} new=${ack.inserted} signals=${ack.signalsInserted} pending=${store.pending()} ${Date.now()-started}ms`);
+            failures = 0; uploadAt = 0; busySince = null;
+            output.log(`Upload ${ack.raceId}: accepted=${ack.received} new=${ack.inserted} signals=${ack.signalsInserted} pending=${store.pending()} ${now()-started}ms`);
           }
         } catch (error) {
           if (signal.aborted) break;
-          if (terminal(error) || cfg.once) throw error;
+          const busy = error instanceof RemoteRequestError && error.status === 409;
+          if (terminal(error) || (cfg.once && !busy)) throw error;
+          if (cfg.once && busy) {
+            busySince ??= now();
+          }
           const wait = remoteRetryMs(cfg.intervalMs, ++failures, error instanceof RemoteRequestError ? error.retryAfterMs : 0);
-          uploadAt = Date.now() + wait;
-          output.error(`Upload failed: ${String(error)}; ${store.pending()} queued on disk; retry in ${wait/1000}s`);
+          uploadAt = now() + wait;
+          if (busy) output.log(`Upload busy: ${String(error)}; ${store.pending()} queued on disk; retry in ${wait/1000}s`);
+          else output.error(`Upload failed: ${String(error)}; ${store.pending()} queued on disk; retry in ${wait/1000}s`);
         }
       }
       if (cfg.once && emitFailed) throw Error(`Emit fetch failed; ${store.pending()} queued incidents retained for retry`);
       const nextPoll = Math.min(...stations.map(s => pollAt.get(s.key) ?? 0));
       if (cfg.once && nextPoll === Infinity && store.pending() === 0) return;
-      const nextAction = Math.min(refreshAt, nextPoll, store.pending() ? uploadAt : Infinity);
-      await sleep(Math.max(1, Math.min(cfg.intervalMs, nextAction - Date.now())), signal);
+      const busyDeadline = cfg.once && busySince !== null ? busySince + onceBusyTimeoutMs : Infinity;
+      const nextAction = Math.min(refreshAt, nextPoll, store.pending() ? uploadAt : Infinity, busyDeadline);
+      await waitFor(Math.max(1, Math.min(cfg.intervalMs, nextAction - now())), signal);
     }
   } finally {
     if (signal.aborted) output.log(`Stopped; ${store.pending()} incidents remain safely queued`);
