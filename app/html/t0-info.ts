@@ -54,8 +54,8 @@ const copy = (lang: string) => {
       firstStart: "Første start",
       classSingular: "klasse",
       classPlural: "klasser",
-      starterSingular: "deltaker",
-      starterPlural: "deltakere",
+      starterSingular: "deltager",
+      starterPlural: "deltagere",
       tbd: "Ikke publisert",
       viewStartlist: "Vis i startliste",
       editLinks: "Rediger",
@@ -397,12 +397,16 @@ export class T0Info extends LitElement {
                 ? html`
                   <div class="t0-schedule-list">
                     ${schedule.map((ev) => {
-                      const classLabel = `${ev.classes.length} ${
-                        ev.classes.length === 1 ? msg.classSingular : msg.classPlural
-                      }`;
                       const starterLabel = `${ev.starterCount} ${
                         ev.starterCount === 1 ? msg.starterSingular : msg.starterPlural
                       }`;
+                      const classNames = ev.classes
+                        .map((c) => c.name)
+                        .filter((n) => n && n !== "—")
+                        .join(", ");
+                      const closedSummary = classNames
+                        ? `${starterLabel} · ${classNames}`
+                        : starterLabel;
                       const timeText = ev.firstStartClock || "—";
                       return html`
                         <details class="t0-schedule-item" ?open=${schedule.length === 1}>
@@ -412,8 +416,8 @@ export class T0Info extends LitElement {
                             </span>
                             <span class="t0-schedule-meta">
                               <span class="t0-schedule-name">${ev.name}</span>
-                              <span class="t0-schedule-sub text-xs text-muted-foreground">
-                                ${classLabel} · ${starterLabel}
+                              <span class="t0-schedule-sub text-xs text-muted-foreground" title="${closedSummary}">
+                                ${closedSummary}
                               </span>
                             </span>
                             <span class="t0-schedule-chevron" aria-hidden="true">
