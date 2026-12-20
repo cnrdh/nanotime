@@ -272,8 +272,7 @@ export class T0Info extends LitElement {
     const venue = race.where?.venue?.name?.trim() || "";
     const athletes = race.athletes ?? [];
     const groups = race.groups ?? [];
-    const runs = race.runs ?? [];
-    const schedule = buildRaceSchedule(race, athletes);
+    const schedule = buildRaceSchedule(race, athletes, lang);
 
     const competitionText = (() => {
       switch (race.competition) {
@@ -361,99 +360,111 @@ export class T0Info extends LitElement {
             : null}
         </section>
 
-        <!-- Schedule (Tidsplan): First start per øvelse/distance, accordion to classes -->
-        ${schedule.length > 0 || runs.length > 1
+        <!-- Schedule (Tidsplan): Standard distances, Ideal runs, Sprint prologues & finals -->
+        ${schedule.length > 0
           ? html`
             <section class="t0-info-section">
               <div class="t0-section-header">
                 <t0-header heading="${msg.scheduleTitle}" subheading=""></t0-header>
               </div>
 
-              ${runs.length > 1
-                ? html`
-                  <div class="t0-schedule-runs">
-                    ${runs.map((r) => {
-                      const startMin = r.start?.trim().slice(0, 5) || "";
-                      const endMin = r.end?.trim().slice(0, 5) || "";
-                      const windowParts = [
-                        startMin,
-                        r.durationMinutes !== undefined
-                          ? `${r.durationMinutes} min`
-                          : endMin,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ");
-                      return html`
-                        <div class="t0-schedule-run-row text-sm">
-                          <span class="mono font-medium">${startMin || "—"}</span>
-                          <span>${r.label || `${t("info.runs", lang)} ${r.run}`}</span>
-                          <span class="mono text-xs text-muted-foreground">${windowParts}</span>
-                        </div>
-                      `;
-                    })}
-                  </div>
-                `
-                : null}
-
-              ${schedule.length > 0
-                ? html`
-                  <div class="t0-schedule-list">
-                    ${schedule.map((ev) => {
-                      const starterLabel = `${ev.starterCount} ${
-                        ev.starterCount === 1 ? msg.starterSingular : msg.starterPlural
-                      }`;
-                      const classNames = ev.classes
-                        .map((c) => c.name)
-                        .filter((n) => n && n !== "—")
-                        .join(", ");
-                      const timeText = ev.firstStartClock || "—";
-                      return html`
-                        <details class="t0-schedule-item" ?open=${schedule.length === 1}>
-                          <summary class="t0-schedule-trigger">
-                            <span class="t0-schedule-clock mono" title="${msg.firstStart}">
-                              ${timeText}
-                            </span>
-                            <span class="t0-schedule-meta">
-                              <span class="t0-schedule-name">${ev.name}</span>
-                              <span class="t0-schedule-sub text-xs text-muted-foreground">
-                                ${starterLabel}
-                              </span>
-                              ${classNames
-                                ? html`
-                                  <span class="t0-schedule-sub text-xs text-muted-foreground" title="${classNames}">
-                                    ${classNames}
-                                  </span>
-                                `
-                                : null}
-                            </span>
-                            <span class="t0-schedule-chevron" aria-hidden="true">
-                              ${t0Icon("chevron-down")}
-                            </span>
-                          </summary>
-                          <div class="t0-schedule-classes">
-                            ${ev.classes.map((cls) => html`
+              <div class="t0-schedule-list">
+                ${schedule.map((ev) => {
+                  const timeText = ev.firstStartClock || "—";
+                  if (ev.rows.length === 0) {
+                    return html`
+                      <div class="t0-schedule-item t0-schedule-static">
+                        <span class="t0-schedule-clock mono" title="${msg.firstStart}">
+                          ${timeText}
+                        </span>
+                        <span class="t0-schedule-meta">
+                          <span class="t0-schedule-name">${ev.name}</span>
+                          ${ev.subtitle
+                            ? html`<span class="t0-schedule-sub text-xs text-muted-foreground">${ev.subtitle}</span>`
+                            : null}
+                          ${ev.detailLine
+                            ? html`<span class="t0-schedule-sub text-xs text-muted-foreground" title="${ev.detailLine}">${ev.detailLine}</span>`
+                            : null}
+                        </span>
+                        ${ev.trailingLabel
+                          ? html`<span class="mono text-xs text-muted-foreground">${ev.trailingLabel}</span>`
+                          : html`<span></span>`}
+                      </div>
+                    `;
+                  }
+                  return html`
+                    <details class="t0-schedule-item" ?open=${schedule.length === 1}>
+                      <summary class="t0-schedule-trigger">
+                        <span class="t0-schedule-clock mono" title="${msg.firstStart}">
+                          ${timeText}
+                        </span>
+                        <span class="t0-schedule-meta">
+                          <span class="t0-schedule-name">${ev.name}</span>
+                          ${ev.subtitle
+                            ? html`<span class="t0-schedule-sub text-xs text-muted-foreground">${ev.subtitle}</span>`
+                            : null}
+                          ${ev.detailLine
+                            ? html`<span class="t0-schedule-sub text-xs text-muted-foreground" title="${ev.detailLine}">${ev.detailLine}</span>`
+                            : null}
+                        </span>
+                        <span class="t0-schedule-chevron" aria-hidden="true">
+                          ${t0Icon("chevron-down")}
+                        </span>
+                      </summary>
+                      <div class="t0-schedule-classes">
+                        ${ev.rows.map((row) => {
+                          if (row.action?.kind === "sprint-finals") {
+                            const href = `/race/${encodeURIComponent(race.id!)}/results/finals${
+                              row.action.catKey
+                                ? `?cat=${encodeURIComponent(row.action.catKey)}`
+                                : ""
+                            }`;
+                            return html`
+                              <a class="t0-schedule-class-row" href="${href}">
+                                <span class="t0-schedule-class-clock mono">
+                                  ${row.clock || "—"}
+                                </span>
+                                <span class="t0-schedule-class-name">${row.label}</span>
+                                <span class="t0-schedule-class-count mono text-xs text-muted-foreground">
+                                  ${row.count !== undefined ? row.count : ""}
+                                </span>
+                              </a>
+                            `;
+                          }
+                          if (row.action?.kind === "startlist") {
+                            const { groupKey, catKey } = row.action;
+                            return html`
                               <button
                                 type="button"
                                 class="t0-schedule-class-row"
                                 title="${msg.viewStartlist}"
-                                @click="${() => this.#openStartlistFor(ev.groupKey, cls.catKey)}"
+                                @click="${() => this.#openStartlistFor(groupKey, catKey)}"
                               >
                                 <span class="t0-schedule-class-clock mono">
-                                  ${cls.firstStartClock || "—"}
+                                  ${row.clock || "—"}
                                 </span>
-                                <span class="t0-schedule-class-name">${cls.name}</span>
+                                <span class="t0-schedule-class-name">${row.label}</span>
                                 <span class="t0-schedule-class-count mono text-xs text-muted-foreground">
-                                  ${cls.starterCount}
+                                  ${row.count !== undefined ? row.count : ""}
                                 </span>
                               </button>
-                            `)}
-                          </div>
-                        </details>
-                      `;
-                    })}
-                  </div>
-                `
-                : null}
+                            `;
+                          }
+                          return html`
+                            <div class="t0-schedule-class-row">
+                              <span class="t0-schedule-class-clock mono">${row.clock || "—"}</span>
+                              <span class="t0-schedule-class-name">${row.label}</span>
+                              <span class="t0-schedule-class-count mono text-xs text-muted-foreground">
+                                ${row.count !== undefined ? row.count : ""}
+                              </span>
+                            </div>
+                          `;
+                        })}
+                      </div>
+                    </details>
+                  `;
+                })}
+              </div>
             </section>
           `
           : null}
