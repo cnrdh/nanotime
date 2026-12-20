@@ -1013,7 +1013,9 @@ export class T0Race extends LitElement {
         <t0-athlete-dialog></t0-athlete-dialog>
         <dialog
           id="t0-race-sheet"
-          class="t0-dialog t0-race-sheet"
+          class="t0-dialog t0-race-sheet${this.#sheetOpen && sheetTab === "debug"
+            ? " t0-race-sheet-wide"
+            : ""}"
           aria-labelledby="t0-race-sheet-title"
           @click=${this.#handleSheetBackdropClick}
           @cancel=${(e: Event) => { e.preventDefault(); this.#closeSheet(); }}
