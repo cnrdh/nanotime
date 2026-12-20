@@ -551,25 +551,25 @@ test("runPollCli end-to-end with SqliteStorage temp file: EQ ingest, multi-stati
           }),
         ],
         [
-          // Athlete 501 finish: 11:12:32.000 -> 12m00s from gate start (12m02s from planned)
+          // Athlete 501 finish: 11:22:32.000 -> 22m00s from gate start (22m02s from planned)
           makeBmIncident({
             id: 2002,
             serial: 876200564,
             incidentNumber: 2,
             tag: 2001,
             code: 248,
-            eTime: "11:12:32.000",
-            zDateTime: "2025-12-13 11:12:32",
+            eTime: "11:22:32.000",
+            zDateTime: "2025-12-13 11:22:32",
           }),
-          // Athlete 502 finish (planned start 11:01:00 -> 11:11:15.500 = PT10M15.5S)
+          // Athlete 502 finish (planned start 11:01:00 -> 11:21:15.500 = PT20M15.5S)
           makeBmIncident({
             id: 2003,
             serial: 876200564,
             incidentNumber: 3,
             tag: 2002,
             code: 248,
-            eTime: "11:11:15.500",
-            zDateTime: "2025-12-13 11:11:15",
+            eTime: "11:21:15.500",
+            zDateTime: "2025-12-13 11:21:15",
           }),
         ],
       ],
@@ -634,11 +634,11 @@ test("runPollCli end-to-end with SqliteStorage temp file: EQ ingest, multi-stati
       assertEquals(cpFinish.nextSet, "set-2");
       assert.match(new URL(cpFinish.nextRequest).searchParams.get("MinDate")!, /^\d{14}$/);
       assertEquals(
-        await verifyStorage.hasIncident(876200564, "2025-12-13T11:12:32", 2002),
+        await verifyStorage.hasIncident(876200564, "2025-12-13T11:22:32", 2002),
         true,
       );
       assertEquals(
-        await verifyStorage.hasIncident(876200564, "2025-12-13T11:11:15", 2003),
+        await verifyStorage.hasIncident(876200564, "2025-12-13T11:21:15", 2003),
         true,
       );
 
@@ -650,12 +650,12 @@ test("runPollCli end-to-end with SqliteStorage temp file: EQ ingest, multi-stati
       const r501 = results.find((r) => r.athleteId === "501");
       assertExists(r501);
       assertEquals(r501.startSource, "gate");
-      assertEquals(r501.usedDurationIso, "PT12M");
+      assertEquals(r501.usedDurationIso, "PT22M");
 
       const r502 = results.find((r) => r.athleteId === "502");
       assertExists(r502);
       assertEquals(r502.startSource, "planned");
-      assertEquals(r502.usedDurationIso, "PT10M15.5S");
+      assertEquals(r502.usedDurationIso, "PT20M15.5S");
     } finally {
       await verifyStorage.close();
     }

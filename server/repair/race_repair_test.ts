@@ -31,12 +31,12 @@ const race: Race = {
     { id: "876200543", type: "emit", role: "finish", via: "" },
     { id: "876300100", type: "emit", role: "pass", via: "" },
   ],
-  groups: [{ name: "5km", timers: [
+  groups: [{ name: "3km", timers: [
     ...Array.from({ length: 6 }, (_, i) => ({ id: `split-${i + 1}`, name: `Split ${i + 1}`, role: "pass" as const, ids: ["876300100"] })),
     { id: "finish", name: "Finish", role: "finish", ids: ["876200541", "876200543"] },
   ] }], categories: [],
 };
-const athlete: Starter = { id: "a", bib: 1, gn: "Athlete", fn: "One", gender: "m", cat: "M", group: "5km", startplanned: "09:30:30", tags: ["100"], start: ns(1491) };
+const athlete: Starter = { id: "a", bib: 1, gn: "Athlete", fn: "One", gender: "m", cat: "M", group: "3km", startplanned: "09:30:30", tags: ["100"], start: ns(1491) };
 const second: Starter = { ...athlete, id: "b", bib: 2, fn: "Two", tags: ["200"], startplanned: "09:31:00", start: undefined };
 const policy = { receiverPriority: ["876200541", "876200543"], replayAutomatic: true as const };
 const legacy: TimeSignalEvent = { v: 0, id: "gate-match:876100193:old", op: "start", src: "gate", device: "876100193", athleteId: "a", ns: ns(1491) };

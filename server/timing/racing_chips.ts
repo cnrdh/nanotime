@@ -145,7 +145,12 @@ function courseEvidence(race: Race, tag: string, reads: TimeSignal[], profiles: 
     for (const first of reads.filter(r => firstIds.has(r.timer))) {
       const athlete: Starter = { id: "course-probe", gn: "", fn: "", gender: "", cat: "", group: group.name,
         tags: [tag], startplanned: "", start: first.ns - 1n };
-      const result = computeAthleteResult({ race: { ...race, groups: [group] }, athlete, signals: reads });
+      const result = computeAthleteResult({
+        race: { ...race, groups: [group] },
+        athlete,
+        signals: reads,
+        skipFinishSanity: true,
+      });
       if (result.finishNs === null || result.passes.length !== group.timers.length || result.passes.some(p => p.ns === undefined)) continue;
       const references = profiles.filter(p => p.group.name === group.name);
       const fitting = references.filter(p => {
@@ -280,7 +285,12 @@ export function findRacingChips(race: Race, state: ReducedRaceState, options: Ra
       for (const first of tagReads.filter(r => ids.has(r.timer) && r.ns > profile.from && r.ns < profile.until + profile.high)) {
         const probe: Starter = { id: "probe", gn: "", fn: "", gender: "", cat: profile.cat, group: profile.group.name,
           tags: [tag], startplanned: "", start: first.ns - 1n };
-        const trace = computeAthleteResult({ race: { ...race, groups: [profile.group] }, athlete: probe, signals: tagReads });
+        const trace = computeAthleteResult({
+          race: { ...race, groups: [profile.group] },
+          athlete: probe,
+          signals: tagReads,
+          skipFinishSanity: true,
+        });
         if (trace.finishNs === null || trace.passes.length !== profile.legs.length || trace.passes.some(p => p.ns === undefined)) continue;
         const finish = trace.finishNs;
         if (trace.passes.some((p, i) => i > 0 && (p.ns! - trace.passes[i - 1].ns! < profile.legs[i].low || p.ns! - trace.passes[i - 1].ns! > profile.legs[i].high))) continue;

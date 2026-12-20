@@ -1,3 +1,5 @@
+import type { SignalSource } from "../timing/signal_event.ts";
+
 /**
  * Legacy Emit-shaped hardware storage records used by `race_tag_signals` /
  * `race_gate_signals` tables and `computeAthleteResult()`.
@@ -16,6 +18,8 @@ export interface LegacyTagSignal {
   /** Chip elapsed counter, independent of the receiver clock. */
   elapsedNs?: bigint;
   code?: number;
+  /** Event provenance when reduced from the signal log (e.g. "emit", "operator", "camera"). */
+  src?: SignalSource;
 }
 
 export interface LegacyGateSignal {

@@ -13,6 +13,7 @@ import {
   buildFinishTimerIdSet,
   computeAthleteResult,
   computePlannedStartNs,
+  minPlausibleFinishNs,
   resolveStartNs,
 } from "./engine.ts";
 import { assignIdealBucketRanks } from "./ideal.ts";
@@ -769,6 +770,7 @@ const reduceStandardRaceState = ({
           seq: seqBig,
           ns: nsBig,
           id: ev.id,
+          src: ev.src,
           ...(ev.code !== undefined ? { code: ev.code } : {}),
         });
 
@@ -1095,10 +1097,27 @@ const reduceStandardRaceState = ({
       // station up to and including finishNs (skipping pre-start & post-finish noise).
       const startNs = result.startNs;
       const { passStartNs } = resolveStartNs(race, athlete, startSignalByAthleteId.get(athlete.id)?.source);
+      const group = (race.groups ?? []).find((g) => g.name === athlete.group);
+      const minFinishNs = minPlausibleFinishNs(
+        race,
+        group,
+        athlete,
+        Math.max(1, race.runs?.length ?? 0),
+      );
+      const finishOriginNs = passStartNs ?? startNs;
       const seenStations = new Set<string>();
       for (const cand of bucket.liveCandidates) {
         const { ev, nsBig, dev, actor, bearersCount, station } = cand;
         if (ev.src === "emit" && passStartNs !== null && nsBig <= passStartNs) {
+          continue;
+        }
+        if (
+          station.role === "finish" &&
+          ev.src === "emit" &&
+          minFinishNs > 0n &&
+          finishOriginNs !== null &&
+          nsBig - finishOriginNs < minFinishNs
+        ) {
           continue;
         }
         if (result.finishNs !== null && nsBig > result.finishNs) {
