@@ -341,6 +341,37 @@ export const assertSameOriginMutation = (
   }
 };
 
+/**
+ * Enforces Cross-Site WebSocket Hijacking (CSWSH) protection on WebSocket
+ * upgrade requests by validating `Sec-Fetch-Site` and `Origin` headers.
+ */
+export const assertSameOriginWebSocketUpgrade = (request: Request): void => {
+  const url = new URL(request.url);
+  const expectedOrigin = url.origin;
+  const fetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+    throw new HTTPException(403, {
+      message: "Cross-site WebSocket upgrade blocked",
+    });
+  }
+
+  const origin = request.headers.get("origin")?.trim();
+  if (origin) {
+    if (origin !== expectedOrigin) {
+      throw new HTTPException(403, { message: "Invalid Origin" });
+    }
+    return;
+  }
+
+  const host = url.hostname;
+  const isLocal = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  if (!isLocal && fetchSite !== "same-origin") {
+    throw new HTTPException(403, {
+      message: "Missing Origin header on WebSocket upgrade",
+    });
+  }
+};
+
 export const readJsonBodyBounded = async <T = Record<string, unknown>>(
   c: Context,
   maxBytes = 16_384,

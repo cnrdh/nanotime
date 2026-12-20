@@ -4,7 +4,10 @@ import { stringify } from "../helpers/json.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import { computePlannedStartNs } from "../timing/engine.ts";
 import { isTerminalNonFinishStatus } from "../timing/ideal.ts";
-import type { Race } from "../types.ts";
+import {
+  type Race,
+  withNormalizedRaceClassification,
+} from "../types.ts";
 import {
   type AuthConfig,
   canOperateRace,
@@ -55,8 +58,9 @@ export const createRacelistHandler = (
 
     return streamText(c, async (stream) => {
       for (const race of visibleRaces) {
+        const normalizedRace: Race = withNormalizedRaceClassification(race);
         if (!isTodayRace(race)) {
-          await stream.writeln(stringify(race));
+          await stream.writeln(stringify(normalizedRace));
           continue;
         }
 
@@ -144,7 +148,7 @@ export const createRacelistHandler = (
             : null,
         };
 
-        await stream.writeln(stringify({ ...race, liveMeta }));
+        await stream.writeln(stringify({ ...normalizedRace, liveMeta }));
       }
     });
   };

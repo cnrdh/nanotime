@@ -2,12 +2,19 @@ import { compactEmitMinDate, raceEmitPollScope } from "./time_cursor.ts";
 import { isRacePublic } from "../../api/auth.ts";
 import { invalidateDualChunkCache } from "../../api/signal_chunks_handler.ts";
 import {
+  type RaceLiveNotifier,
+  safeNotify,
+} from "../../durable_objects/nanotime_race.ts";
+import {
   publishRaceSnapshots,
   type R2BucketLike,
 } from "../../storage/r2_snapshots.ts";
 import {
   appendLiveSignalChunk,
+  buildRaceDualChunks,
+  type BuiltDualChunk,
   collectPairedIdealChunkPayload,
+  getRaceLifecycleStatus,
 } from "../../storage/signal_chunks.ts";
 import type { PollCheckpoint, StorageBackend } from "../../storage/types.ts";
 import {
@@ -19,7 +26,7 @@ import { getPairedIdealAthleteIds } from "../../timing/ideal.ts";
 import { reduceRaceStateFromStorage } from "../../timing/reduce_race.ts";
 import type { EmitIncident } from "./types.ts";
 import { raceEmitWindow } from "./relay_protocol.ts";
-import type { Race } from "../../types.ts";
+import type { Race, SignalChunk } from "../../types.ts";
 import {
   type EmitTransport,
   type PollEmitIncidentEvent,
@@ -48,7 +55,18 @@ export interface PollRaceOptions {
   maxPages?: number;
   timeoutMs?: number;
   replay?: boolean;
+  notifier?: RaceLiveNotifier;
 }
+
+const toSignalChunks = (built: BuiltDualChunk[]): SignalChunk[] =>
+  built.map((b) => ({
+    seq: b.seq,
+    name: b.signalName,
+    lines: b.lines,
+    ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+    ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+    ...(b.rawName ? { raw: b.rawName } : {}),
+  }));
 
 export const findTodaysActiveRaces = async (
   storage: StorageBackend,
@@ -94,7 +112,7 @@ interface CollectionSummary {
 
 /** Receive an already fetched batch. This path never contacts Emit. */
 export const ingestRaceTimingBatch = (
-  storage: StorageBackend, race: Race, incidents: EmitIncident[], opts: Pick<PollRaceOptions, "r2"> = {},
+  storage: StorageBackend, race: Race, incidents: EmitIncident[], opts: Pick<PollRaceOptions, "r2" | "notifier"> = {},
 ): Promise<PollRaceSummary> => processRaceTiming(storage, race, opts, async (store, accept) => {
   const saved = store.saveIncidents
     ? await store.saveIncidents(incidents)
@@ -157,7 +175,7 @@ const processRaceTiming = async (
   let forcePublishAll = Boolean(opts.forcePublishAll);
   let pairedBefore: Set<string> | null = null;
   if (
-    r2 &&
+    (r2 || opts.notifier) &&
     isRacePublic(race) &&
     race.competition === "ideal" &&
     !opts.forcePublishAll
@@ -260,12 +278,18 @@ const processRaceTiming = async (
     invalidateDualChunkCache(storage, race.id);
   }
 
+  let publicChunksPublished: SignalChunk[] = [];
+  let publicUpdated = false;
+  let idealNewlyPaired = false;
+
   if (r2 && isRacePublic(race)) {
     if (forcePublishAll) {
-      await publishRaceSnapshots(race, storage, r2, {
+      const snap = await publishRaceSnapshots(race, storage, r2, {
         only: ["signal", "meta", "startlist", "times", "live"],
         reduced: precomputedReduced,
       });
+      publicChunksPublished = snap.signalChunks ?? [];
+      publicUpdated = true;
     } else if (
       newRawLines.length > 0 ||
       inserted > 0
@@ -281,6 +305,7 @@ const processRaceTiming = async (
           (id) => !(pairedBefore?.has(id) ?? false),
         );
         if (newlyPairedIds.length > 0) {
+          idealNewlyPaired = true;
           const payload = await collectPairedIdealChunkPayload(
             race,
             storage,
@@ -291,6 +316,10 @@ const processRaceTiming = async (
             payload.rawEmitLines.length > 0 || payload.events.length > 0
               ? await appendLiveSignalChunk(race, payload, storage, r2)
               : null;
+          if (appended) {
+            publicChunksPublished = [appended];
+          }
+          publicUpdated = true;
           await publishRaceSnapshots(race, storage, r2, {
             only: appended ? ["meta", "times", "live"] : ["times"],
             persistManifest: false,
@@ -310,12 +339,17 @@ const processRaceTiming = async (
           storage,
           r2,
         );
+        if (appended) {
+          publicChunksPublished = [appended];
+        }
+        publicUpdated = true;
         await publishRaceSnapshots(race, storage, r2, {
           only: appended ? ["meta", "times", "live"] : ["times"],
           persistManifest: false,
           reduced: precomputedReduced,
         });
       } else {
+        publicUpdated = true;
         await publishRaceSnapshots(race, storage, r2, {
           only: ["times"],
           persistManifest: false,
@@ -335,6 +369,138 @@ const processRaceTiming = async (
       delete clean.publicationPending;
       delete clean.resultsPending;
       await persistCheckpoint(clean);
+    }
+  }
+
+  if (opts.notifier) {
+    const racePublic = isRacePublic(race);
+    const status = getRaceLifecycleStatus(race);
+    const hasDataChanges =
+      forcePublishAll ||
+      newRawLines.length > 0 ||
+      inserted > 0 ||
+      signalsInserted > 0 ||
+      needsRecompute;
+
+    if (hasDataChanges) {
+      if (racePublic) {
+        if (race.competition === "ideal") {
+          if (!r2 && !forcePublishAll && pairedBefore !== null) {
+            const reducedAfter = precomputedReduced ?? await reduceRaceStateFromStorage(race, storage, {
+              includeGates: true,
+              includeFinishPhotocells: true,
+              includeLiveEvents: false,
+            });
+            const pairedAfter = getPairedIdealAthleteIds(race, reducedAfter);
+            idealNewlyPaired = [...pairedAfter].some((id) => !pairedBefore!.has(id));
+          }
+
+          if (forcePublishAll || idealNewlyPaired) {
+            const pubChunksToPush = publicChunksPublished.length > 0
+              ? publicChunksPublished
+              : !r2
+              ? toSignalChunks(
+                await buildRaceDualChunks(race, storage, undefined, "nte0", "public"),
+              )
+              : [];
+            if (pubChunksToPush.length > 0) {
+              await safeNotify(opts.notifier, {
+                type: "chunks",
+                raceId: race.id,
+                audience: "public",
+                chunks: pubChunksToPush,
+                latestSeq: pubChunksToPush[pubChunksToPush.length - 1].seq,
+                status,
+                public: true,
+              });
+            } else {
+              await safeNotify(opts.notifier, {
+                type: "meta",
+                raceId: race.id,
+                audience: "public",
+                status,
+                public: true,
+                reason: "sync",
+              });
+            }
+          }
+
+          const opChunks = toSignalChunks(
+            await buildRaceDualChunks(race, storage, undefined, "nte0", "operator"),
+          );
+          if (opChunks.length > 0) {
+            await safeNotify(opts.notifier, {
+              type: "chunks",
+              raceId: race.id,
+              audience: "operator",
+              chunks: opChunks,
+              latestSeq: opChunks[opChunks.length - 1].seq,
+              status,
+              public: true,
+            });
+          } else {
+            await safeNotify(opts.notifier, {
+              type: "meta",
+              raceId: race.id,
+              audience: "operator",
+              status,
+              public: true,
+              reason: "sync",
+            });
+          }
+        } else {
+          const chunksToPush = publicChunksPublished.length > 0
+            ? publicChunksPublished
+            : !r2
+            ? toSignalChunks(await buildRaceDualChunks(race, storage, undefined, "nte0", "public"))
+            : [];
+          if (chunksToPush.length > 0) {
+            await safeNotify(opts.notifier, {
+              type: "chunks",
+              raceId: race.id,
+              audience: "public",
+              chunks: chunksToPush,
+              latestSeq: chunksToPush[chunksToPush.length - 1].seq,
+              status,
+              public: true,
+            });
+          } else if (publicUpdated || needsRecompute) {
+            await safeNotify(opts.notifier, {
+              type: "meta",
+              raceId: race.id,
+              audience: "public",
+              status,
+              public: true,
+              reason: "sync",
+            });
+          }
+        }
+      } else {
+        const visibility = race.competition === "ideal" ? "operator" : "public";
+        const opChunks = toSignalChunks(
+          await buildRaceDualChunks(race, storage, undefined, "nte0", visibility),
+        );
+        if (opChunks.length > 0) {
+          await safeNotify(opts.notifier, {
+            type: "chunks",
+            raceId: race.id,
+            audience: "operator",
+            chunks: opChunks,
+            latestSeq: opChunks[opChunks.length - 1].seq,
+            status,
+            public: false,
+          });
+        } else {
+          await safeNotify(opts.notifier, {
+            type: "meta",
+            raceId: race.id,
+            audience: "operator",
+            status,
+            public: false,
+            reason: "sync",
+          });
+        }
+      }
     }
   }
   return {

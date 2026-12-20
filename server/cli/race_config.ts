@@ -16,7 +16,12 @@ import {
 import { InMemoryStorage } from "../storage/memory.ts";
 import { SqliteStorage } from "../storage/sqlite.ts";
 import type { StorageBackend } from "../storage/types.ts";
-import type { Race, SignalChunk } from "../types.ts";
+import {
+  normalizeRaceDiscipline,
+  normalizeRaceSport,
+  type Race,
+  type SignalChunk,
+} from "../types.ts";
 import {
   applyEnvSelection,
   type CliEnv,
@@ -59,6 +64,7 @@ export interface JsonSchemaNode {
   minimum?: number;
   maximum?: number;
   minLength?: number;
+  maxLength?: number;
   additionalProperties?: boolean;
   properties?: Record<string, JsonSchemaNode>;
   items?: JsonSchemaNode;
@@ -81,6 +87,18 @@ export const RACE_CONFIG_JSON_SCHEMA: JsonSchemaNode = {
       type: "string",
       minLength: 1,
       description: "Race display title",
+    },
+    sport: {
+      type: ["string", "null"],
+      minLength: 1,
+      maxLength: 64,
+      description: 'Optional sport (e.g. "Langrenn", "Skiskyting")',
+    },
+    discipline: {
+      type: ["string", "null"],
+      minLength: 1,
+      maxLength: 64,
+      description: 'Optional discipline (e.g. "Classical", "Freestyle", "Sprint")',
     },
     public: {
       type: ["boolean", "null"],
@@ -713,7 +731,7 @@ const matchesJsonType = (value: unknown, expected: string): boolean => {
   }
 };
 
-const validateNodeAgainstSchema = (
+export const validateNodeAgainstSchema = (
   value: unknown,
   node: JsonSchemaNode,
   path: string,
@@ -734,8 +752,14 @@ const validateNodeAgainstSchema = (
 
   if (value === null || value === undefined) return;
 
-  if (typeof value === "string" && node.minLength !== undefined && value.trim().length < node.minLength) {
-    throw new Error(`"${path}" must be a non-empty string`);
+  if (typeof value === "string") {
+    const trimmedLen = value.trim().length;
+    if (node.minLength !== undefined && trimmedLen < node.minLength) {
+      throw new Error(`"${path}" must be a non-empty string`);
+    }
+    if (node.maxLength !== undefined && trimmedLen > node.maxLength) {
+      throw new Error(`"${path}" must be at most ${node.maxLength} characters`);
+    }
   }
 
   if (typeof value === "number") {
@@ -792,6 +816,12 @@ export const validateRaceConfigPatch = (
     );
   }
   validateNodeAgainstSchema(sanitized, RACE_CONFIG_JSON_SCHEMA, "");
+  if (typeof sanitized.sport === "string") {
+    sanitized.sport = sanitized.sport.trim();
+  }
+  if (typeof sanitized.discipline === "string") {
+    sanitized.discipline = sanitized.discipline.trim();
+  }
   if (Array.isArray(sanitized.runs)) {
     sanitized.runs = parseRunsUpdate(sanitized.runs, active);
   }
@@ -1011,9 +1041,17 @@ export const runRaceConfig = async (
         log(JSON.stringify(plain, null, 2));
       } else {
         const dateStr = String(race.active?.from ?? "").slice(0, 10) || "-";
+        const sport = normalizeRaceSport(race.sport);
+        const discipline = normalizeRaceDiscipline(race.discipline);
         log(`Source:      ${opts.remote ? `D1 (${opts.d1}, remote)` : `SQLite (${opts.sqlite})`}`);
         log(`Race:        ${race.id}`);
         log(`Name:        ${race.name}`);
+        if (sport !== undefined) {
+          log(`Sport:       ${sport}`);
+        }
+        if (discipline !== undefined) {
+          log(`Discipline:  ${discipline}`);
+        }
         log(`Date:        ${dateStr}`);
         log(`Resolution:  ${formatResolutionLabel(prevRes)}`);
         if (race.competition) {

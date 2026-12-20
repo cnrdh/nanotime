@@ -1035,3 +1035,242 @@ it("Sprint order and schedule patches require authorization, validate edits and 
   assert.ok((await storage.getRace(race.id))!.sprint!.classes[0].heats[0].entries.every(e => e.place === undefined));
   assert.deepEqual(await storage.listRaceAthletes(race.id), athletes);
 });
+
+it("keeps sport and discipline optional and validates, persists, and resets them across POST, PATCH, GET, racelist, and R2 meta.json", async () => {
+  const storage = new InMemoryStorage();
+  const orgA: Org = {
+    id: "org_cls",
+    name: "Classification IL",
+    country: "NO",
+    adm1: "Troms",
+    adm2: "Tromsø",
+    venues: [{ id: "v1", name: "Storelva" }],
+    operators: ["op@cls.no"],
+  };
+  await storage.saveOrg(orgA);
+
+  const r2Writes = new Map<string, string>();
+  const fakeR2: R2BucketLike = {
+    async put(key, val) {
+      r2Writes.set(key, typeof val === "string" ? val : "");
+    },
+    async get() {
+      return null;
+    },
+  };
+  const notifications: Array<{ type: string; raceId: string; reason?: string }> = [];
+  const notifier = {
+    async notify(ev: { type: string; raceId: string; reason?: string }) {
+      notifications.push(ev);
+    },
+  };
+
+  const api = createNanotimeApi(
+    storage,
+    new LiveEventBus(),
+    AUTH_CONFIG,
+    fakeR2,
+    undefined,
+    notifier,
+  );
+  const app = new Hono();
+  app.route("/api", api);
+
+  const opCookie = await makeCookie("op@cls.no", "Op Cls");
+  const jsonHeaders = {
+    cookie: opCookie,
+    origin: "https://nanotime.app",
+    "sec-fetch-site": "same-origin",
+    "content-type": "application/json",
+  };
+
+  // 1. POST /api/race without sport/discipline keeps them unset (never fabricated)
+  const createUnsetRes = await app.request("https://nanotime.app/api/race", {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      name: "Atomicrennet -fristil intervallstart",
+      date: "2026-12-20",
+      orgId: orgA.id,
+    }),
+  });
+  assert.equal(createUnsetRes.status, 201);
+  const createdUnset = (await createUnsetRes.json()) as { race: Race };
+  assert.equal(createdUnset.race.sport, undefined);
+  assert.equal(createdUnset.race.discipline, undefined);
+  assert.equal("sport" in createdUnset.race, false);
+  assert.equal("discipline" in createdUnset.race, false);
+
+  // 2. POST /api/race rejects invalid sport/discipline and accepts explicit canonical & custom values
+  for (const badBody of [
+    { name: "Bad", date: "2026-12-20", orgId: orgA.id, sport: "" },
+    { name: "Bad", date: "2026-12-20", orgId: orgA.id, sport: "   " },
+    { name: "Bad", date: "2026-12-20", orgId: orgA.id, sport: "x".repeat(65) },
+    { name: "Bad", date: "2026-12-20", orgId: orgA.id, discipline: 123 },
+    { name: "Bad", date: "2026-12-20", orgId: orgA.id, discipline: "y".repeat(65) },
+  ]) {
+    const badRes = await app.request("https://nanotime.app/api/race", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify(badBody),
+    });
+    assert.equal(badRes.status, 400);
+  }
+
+  const createCanonicalRes = await app.request("https://nanotime.app/api/race", {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      name: "Explicit Langrenn Race",
+      date: "2026-12-20",
+      orgId: orgA.id,
+      sport: "  Langrenn  ",
+      discipline: "  Classical  ",
+    }),
+  });
+  assert.equal(createCanonicalRes.status, 201);
+  const createdCanonical = (await createCanonicalRes.json()) as { race: Race };
+  assert.equal(createdCanonical.race.sport, "Langrenn");
+  assert.equal(createdCanonical.race.discipline, "Classical");
+
+  const createCustomRes = await app.request("https://nanotime.app/api/race", {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      name: "Custom Biathlon Race",
+      date: "2026-12-20",
+      orgId: orgA.id,
+      sport: "  Skiskyting  ",
+      discipline: "  Sprint  ",
+    }),
+  });
+  assert.equal(createCustomRes.status, 201);
+  const createdCustom = (await createCustomRes.json()) as { race: Race };
+  assert.equal(createdCustom.race.sport, "Skiskyting");
+  assert.equal(createdCustom.race.discipline, "Sprint");
+
+  // 3. PATCH /api/race/:id validates, persists, updates R2 meta.json, preserves notifier hook, and supports null clear
+  for (const badPatch of [
+    { sport: "" },
+    { sport: "   " },
+    { sport: 42 },
+    { sport: "a".repeat(65) },
+    { discipline: "" },
+    { discipline: false },
+    { discipline: "b".repeat(65) },
+  ]) {
+    const badRes = await app.request(
+      `https://nanotime.app/api/race/${createdUnset.race.id}`,
+      {
+        method: "PATCH",
+        headers: jsonHeaders,
+        body: JSON.stringify(badPatch),
+      },
+    );
+    assert.equal(badRes.status, 400);
+  }
+
+  // Publishing unset race omits sport & discipline in R2 meta.json, GET, and list
+  const pubUnsetRes = await app.request(
+    `https://nanotime.app/api/race/${createdUnset.race.id}`,
+    {
+      method: "PATCH",
+      headers: jsonHeaders,
+      body: JSON.stringify({ public: true }),
+    },
+  );
+  assert.equal(pubUnsetRes.status, 200);
+  const pubUnsetJson = (await pubUnsetRes.json()) as { race: Race };
+  assert.equal(pubUnsetJson.race.sport, undefined);
+  assert.equal(pubUnsetJson.race.discipline, undefined);
+  assert.equal("sport" in pubUnsetJson.race, false);
+  assert.equal("discipline" in pubUnsetJson.race, false);
+
+  const metaUnset = JSON.parse(
+    r2Writes.get(`v0/race/${createdUnset.race.id}/meta.json`)!,
+  ) as { race: Race };
+  assert.equal(metaUnset.race.sport, undefined);
+  assert.equal(metaUnset.race.discipline, undefined);
+  assert.equal("sport" in metaUnset.race, false);
+  assert.equal("discipline" in metaUnset.race, false);
+
+  const patchCustomRes = await app.request(
+    `https://nanotime.app/api/race/${createdUnset.race.id}`,
+    {
+      method: "PATCH",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        sport: "  Rulleski  ",
+        discipline: "  Freestyle  ",
+      }),
+    },
+  );
+  assert.equal(patchCustomRes.status, 200);
+  const patchedCustom = (await patchCustomRes.json()) as { race: Race };
+  assert.equal(patchedCustom.race.sport, "Rulleski");
+  assert.equal(patchedCustom.race.discipline, "Freestyle");
+  assert.equal(notifications.at(-1)?.type, "meta");
+  assert.equal(notifications.at(-1)?.reason, "setup");
+
+  const metaObj = JSON.parse(
+    r2Writes.get(`v0/race/${createdUnset.race.id}/meta.json`)!,
+  ) as { race: Race };
+  assert.equal(metaObj.race.sport, "Rulleski");
+  assert.equal(metaObj.race.discipline, "Freestyle");
+
+  const getRes = await app.request(
+    `https://nanotime.app/api/race/${createdUnset.race.id}`,
+  );
+  assert.equal(getRes.status, 200);
+  const getJson = (await getRes.json()) as { race: Race };
+  assert.equal(getJson.race.sport, "Rulleski");
+  assert.equal(getJson.race.discipline, "Freestyle");
+
+  const listRes = await app.request("https://nanotime.app/api/race/list");
+  assert.equal(listRes.status, 200);
+  const listed = (await listRes.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Race);
+  const listedRace = listed.find((r) => r.id === createdUnset.race.id);
+  assert.equal(listedRace?.sport, "Rulleski");
+  assert.equal(listedRace?.discipline, "Freestyle");
+
+  // RFC 7396 null deletes stored fields and omits them from API response, GET, and R2 meta.json
+  const resetRes = await app.request(
+    `https://nanotime.app/api/race/${createdUnset.race.id}`,
+    {
+      method: "PATCH",
+      headers: jsonHeaders,
+      body: JSON.stringify({ sport: null, discipline: null }),
+    },
+  );
+  assert.equal(resetRes.status, 200);
+  const resetJson = (await resetRes.json()) as { race: Race };
+  assert.equal(resetJson.race.sport, undefined);
+  assert.equal(resetJson.race.discipline, undefined);
+  assert.equal("sport" in resetJson.race, false);
+  assert.equal("discipline" in resetJson.race, false);
+
+  const storedReset = await storage.getRace(createdUnset.race.id);
+  assert.equal(storedReset?.sport, undefined);
+  assert.equal(storedReset?.discipline, undefined);
+
+  const metaReset = JSON.parse(
+    r2Writes.get(`v0/race/${createdUnset.race.id}/meta.json`)!,
+  ) as { race: Race };
+  assert.equal(metaReset.race.sport, undefined);
+  assert.equal(metaReset.race.discipline, undefined);
+  assert.equal("sport" in metaReset.race, false);
+  assert.equal("discipline" in metaReset.race, false);
+
+  const getAfterResetRes = await app.request(
+    `https://nanotime.app/api/race/${createdUnset.race.id}`,
+  );
+  assert.equal(getAfterResetRes.status, 200);
+  const getAfterResetJson = (await getAfterResetRes.json()) as { race: Race };
+  assert.equal(getAfterResetJson.race.sport, undefined);
+  assert.equal(getAfterResetJson.race.discipline, undefined);
+  assert.equal("sport" in getAfterResetJson.race, false);
+  assert.equal("discipline" in getAfterResetJson.race, false);
+});

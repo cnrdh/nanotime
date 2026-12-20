@@ -13,6 +13,7 @@ import {
 } from "./auth.ts";
 import { invalidateDualChunkCache } from "./signal_chunks_handler.ts";
 import type { RaceTimingLock } from "./race_timing_lock.ts";
+import type { RaceLiveNotifier } from "../durable_objects/nanotime_race.ts";
 
 const checkPollSecret = (c: Context, pollSecret?: string): "valid" | "invalid" | "absent" => {
   const authHeader = c.req.header("authorization") ?? "";
@@ -40,6 +41,7 @@ export const createRaceSyncHandler = (
   r2?: R2BucketLike,
   transport?: EmitTransport,
   withRaceLock: RaceTimingLock = (_raceId, work) => work(),
+  notifier?: RaceLiveNotifier,
 ) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
@@ -85,6 +87,7 @@ export const createRaceSyncHandler = (
         forcePublishAll,
         transport,
         maxPages: 1,
+        notifier,
       }));
     invalidateDualChunkCache(storage, resolvedRace.id);
     return c.json({

@@ -21,8 +21,13 @@ import {
 } from "../storage/r2_snapshots.ts";
 import {
   appendLiveSignalChunk,
+  buildRaceDualChunks,
   getRaceLifecycleStatus,
 } from "../storage/signal_chunks.ts";
+import {
+  type RaceLiveNotifier,
+  safeNotify,
+} from "../durable_objects/nanotime_race.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import { getPairedIdealAthleteIds } from "../timing/ideal.ts";
 import {
@@ -34,7 +39,7 @@ import {
   SIGNAL_EVENT_VERSION,
   type TimeSignalTag,
 } from "../timing/signal_event.ts";
-import type { Race, Starter } from "../types.ts";
+import type { Race, SignalChunk, Starter } from "../types.ts";
 import {
   assertSameOriginMutation,
   type AuthConfig,
@@ -175,6 +180,7 @@ export const createAddRaceAthletesHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
+  notifier?: RaceLiveNotifier,
 ) => {
   return async (c: Context) => {
     const auth = await authorizeRaceMutation(c, storage, authConfig, true);
@@ -241,12 +247,22 @@ export const createAddRaceAthletesHandler = (
     if (created.length > 0) {
       await storage.saveRaceAthletes(raceId, created);
 
-      if (r2 && isRacePublic(race)) {
+      const racePublic = isRacePublic(race);
+      if (r2 && racePublic) {
         await publishRaceSnapshots(race, storage, r2, {
           only: ["meta", "startlist", "times", "live"],
           persistManifest: false,
         });
       }
+
+      await safeNotify(notifier, {
+        type: "meta",
+        raceId,
+        audience: racePublic ? "public" : "operator",
+        status: getRaceLifecycleStatus(race),
+        public: racePublic,
+        reason: "startlist",
+      });
     }
 
     return c.json(
@@ -284,6 +300,7 @@ export const createPatchRaceAthleteHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
+  notifier?: RaceLiveNotifier,
 ) => {
   return async (c: Context) => {
     const auth = await authorizeRaceMutation(c, storage, authConfig, true);
@@ -530,7 +547,7 @@ export const createPatchRaceAthleteHandler = (
 
     let pairedBefore: Set<string> | null = null;
     if (
-      r2 &&
+      (r2 || notifier) &&
       isRacePublic(race) &&
       race.competition === "ideal" &&
       (hasTags || hasPrimaryTag || hasTag2)
@@ -546,6 +563,7 @@ export const createPatchRaceAthleteHandler = (
     await storage.saveRaceAthlete(raceId, updated);
 
     let tagEvent: TimeSignalTag | undefined;
+    let appendedTagChunk: SignalChunk | null = null;
     let rebuildIdealSignalChunks = false;
     if (hasTags || hasPrimaryTag || hasTag2) {
       const effectiveSet = new Set(effectiveTags);
@@ -571,7 +589,7 @@ export const createPatchRaceAthleteHandler = (
         };
         await storage.saveRaceEvent(raceId, tagEvent);
         invalidateDualChunkCache(storage, raceId);
-        if (r2 && isRacePublic(race)) {
+        if ((r2 || notifier) && isRacePublic(race)) {
           if (race.competition === "ideal") {
             const reducedAfter = await reduceRaceStateFromStorage(
               race,
@@ -594,8 +612,8 @@ export const createPatchRaceAthleteHandler = (
             ) {
               rebuildIdealSignalChunks = true;
             }
-          } else {
-            await appendLiveSignalChunk(
+          } else if (r2) {
+            appendedTagChunk = await appendLiveSignalChunk(
               race,
               { events: [tagEvent] },
               storage,
@@ -606,12 +624,126 @@ export const createPatchRaceAthleteHandler = (
       }
     }
 
-    if (r2 && isRacePublic(race)) {
-      await publishRaceSnapshots(race, storage, r2, {
+    const racePublic = isRacePublic(race);
+    let publishedSignalChunks: SignalChunk[] | undefined;
+    if (r2 && racePublic) {
+      const snap = await publishRaceSnapshots(race, storage, r2, {
         only: rebuildIdealSignalChunks
           ? ["signal", "meta", "startlist", "times", "live"]
           : ["meta", "startlist", "times", "live"],
         persistManifest: rebuildIdealSignalChunks,
+      });
+      publishedSignalChunks = snap.signalChunks;
+    }
+
+    if (notifier) {
+      const status = getRaceLifecycleStatus(race);
+      if (tagEvent) {
+        if (race.competition === "ideal") {
+          if (racePublic && rebuildIdealSignalChunks) {
+            let pubChunks = publishedSignalChunks ?? [];
+            if (!r2) {
+              const builtPub = await buildRaceDualChunks(
+                race,
+                storage,
+                undefined,
+                "nte0",
+                "public",
+              );
+              pubChunks = builtPub.map((b) => ({
+                seq: b.seq,
+                name: b.signalName,
+                lines: b.lines,
+                ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+                ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+                ...(b.rawName ? { raw: b.rawName } : {}),
+              }));
+            }
+            if (pubChunks.length > 0) {
+              await safeNotify(notifier, {
+                type: "chunks",
+                raceId,
+                audience: "public",
+                chunks: pubChunks,
+                latestSeq: pubChunks[pubChunks.length - 1].seq,
+                status,
+                public: true,
+              });
+            }
+          }
+          const builtOp = await buildRaceDualChunks(
+            race,
+            storage,
+            undefined,
+            "nte0",
+            "operator",
+          );
+          const opChunks: SignalChunk[] = builtOp.map((b) => ({
+            seq: b.seq,
+            name: b.signalName,
+            lines: b.lines,
+            ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+            ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+            ...(b.rawName ? { raw: b.rawName } : {}),
+          }));
+          if (opChunks.length > 0) {
+            await safeNotify(notifier, {
+              type: "chunks",
+              raceId,
+              audience: "operator",
+              chunks: opChunks,
+              latestSeq: opChunks[opChunks.length - 1].seq,
+              status,
+              public: racePublic,
+            });
+          }
+        } else if (racePublic && appendedTagChunk) {
+          await safeNotify(notifier, {
+            type: "chunks",
+            raceId,
+            audience: "public",
+            chunks: [appendedTagChunk],
+            latestSeq: appendedTagChunk.seq,
+            status,
+            public: true,
+          });
+        } else if (!r2 || !racePublic) {
+          const built = await buildRaceDualChunks(
+            race,
+            storage,
+            undefined,
+            "nte0",
+            "public",
+          );
+          const chunks: SignalChunk[] = built.map((b) => ({
+            seq: b.seq,
+            name: b.signalName,
+            lines: b.lines,
+            ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+            ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+            ...(b.rawName ? { raw: b.rawName } : {}),
+          }));
+          if (chunks.length > 0) {
+            await safeNotify(notifier, {
+              type: "chunks",
+              raceId,
+              audience: racePublic ? "public" : "operator",
+              chunks,
+              latestSeq: chunks[chunks.length - 1].seq,
+              status,
+              public: racePublic,
+            });
+          }
+        }
+      }
+
+      await safeNotify(notifier, {
+        type: "meta",
+        raceId,
+        audience: racePublic ? "public" : "operator",
+        status,
+        public: racePublic,
+        reason: "startlist",
       });
     }
 
@@ -627,6 +759,7 @@ export const createDeleteRaceAthleteHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
+  notifier?: RaceLiveNotifier,
 ) => {
   return async (c: Context) => {
     const auth = await authorizeRaceMutation(c, storage, authConfig, false);
@@ -643,12 +776,22 @@ export const createDeleteRaceAthleteHandler = (
       return c.json({ error: "Athlete not found" }, 404);
     }
 
-    if (r2 && isRacePublic(race)) {
+    const racePublic = isRacePublic(race);
+    if (r2 && racePublic) {
       await publishRaceSnapshots(race, storage, r2, {
         only: ["startlist", "times", "live"],
         persistManifest: false,
       });
     }
+
+    await safeNotify(notifier, {
+      type: "meta",
+      raceId,
+      audience: racePublic ? "public" : "operator",
+      status: getRaceLifecycleStatus(race),
+      public: racePublic,
+      reason: "startlist",
+    });
 
     return c.json({ ok: true, deletedId: athleteId });
   };

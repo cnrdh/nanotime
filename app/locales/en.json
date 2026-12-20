@@ -290,6 +290,16 @@
     "noOperatorsAssigned": "No operators assigned",
     "createRace": "New race"
   },
+  "race": {
+    "sport": "Sport",
+    "discipline": "Discipline",
+    "sport.langrenn": "Cross-country",
+    "discipline.classical": "Classical",
+    "discipline.freestyle": "Freestyle",
+    "discipline.skiathlon": "Skiathlon",
+    "discipline.sprint": "Sprint",
+    "discipline.relay": "Relay"
+  },
   "raceNew": {
     "title": "New race",
     "subtitle": "Start with the essentials. You can configure classes, stations, and start list next.",

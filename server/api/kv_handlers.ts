@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { StorageBackend } from "../storage/types.ts";
+import { withNormalizedRaceClassification } from "../types.ts";
 import {
   assertCanViewRace,
   type AuthConfig,
@@ -19,7 +20,9 @@ export const createRaceGetHandler = (
       authConfig,
       storage,
     );
-    return c.json({ race });
+    return c.json({
+      race: withNormalizedRaceClassification(race),
+    });
   };
 };
 
@@ -42,7 +45,9 @@ export const createGetXIdHandler = (storage: StorageBackend) => {
     if (entity === "race") {
       const race = await storage.getRace(id);
       if (!race) throw new HTTPException(404, { message: "Not found" });
-      return c.json({ race });
+      return c.json({
+        race: withNormalizedRaceClassification(race),
+      });
     }
     if (entity === "org") {
       const org = await storage.getOrg(id);

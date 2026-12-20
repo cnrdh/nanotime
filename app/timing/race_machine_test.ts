@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { InMemoryStorage } from "../../server/storage/memory.ts";
 import { buildRaceTimesNdjson } from "../../server/storage/r2_snapshots.ts";
 import { buildRaceDualChunks } from "../../server/storage/signal_chunks.ts";
+import { encodeSignalFrame } from "../../server/timing/signal_binary.ts";
 import type { Race, Starter } from "../../server/types.ts";
+import { wsApiUrl } from "../helpers/t0api.ts";
 import {
   classifyDebugEvent,
   meetsLogLevel,
@@ -1148,5 +1150,1120 @@ describe("RaceStateMachine Ideal-time grouping, diagnostics & resetAndRefresh", 
     assert.equal(opDiag.pairedCount, 1);
     assert.equal(opDiag.unpairedRun1.length, 1);
     assert.equal(opDiag.unpairedRun1[0].tag, "33");
+  });
+});
+
+class MockRaceWebSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+
+  readonly url: string;
+  readyState = MockRaceWebSocket.CONNECTING;
+  sent: string[] = [];
+  closeCalls: Array<{ code?: number; reason?: string }> = [];
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  onclose: ((ev: CloseEvent) => void) | null = null;
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  send(data: string): void {
+    this.sent.push(String(data));
+  }
+
+  close(code = 1000, reason = ""): void {
+    this.closeCalls.push({ code, reason });
+    this.readyState = MockRaceWebSocket.CLOSED;
+  }
+
+  emitOpen(): void {
+    this.readyState = MockRaceWebSocket.OPEN;
+    this.onopen?.({ type: "open" } as Event);
+  }
+
+  emitMessage(data: unknown): void {
+    const payload = typeof data === "string" ? data : JSON.stringify(data);
+    this.onmessage?.({ data: payload } as MessageEvent);
+  }
+
+  emitError(): void {
+    this.onerror?.({ type: "error" } as Event);
+  }
+
+  emitClose(code = 1006, reason = "", wasClean = false): void {
+    this.readyState = MockRaceWebSocket.CLOSED;
+    this.onclose?.({ code, reason, wasClean } as CloseEvent);
+  }
+}
+
+const flushMicrotasks = async (rounds = 4): Promise<void> => {
+  for (let i = 0; i < rounds; i++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+};
+
+const makeLiveRaceWindow = (
+  race: Race,
+  offsetFromMinutes = -30,
+  offsetUntilMinutes = 120,
+): Race => {
+  const now = Temporal.Now.instant();
+  return {
+    ...race,
+    active: {
+      from: now.add({ minutes: offsetFromMinutes }).toZonedDateTimeISO("Europe/Oslo"),
+      until: now.add({ minutes: offsetUntilMinutes }).toZonedDateTimeISO("Europe/Oslo"),
+      timeZone: "Europe/Oslo",
+    },
+  };
+};
+
+describe("RaceStateMachine WebSocket subscription & fallback (M3)", () => {
+  it("wsApiUrl maps http->ws and https->wss for T0ApiBase and window.location.origin", () => {
+    const origWindow = (globalThis as { window?: unknown }).window;
+    try {
+      (globalThis as { window?: unknown }).window = {
+        location: { origin: "https://nanotime.app" },
+      };
+      assert.equal(
+        wsApiUrl("/race/test-1/ws"),
+        "wss://nanotime.app/api/race/test-1/ws",
+      );
+      assert.equal(
+        wsApiUrl("/api/race/test-1/ws"),
+        "wss://nanotime.app/api/race/test-1/ws",
+      );
+
+      (globalThis as { window?: unknown }).window = {
+        location: { origin: "http://localhost:5173" },
+      };
+      assert.equal(
+        wsApiUrl("/race/test-1/ws"),
+        "ws://localhost:5173/api/race/test-1/ws",
+      );
+    } finally {
+      if (origWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = origWindow;
+      }
+    }
+  });
+
+  it("subscribes via WS for upcoming/live, opens no WS for completed, and catches up on hello", async () => {
+    // 1. Completed race hydrates from R2 signalChunks without opening WS
+    const completedRace: Race = {
+      ...makeLiveRaceWindow(makeRace(), -180, -60),
+      signalChunks: [{ seq: 1, name: "000001-done.nte0", lines: 1 }],
+    };
+    const completedMachine = new RaceStateMachine(completedRace, makeStarters());
+    const completedSockets: MockRaceWebSocket[] = [];
+    const doneBytes = encodeSignalFrame([
+      {
+        v: 1,
+        op: "pass",
+        id: "done-1",
+        ns: zdtNs("2026-12-12T11:20:00.000+01:00[Europe/Oslo]"),
+        src: "emit",
+        timer: "876200564",
+        tag: "4383071",
+      },
+    ]);
+    completedMachine.start({
+      fetchChunkManifest: async () => {
+        throw new Error("Should not call /chunks when R2 completed shortcut applies");
+      },
+      fetchSignalChunk: async () => doneBytes,
+      createWebSocket: (url) => {
+        const ws = new MockRaceWebSocket(url);
+        completedSockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+    await flushMicrotasks();
+    assert.equal(completedMachine.phase, "completed");
+    assert.equal(completedMachine.hydrated, true);
+    assert.equal(completedSockets.length, 0);
+    completedMachine.stop();
+
+    // 2. Live race opens WS and catches up when hello.latestSeq > lastChunkSeq
+    const liveRace = makeLiveRaceWindow(makeRace());
+    const liveMachine = new RaceStateMachine(liveRace, makeStarters());
+    const sockets: MockRaceWebSocket[] = [];
+    let manifestCalls = 0;
+    const catchupBytes = encodeSignalFrame([
+      {
+        v: 1,
+        op: "pass",
+        id: "live-1",
+        ns: zdtNs("2026-12-12T11:16:30.000+01:00[Europe/Oslo]"),
+        src: "emit",
+        timer: "876300011",
+        tag: "4383071",
+      },
+    ]);
+    liveMachine.start({
+      fetchChunkManifest: async (_id, afterSeq) => {
+        manifestCalls++;
+        if (manifestCalls === 1) {
+          assert.equal(afterSeq, 0);
+          return { raceId: liveRace.id, status: "live", chunks: [] };
+        }
+        assert.equal(afterSeq, 0);
+        return {
+          raceId: liveRace.id,
+          status: "live",
+          chunks: [{ seq: 1, name: "000001-catchup.nte0", lines: 1 }],
+        };
+      },
+      fetchSignalChunk: async () => catchupBytes,
+      createWebSocket: (url) => {
+        const ws = new MockRaceWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+    await flushMicrotasks();
+    assert.equal(sockets.length, 1);
+    assert.match(sockets[0].url, /\/api\/race\/race-c2-test\/ws$/);
+
+    sockets[0].emitOpen();
+    sockets[0].emitMessage({
+      type: "hello",
+      raceId: liveRace.id,
+      status: "live",
+      public: true,
+      latestSeq: 1,
+    });
+    await flushMicrotasks();
+    assert.equal(manifestCalls, 2);
+    assert.equal(liveMachine.lastChunkSeq, 1);
+    assert.equal(liveMachine.connected, true);
+    assert.equal(liveMachine.events.length, 1);
+    liveMachine.stop();
+  });
+
+  it("deduplicates by #seenChunkNames, reloads rebuilt chunks at same seq via fetchSignalChunk, and recovers sequence gaps", async () => {
+    const race = makeLiveRaceWindow(makeRace());
+    const machine = new RaceStateMachine(race, makeStarters());
+    const sockets: MockRaceWebSocket[] = [];
+    const fetchedChunks: string[] = [];
+    const manifestAfters: number[] = [];
+
+    const chunk1Bytes = encodeSignalFrame([
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-c1",
+        ns: zdtNs("2026-12-12T11:15:00.000+01:00[Europe/Oslo]"),
+        src: "emit",
+        timer: "876300011",
+        tag: "4383071",
+      },
+    ]);
+    const chunk1RebuiltBytes = encodeSignalFrame([
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-c1",
+        ns: zdtNs("2026-12-12T11:15:00.000+01:00[Europe/Oslo]"),
+        src: "emit",
+        timer: "876300011",
+        tag: "4383071",
+      },
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-c1-rebuilt",
+        ns: zdtNs("2026-12-12T11:25:00.000+01:00[Europe/Oslo]"),
+        src: "emit",
+        timer: "876200564",
+        tag: "4383071",
+      },
+    ]);
+    const chunk2Bytes = encodeSignalFrame([
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-c2-gap",
+        ns: zdtNs("2026-12-12T11:18:00.000+01:00[Europe/Oslo]"),
+        src: "emit",
+        timer: "876300011",
+        tag: "4000002",
+      },
+    ]);
+    const chunk3Bytes = encodeSignalFrame([
+      {
+        v: 1,
+        op: "pass",
+        id: "ev-c3",
+        ns: zdtNs("2026-12-12T11:24:00.000+01:00[Europe/Oslo]"),
+        src: "emit",
+        timer: "876200564",
+        tag: "4000002",
+      },
+    ]);
+
+    const chunkMap = new Map<string, Uint8Array>([
+      ["000001-aaaa.nte0", chunk1Bytes],
+      ["000001-bbbb.nte0", chunk1RebuiltBytes],
+      ["000002-cccc.nte0", chunk2Bytes],
+      ["000003-dddd.nte0", chunk3Bytes],
+    ]);
+
+    machine.start({
+      fetchChunkManifest: async (_id, afterSeq) => {
+        manifestAfters.push(afterSeq);
+        if (afterSeq === 0) {
+          return { raceId: race.id, status: "live", chunks: [] };
+        }
+        return {
+          raceId: race.id,
+          status: "live",
+          chunks: [
+            { seq: 2, name: "000002-cccc.nte0", lines: 1 },
+            { seq: 3, name: "000003-dddd.nte0", lines: 1 },
+          ],
+        };
+      },
+      fetchSignalChunk: async (_id, name) => {
+        fetchedChunks.push(name);
+        return chunkMap.get(name) ?? null;
+      },
+      createWebSocket: (url) => {
+        const ws = new MockRaceWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+    await flushMicrotasks();
+    sockets[0].emitOpen();
+    sockets[0].emitMessage({
+      type: "hello",
+      raceId: race.id,
+      status: "live",
+      public: true,
+      latestSeq: 0,
+    });
+    await flushMicrotasks();
+
+    // 1. Deliver seq 1
+    sockets[0].emitMessage({
+      type: "chunks",
+      raceId: race.id,
+      audience: "public",
+      chunks: [{ seq: 1, name: "000001-aaaa.nte0", lines: 1 }],
+      latestSeq: 1,
+    });
+    await flushMicrotasks();
+    assert.equal(machine.lastChunkSeq, 1);
+    assert.equal(fetchedChunks.length, 1);
+    assert.equal(machine.getAthleteResult("ath-1")?.finish, null);
+
+    // 2. Duplicate delivery of same name is ignored
+    sockets[0].emitMessage({
+      type: "chunks",
+      raceId: race.id,
+      audience: "public",
+      chunks: [{ seq: 1, name: "000001-aaaa.nte0", lines: 1 }],
+      latestSeq: 1,
+    });
+    await flushMicrotasks();
+    assert.equal(fetchedChunks.length, 1);
+
+    // 3. Rebuilt chunk at SAME seq=1 with new SHA-256 name is NOT dropped!
+    sockets[0].emitMessage({
+      type: "chunks",
+      raceId: race.id,
+      audience: "public",
+      chunks: [{ seq: 1, name: "000001-bbbb.nte0", lines: 2 }],
+      latestSeq: 1,
+    });
+    await flushMicrotasks();
+    assert.deepEqual(fetchedChunks, ["000001-aaaa.nte0", "000001-bbbb.nte0"]);
+    assert.ok(machine.getAthleteResult("ath-1")?.finish);
+
+    // 4. Gap: receive seq=3 while lastChunkSeq=1 -> triggers syncOnce(?after=1)
+    sockets[0].emitMessage({
+      type: "chunks",
+      raceId: race.id,
+      audience: "public",
+      chunks: [{ seq: 3, name: "000003-dddd.nte0", lines: 1 }],
+      latestSeq: 3,
+    });
+    await flushMicrotasks();
+    assert.deepEqual(manifestAfters, [0, 1]);
+    assert.equal(machine.lastChunkSeq, 3);
+    assert.equal(
+      fetchedChunks.filter((n) => n === "000003-dddd.nte0").length,
+      1,
+    );
+    assert.ok(fetchedChunks.includes("000002-cccc.nte0"));
+    machine.stop();
+  });
+
+  it("handles WS meta updates (race sport/discipline/venue/active & starters) and completed lifecycle without reconnecting", async () => {
+    const race = makeLiveRaceWindow(makeRace());
+    const machine = new RaceStateMachine(race, makeStarters());
+    const sockets: MockRaceWebSocket[] = [];
+    let currentRace: Race = { ...race };
+    let currentStarters: Starter[] = makeStarters();
+    let manifestCalls = 0;
+
+    const finalBytes = encodeSignalFrame([
+      {
+        v: 1,
+        op: "pass",
+        id: "final-1",
+        ns: zdtNs("2026-12-12T11:25:00.000+01:00[Europe/Oslo]"),
+        src: "emit",
+        timer: "876200564",
+        tag: "4383071",
+      },
+    ]);
+
+    machine.start({
+      fetchChunkManifest: async () => {
+        manifestCalls++;
+        return { raceId: race.id, status: "live", chunks: [] };
+      },
+      fetchSignalChunk: async () => finalBytes,
+      fetchRaceMeta: async () => currentRace,
+      fetchStartlist: async () => currentStarters,
+      createWebSocket: (url) => {
+        const ws = new MockRaceWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+    await flushMicrotasks();
+    sockets[0].emitOpen();
+    sockets[0].emitMessage({
+      type: "hello",
+      raceId: race.id,
+      status: "live",
+      public: true,
+      latestSeq: 0,
+    });
+    await flushMicrotasks();
+    assert.equal(manifestCalls, 1);
+
+    // 1. Metadata & startlist update via WS "meta"
+    currentRace = {
+      ...race,
+      sport: "Skiskyting",
+      discipline: "Sprint",
+      where: { venue: { name: "Kvaløya Arena" } } as Race["where"],
+    };
+    currentStarters = [
+      ...makeStarters(),
+      {
+        id: "ath-4",
+        bib: 18,
+        gn: "Per",
+        fn: "Skier",
+        gender: "M",
+        cat: "G 16 år",
+        group: "5 km",
+        club: "Tromsø",
+        tags: ["4000099"],
+        startplanned: "11:09:00",
+      },
+    ];
+    sockets[0].emitMessage({
+      type: "meta",
+      raceId: race.id,
+      audience: "public",
+      status: "live",
+      public: true,
+      reason: "setup",
+    });
+    await flushMicrotasks();
+    assert.equal(machine.race.sport, "Skiskyting");
+    assert.equal(machine.race.discipline, "Sprint");
+    assert.equal(machine.race.where?.venue?.name, "Kvaløya Arena");
+    assert.equal(machine.getAthletes().length, 4);
+    assert.equal(sockets.length, 1);
+    assert.equal(sockets[0].closeCalls.length, 0);
+
+    // 2. Completion via WS "meta" -> closes WS(1000), hydrates R2 meta.json chunks, never reconnects
+    currentRace = {
+      ...makeLiveRaceWindow(currentRace, -180, -30),
+      signalChunks: [{ seq: 1, name: "000001-final.nte0", lines: 1 }],
+    };
+    sockets[0].emitMessage({
+      type: "meta",
+      raceId: race.id,
+      audience: "public",
+      status: "completed",
+      public: true,
+      reason: "lifecycle",
+    });
+    await flushMicrotasks();
+    assert.equal(machine.phase, "completed");
+    assert.equal(machine.hydrated, true);
+    assert.equal(sockets[0].closeCalls.length, 1);
+    assert.equal(sockets[0].closeCalls[0].code, 1000);
+    assert.ok(machine.getAthleteResult("ath-1")?.finish);
+    assert.equal(sockets.length, 1);
+    assert.equal(manifestCalls, 1); // hydrated directly from R2 meta.json signalChunks
+    machine.stop();
+  });
+
+  it("runs 30s idle ping and transitions to completed when active.until elapses without server mutation", async (t) => {
+    Reflect.apply(t.mock.timers.enable, t.mock.timers, [
+      { apis: ["setTimeout", "setInterval"] },
+    ]);
+    const race = makeLiveRaceWindow(makeRace(), -30, 60);
+    const machine = new RaceStateMachine(race, makeStarters());
+    const sockets: MockRaceWebSocket[] = [];
+    let finalMetaCalls = 0;
+
+    const finalBytes = encodeSignalFrame([
+      {
+        v: 1,
+        op: "pass",
+        id: "idle-fin-1",
+        ns: zdtNs("2026-12-12T11:25:00.000+01:00[Europe/Oslo]"),
+        src: "emit",
+        timer: "876200564",
+        tag: "4383071",
+      },
+    ]);
+
+    machine.start({
+      fetchChunkManifest: async () => ({ raceId: race.id, status: "live", chunks: [] }),
+      fetchSignalChunk: async () => finalBytes,
+      fetchRaceMeta: async () => {
+        finalMetaCalls++;
+        return {
+          ...makeLiveRaceWindow(race, -180, -1),
+          signalChunks: [{ seq: 1, name: "000001-idlefin.nte0", lines: 1 }],
+        };
+      },
+      createWebSocket: (url) => {
+        const ws = new MockRaceWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+    await flushMicrotasks();
+    sockets[0].emitOpen();
+    sockets[0].emitMessage({
+      type: "hello",
+      raceId: race.id,
+      status: "live",
+      public: true,
+      latestSeq: 0,
+    });
+    await flushMicrotasks();
+
+    // First 30_000 ms idle tick sends raw "ping"; "pong" is ignored cleanly
+    t.mock.timers.tick(30_000);
+    await flushMicrotasks();
+    assert.deepEqual(sockets[0].sent, ["ping"]);
+    sockets[0].emitMessage("pong");
+    assert.equal(machine.phase, "live");
+
+    // Simulate active.until elapsing in place (time-driven completion)
+    const past = Temporal.Now.instant().subtract({ minutes: 5 }).toZonedDateTimeISO("Europe/Oslo");
+    machine.race.active.until = past;
+
+    t.mock.timers.tick(30_000);
+    await flushMicrotasks();
+    assert.equal(machine.phase, "completed");
+    assert.equal(finalMetaCalls, 1);
+    assert.equal(sockets[0].closeCalls[0].code, 1000);
+    assert.ok(machine.getAthleteResult("ath-1")?.finish);
+    assert.equal(sockets.length, 1);
+    machine.stop();
+  });
+
+  it("suspends WS on visibilitychange hidden and catches up + re-opens on visible", async () => {
+    const origDocument = (globalThis as { document?: unknown }).document;
+    const listeners = new Map<string, Set<() => void>>();
+    const mockDoc = {
+      hidden: false,
+      addEventListener: (type: string, fn: () => void) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    (globalThis as { document?: unknown }).document = mockDoc;
+
+    try {
+      const race = makeLiveRaceWindow(makeRace());
+      const machine = new RaceStateMachine(race, makeStarters());
+      const sockets: MockRaceWebSocket[] = [];
+      let manifestCalls = 0;
+
+      machine.start({
+        fetchChunkManifest: async () => {
+          manifestCalls++;
+          return { raceId: race.id, status: "live", chunks: [] };
+        },
+        createWebSocket: (url) => {
+          const ws = new MockRaceWebSocket(url);
+          sockets.push(ws);
+          return ws as unknown as WebSocket;
+        },
+      });
+      await flushMicrotasks();
+      assert.equal(sockets.length, 1);
+      assert.equal(manifestCalls, 1);
+      sockets[0].emitOpen();
+
+      // Hide tab -> closes WS cleanly (1000, "hidden")
+      mockDoc.hidden = true;
+      for (const fn of listeners.get("visibilitychange") ?? []) fn();
+      await flushMicrotasks();
+      assert.equal(sockets[0].closeCalls.length, 1);
+      assert.deepEqual(sockets[0].closeCalls[0], { code: 1000, reason: "hidden" });
+
+      // Show tab -> runs catch-up syncOnce() and re-opens WS
+      mockDoc.hidden = false;
+      for (const fn of listeners.get("visibilitychange") ?? []) fn();
+      await flushMicrotasks();
+      assert.equal(manifestCalls, 2);
+      assert.equal(sockets.length, 2);
+      machine.stop();
+    } finally {
+      if (origDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = origDocument;
+      }
+    }
+  });
+
+  it("resets WS failure/fallback flags and re-upgrades WS on resetAndRefresh after auth load", async (t) => {
+    Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
+    const race = makeLiveRaceWindow(makeRace());
+    const machine = new RaceStateMachine(race, makeStarters());
+    const sockets: MockRaceWebSocket[] = [];
+    let allowWs = false;
+
+    const publicFetchers: RaceMachineFetchers = {
+      fetchChunkManifest: async () => null, // pre-auth 404 on private race
+      createWebSocket: (url) => {
+        const ws = new MockRaceWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    };
+
+    try {
+      machine.start(publicFetchers);
+      await flushMicrotasks();
+      assert.equal(sockets.length, 1);
+
+      // Simulate 3 pre-auth WS handshake failures -> switches to polling fallback
+      sockets[0].emitClose(1006, "404");
+      await flushMicrotasks();
+      t.mock.timers.tick(2_000);
+      await flushMicrotasks();
+      assert.equal(sockets.length, 2);
+
+      sockets[1].emitClose(1006, "404");
+      await flushMicrotasks();
+      t.mock.timers.tick(4_000);
+      await flushMicrotasks();
+      assert.equal(sockets.length, 3);
+
+      sockets[2].emitClose(1006, "404");
+      await flushMicrotasks();
+      assert.equal(machine.transportMode, "polling");
+
+      // Now auth resolves -> resetAndRefresh(operatorFetchers) clears fallback and re-opens WS
+      allowWs = true;
+      const opBytes = encodeSignalFrame([
+        {
+          v: 1,
+          op: "pass",
+          id: "op-1",
+          ns: zdtNs("2026-12-12T11:18:00.000+01:00[Europe/Oslo]"),
+          src: "emit",
+          timer: "876300011",
+          tag: "4383071",
+        },
+      ]);
+      const operatorFetchers: RaceMachineFetchers = {
+        preferFreshManifest: true,
+        fetchChunkManifest: async () => ({
+          raceId: race.id,
+          status: "live",
+          chunks: [{ seq: 1, name: "000001-op.nte0", lines: 1 }],
+        }),
+        fetchSignalChunk: async () => opBytes,
+        createWebSocket: (url) => {
+          assert.equal(allowWs, true);
+          const ws = new MockRaceWebSocket(url);
+          sockets.push(ws);
+          return ws as unknown as WebSocket;
+        },
+      };
+
+      const added = await machine.resetAndRefresh(operatorFetchers);
+      assert.equal(added, 1);
+      assert.equal(machine.transportMode, "ws");
+      assert.equal(sockets.length, 4);
+      sockets[3].emitOpen();
+      sockets[3].emitMessage({
+        type: "hello",
+        raceId: race.id,
+        status: "live",
+        public: false,
+        latestSeq: 1,
+      });
+      await flushMicrotasks();
+      assert.equal(machine.connected, true);
+    } finally {
+      machine.stop();
+    }
+  });
+
+  it("handles transient reconnect backoff, missing WebSocket fallback, 501 immediate fallback, 4003 private close, and idempotent stop()", async (t) => {
+    Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
+
+    // 1. Missing WebSocket global -> polling immediately
+    const origWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+    const origWindow = (globalThis as { window?: unknown }).window;
+    try {
+      (globalThis as { WebSocket?: unknown }).WebSocket = undefined;
+      (globalThis as { window?: unknown }).window = { location: { origin: "https://nanotime.app" } };
+      let pollCalls = 0;
+      const mNoWs = new RaceStateMachine(makeLiveRaceWindow(makeRace()), makeStarters());
+      mNoWs.start({
+        fetchChunkManifest: async () => {
+          pollCalls++;
+          return { raceId: mNoWs.race.id, status: "live", chunks: [] };
+        },
+      });
+      await flushMicrotasks();
+      assert.equal(mNoWs.transportMode, "polling");
+      assert.equal(pollCalls, 1);
+      t.mock.timers.tick(3_000);
+      await flushMicrotasks();
+      assert.equal(pollCalls, 2);
+      mNoWs.stop();
+    } finally {
+      (globalThis as { WebSocket?: unknown }).WebSocket = origWebSocket;
+      if (origWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = origWindow;
+      }
+    }
+
+    // 2. Immediate 501 rejection -> switches cleanly to polling without WS retry loop
+    const race = makeLiveRaceWindow(makeRace());
+    const m501 = new RaceStateMachine(race, makeStarters());
+    const s501: MockRaceWebSocket[] = [];
+    let poll501 = 0;
+    m501.start({
+      fetchChunkManifest: async () => {
+        poll501++;
+        return { raceId: race.id, status: "live", chunks: [] };
+      },
+      createWebSocket: (url) => {
+        const ws = new MockRaceWebSocket(url);
+        s501.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+    await flushMicrotasks();
+    assert.equal(s501.length, 1);
+    s501[0].emitClose(1006, "501 WebSocket live stream unavailable");
+    await flushMicrotasks();
+    assert.equal(m501.transportMode, "polling");
+    t.mock.timers.tick(3_000);
+    await flushMicrotasks();
+    assert.equal(s501.length, 1);
+    assert.equal(poll501, 2);
+    m501.stop();
+
+    // 3. Fatal close 4003 (race made private) -> no infinite WS reconnect
+    const m4003 = new RaceStateMachine(race, makeStarters());
+    const s4003: MockRaceWebSocket[] = [];
+    m4003.start({
+      fetchChunkManifest: async () => ({ raceId: race.id, status: "live", chunks: [] }),
+      createWebSocket: (url) => {
+        const ws = new MockRaceWebSocket(url);
+        s4003.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+    await flushMicrotasks();
+    s4003[0].emitOpen();
+    s4003[0].emitClose(4003, "Race is private", true);
+    await flushMicrotasks();
+    assert.equal(m4003.connected, false);
+    assert.equal(m4003.transportMode, "polling");
+    t.mock.timers.tick(60_000);
+    await flushMicrotasks();
+    assert.equal(s4003.length, 1);
+    m4003.stop();
+
+    // 4. Transient disconnect backoff + idempotent stop() detaching WS listeners
+    const mRetry = new RaceStateMachine(race, makeStarters());
+    const sRetry: MockRaceWebSocket[] = [];
+    mRetry.start({
+      fetchChunkManifest: async () => ({ raceId: race.id, status: "live", chunks: [] }),
+      createWebSocket: (url) => {
+        const ws = new MockRaceWebSocket(url);
+        sRetry.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+    await flushMicrotasks();
+    sRetry[0].emitOpen();
+    sRetry[0].emitMessage({
+      type: "hello",
+      raceId: race.id,
+      status: "live",
+      public: true,
+      latestSeq: 0,
+    });
+    await flushMicrotasks();
+    assert.equal(mRetry.connected, true);
+
+    // Drop after opening -> backoff reconnects within 1500ms (1000ms * [0.75..1.25])
+    sRetry[0].emitClose(1006, "network drop");
+    await flushMicrotasks();
+    assert.equal(mRetry.connected, false);
+    t.mock.timers.tick(1_500);
+    await flushMicrotasks();
+    assert.equal(sRetry.length, 2);
+    sRetry[1].emitOpen();
+
+    // Idempotent stop(): detaches listeners, closes once(1000), repeated stop() is no-op
+    mRetry.stop();
+    mRetry.stop();
+    assert.equal(sRetry[1].closeCalls.length, 1);
+    assert.equal(sRetry[1].closeCalls[0].code, 1000);
+    assert.equal(sRetry[1].onclose, null);
+    assert.equal(sRetry[1].onmessage, null);
+    t.mock.timers.tick(60_000);
+    await flushMicrotasks();
+    assert.equal(sRetry.length, 2);
+  });
+
+  it("does not advance lastChunkSeq past a WS sequence gap when catch-up manifest sync fails", async () => {
+    const race = makeLiveRaceWindow(makeRace());
+    const machine = new RaceStateMachine(race, makeStarters());
+    const sockets: MockRaceWebSocket[] = [];
+    const mkPass = (id: string, offsetSec: number) =>
+      encodeSignalFrame([{
+        v: 1,
+        op: "pass",
+        id,
+        ns: zdtNs("2026-12-12T11:20:00.000+01:00[Europe/Oslo]") +
+          BigInt(offsetSec) * 1_000_000_000n,
+        src: "emit",
+        timer: "876200564",
+        tag: "4383071",
+      }]);
+
+    let initialDone = false;
+    try {
+      machine.start({
+        fetchChunkManifest: async () => {
+          if (!initialDone) {
+            initialDone = true;
+            return {
+              raceId: race.id,
+              status: "live",
+              chunks: [{ seq: 1, name: "000001-aaaa.nte0", lines: 1 }],
+            };
+          }
+          // Transient catch-up failure on /chunks?after=1
+          return null;
+        },
+        fetchSignalChunk: async (_id, name) =>
+          mkPass(name, Number(name.slice(0, 6))),
+        createWebSocket: (url) => {
+          const ws = new MockRaceWebSocket(url);
+          sockets.push(ws);
+          return ws as unknown as WebSocket;
+        },
+      });
+      await flushMicrotasks();
+      sockets[0].emitOpen();
+      sockets[0].emitMessage({
+        type: "hello",
+        raceId: race.id,
+        status: "live",
+        public: true,
+        latestSeq: 1,
+      });
+      await flushMicrotasks();
+      assert.equal(machine.lastChunkSeq, 1);
+
+      // WS jumps seq 1 -> seq 4 while catch-up /chunks?after=1 fails
+      sockets[0].emitMessage({
+        type: "chunks",
+        raceId: race.id,
+        audience: "public",
+        chunks: [{ seq: 4, name: "000004-dddd.nte0", lines: 1 }],
+        latestSeq: 4,
+      });
+      await flushMicrotasks();
+      assert.equal(machine.lastChunkSeq, 1);
+    } finally {
+      machine.stop();
+    }
+  });
+
+  it("ignores stale start() and visibilitychange syncOnce completions after stop()/restart or flapping", async () => {
+    const race = makeLiveRaceWindow(makeRace());
+    const machine = new RaceStateMachine(race, makeStarters());
+    const sockets: MockRaceWebSocket[] = [];
+    let resolveF1!: (v: null) => void;
+    const f1Promise = new Promise<null>((r) => {
+      resolveF1 = r;
+    });
+
+    try {
+      const f1: RaceMachineFetchers = {
+        fetchChunkManifest: async () => await f1Promise,
+        createWebSocket: (url) => {
+          const ws = new MockRaceWebSocket(url);
+          sockets.push(ws);
+          return ws as unknown as WebSocket;
+        },
+      };
+      const f2: RaceMachineFetchers = {
+        fetchChunkManifest: async () => ({
+          raceId: race.id,
+          status: "live",
+          chunks: [],
+        }),
+        createWebSocket: (url) => {
+          const ws = new MockRaceWebSocket(url);
+          sockets.push(ws);
+          return ws as unknown as WebSocket;
+        },
+      };
+
+      machine.start(f1);
+      machine.stop();
+      machine.start(f2);
+      await flushMicrotasks();
+      assert.equal(sockets.length, 1);
+      sockets[0].emitOpen();
+
+      // Slow f1 resolves after f2 already opened its WS
+      resolveF1(null);
+      await flushMicrotasks();
+      assert.equal(sockets.length, 1);
+      assert.equal(sockets[0].closeCalls.length, 0);
+    } finally {
+      machine.stop();
+    }
+
+    // visibilitychange flapping while syncOnce is in-flight
+    const origDocument = (globalThis as { document?: unknown }).document;
+    const listeners = new Map<string, Set<() => void>>();
+    const mockDoc = {
+      hidden: false,
+      addEventListener: (type: string, fn: () => void) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    (globalThis as { document?: unknown }).document = mockDoc;
+
+    const m2 = new RaceStateMachine(race, makeStarters());
+    const s2: MockRaceWebSocket[] = [];
+    let callCount = 0;
+    let resolveSlow!: (v: { raceId: string; status: "live"; chunks: never[] }) => void;
+    const slowPromise = new Promise<{ raceId: string; status: "live"; chunks: never[] }>(
+      (r) => {
+        resolveSlow = r;
+      },
+    );
+
+    try {
+      m2.start({
+        fetchChunkManifest: async () => {
+          callCount++;
+          if (callCount === 1) {
+            return { raceId: race.id, status: "live", chunks: [] };
+          }
+          return await slowPromise;
+        },
+        createWebSocket: (url) => {
+          const ws = new MockRaceWebSocket(url);
+          s2.push(ws);
+          return ws as unknown as WebSocket;
+        },
+      });
+      await flushMicrotasks();
+      assert.equal(s2.length, 1);
+      s2[0].emitOpen();
+
+      // Rapid hidden -> visible -> hidden -> visible while slow syncOnce is in-flight
+      mockDoc.hidden = true;
+      for (const fn of listeners.get("visibilitychange") ?? []) fn();
+      mockDoc.hidden = false;
+      for (const fn of listeners.get("visibilitychange") ?? []) fn();
+      await flushMicrotasks();
+
+      mockDoc.hidden = true;
+      for (const fn of listeners.get("visibilitychange") ?? []) fn();
+      mockDoc.hidden = false;
+      for (const fn of listeners.get("visibilitychange") ?? []) fn();
+      await flushMicrotasks();
+
+      resolveSlow({ raceId: race.id, status: "live", chunks: [] });
+      await flushMicrotasks();
+      assert.equal(s2.length, 2);
+    } finally {
+      m2.stop();
+      if (origDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = origDocument;
+      }
+    }
+  });
+
+  it("preserves pending WS reconnect when an overlapping non-reset refreshFromServer() finishes last", async () => {
+    const race = makeLiveRaceWindow(makeRace());
+    const machine = new RaceStateMachine(race, makeStarters());
+    const sockets: MockRaceWebSocket[] = [];
+
+    const opBytes = encodeSignalFrame([
+      {
+        v: 1,
+        op: "pass",
+        id: "op-overlap-1",
+        ns: zdtNs("2026-12-12T11:19:00.000+01:00[Europe/Oslo]"),
+        src: "emit",
+        timer: "876300011",
+        tag: "4383071",
+      },
+    ]);
+
+    let resolveFirstOpManifest!: (v: {
+      raceId: string;
+      status: "live";
+      chunks: Array<{ seq: number; name: string; lines: number }>;
+    }) => void;
+    const firstOpManifest = new Promise<{
+      raceId: string;
+      status: "live";
+      chunks: Array<{ seq: number; name: string; lines: number }>;
+    }>((resolve) => {
+      resolveFirstOpManifest = resolve;
+    });
+
+    const publicFetchers: RaceMachineFetchers = {
+      fetchChunkManifest: async () => ({
+        raceId: race.id,
+        status: "live",
+        chunks: [],
+      }),
+      createWebSocket: (url) => {
+        const ws = new MockRaceWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    };
+
+    let opManifestCalls = 0;
+    const operatorFetchers: RaceMachineFetchers = {
+      preferFreshManifest: true,
+      fetchChunkManifest: async () => {
+        opManifestCalls++;
+        if (opManifestCalls === 1) {
+          return await firstOpManifest;
+        }
+        return {
+          raceId: race.id,
+          status: "live",
+          chunks: [{ seq: 1, name: "000001-op.nte0", lines: 1 }],
+        };
+      },
+      fetchSignalChunk: async () => opBytes,
+      createWebSocket: (url) => {
+        const ws = new MockRaceWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    };
+
+    try {
+      machine.start(publicFetchers);
+      await flushMicrotasks();
+      assert.equal(sockets.length, 1);
+      sockets[0].emitOpen();
+
+      // Start auth-upgrade resetAndRefresh(operatorFetchers), which closes public WS
+      // and waits on its manifest request.
+      const resetPromise = machine.resetAndRefresh(operatorFetchers);
+      await flushMicrotasks();
+      assert.equal(sockets[0].closeCalls.length, 1);
+      assert.deepEqual(sockets[0].closeCalls[0], {
+        code: 1000,
+        reason: "auth-upgrade",
+      });
+      assert.equal(sockets.length, 1);
+
+      // Overlap a non-reset refreshFromServer() while resetAndRefresh is still in-flight;
+      // this second call has shouldReconnectWs === false and finishes last.
+      const followUpPromise = machine.refreshFromServer({ reset: false });
+      await flushMicrotasks();
+
+      resolveFirstOpManifest({
+        raceId: race.id,
+        status: "live",
+        chunks: [{ seq: 1, name: "000001-op.nte0", lines: 1 }],
+      });
+
+      const [resetAdded, followUpAdded] = await Promise.all([
+        resetPromise,
+        followUpPromise,
+      ]);
+      await flushMicrotasks();
+
+      assert.equal(resetAdded, 1);
+      assert.equal(followUpAdded, 0);
+      assert.equal(opManifestCalls, 2);
+      assert.equal(machine.transportMode, "ws");
+      assert.equal(sockets.length, 2);
+
+      sockets[1].emitOpen();
+      sockets[1].emitMessage({
+        type: "hello",
+        raceId: race.id,
+        status: "live",
+        public: false,
+        latestSeq: 1,
+      });
+      await flushMicrotasks();
+      assert.equal(machine.connected, true);
+    } finally {
+      machine.stop();
+    }
   });
 });

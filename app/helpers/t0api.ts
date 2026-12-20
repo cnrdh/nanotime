@@ -1,6 +1,7 @@
-export const T0ApiBase =
-  (import.meta as ImportMeta & { env?: Record<string, string> }).env
-    ?.VITE_API_BASE ||
+const viteApiBase = (import.meta as ImportMeta & { env?: Record<string, string> })
+  .env?.VITE_API_BASE;
+
+export const T0ApiBase = viteApiBase ||
   (typeof globalThis.location !== "undefined"
     ? globalThis.location.origin
     : "http://localhost:8000");
@@ -33,6 +34,31 @@ export const apiUrl = (path: URL | string): URL => {
     ? normalized
     : `/api${normalized}`;
   return new URL(prefixed, T0ApiBase);
+};
+
+export const wsApiUrl = (path: string): string => {
+  const base = viteApiBase ||
+    (typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : typeof globalThis.location !== "undefined" && globalThis.location?.origin
+      ? globalThis.location.origin
+      : T0ApiBase);
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  const prefixed = normalized === "/api" || normalized.startsWith("/api/")
+    ? normalized
+    : `/api${normalized}`;
+  const url = new URL(prefixed, base);
+  switch (url.protocol) {
+    case "https:":
+      url.protocol = "wss:";
+      break;
+    case "http:":
+      url.protocol = "ws:";
+      break;
+    default:
+      break;
+  }
+  return url.toString();
 };
 
 export const r2SnapshotUrl = (path: URL | string): URL | null => {

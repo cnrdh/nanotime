@@ -17,6 +17,38 @@ export interface Athlete {
 export type CompetitionType = "standard" | "ideal" | "sprint";
 export type StartType = "mass" | "individual";
 
+export const DEFAULT_RACE_SPORT = "Langrenn";
+export const DEFAULT_RACE_DISCIPLINE = "Classical";
+
+export const normalizeRaceSport = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+};
+
+export const normalizeRaceDiscipline = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+};
+
+export const withNormalizedRaceClassification = <T extends Race>(race: T): T => {
+  const sport = normalizeRaceSport(race.sport);
+  const discipline = normalizeRaceDiscipline(race.discipline);
+  const next = { ...race };
+  if (sport !== undefined) {
+    next.sport = sport;
+  } else {
+    delete next.sport;
+  }
+  if (discipline !== undefined) {
+    next.discipline = discipline;
+  } else {
+    delete next.discipline;
+  }
+  return next;
+};
+
 export interface RaceRunConfig {
   /** 1-based sequential run number (1, 2, ...). */
   run: number;
@@ -136,6 +168,8 @@ export interface Race {
   /** Immutable Emit raw-text chunk manifest stored on R2 (`v0/race/{id}/emit/{name}`). */
   signalChunks?: SignalChunk[];
   name: string;
+  sport?: string;
+  discipline?: string;
   where: Where;
   orgs: (Org | OrgMinimal)[];
   active: {

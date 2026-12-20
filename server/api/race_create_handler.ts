@@ -16,7 +16,9 @@ import {
 } from "./auth.ts";
 import {
   parseCompetitionUpdate,
+  parseDisciplineUpdate,
   parseRunsUpdate,
+  parseSportUpdate,
   parseStartTypeUpdate,
   ValidationError,
 } from "./race_setup_handler.ts";
@@ -128,6 +130,8 @@ export const createOrgListHandler = (
 
 interface CreateRaceBody {
   name?: unknown;
+  sport?: unknown;
+  discipline?: unknown;
   date?: unknown;
   orgId?: unknown;
   orgName?: unknown;
@@ -210,10 +214,18 @@ export const createRaceCreateHandler = (
       return c.json({ error: "Invalid race date or time zone" }, 400);
     }
 
+    let sport: string | undefined;
+    let discipline: string | undefined;
     let competition: Race["competition"];
     let startType: Race["startType"];
     let runs: Race["runs"];
     try {
+      if (body && "sport" in body && body.sport !== undefined) {
+        sport = parseSportUpdate(body.sport);
+      }
+      if (body && "discipline" in body && body.discipline !== undefined) {
+        discipline = parseDisciplineUpdate(body.discipline);
+      }
       if (body && "competition" in body && body.competition !== undefined) {
         competition = parseCompetitionUpdate(body.competition);
       }
@@ -298,6 +310,8 @@ export const createRaceCreateHandler = (
       id: genId(),
       public: false,
       name,
+      ...(sport !== undefined ? { sport } : {}),
+      ...(discipline !== undefined ? { discipline } : {}),
       where: {
         venue: targetOrg.venues?.[0] ?? { name: "" },
       },
