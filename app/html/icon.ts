@@ -21,6 +21,7 @@ export type IconName =
   | "lock"
   | "logout"
   | "map-pin"
+  | "pencil"
   | "plus"
   | "printer"
   | "route"

@@ -2328,7 +2328,8 @@ export class T0RaceSetup extends LitElement {
                                           }
                                         }}"
                                       >
-                                        ${isEditing ? msg.done : msg.edit}
+                                        ${isEditing ? null : t0Icon("pencil")}
+                                        <span>${isEditing ? msg.done : msg.edit}</span>
                                       </button>
                                       <button
                                         type="button"
@@ -2912,7 +2913,8 @@ export class T0RaceSetup extends LitElement {
                                         }
                                       }}"
                                     >
-                                      ${isEditing ? msg.done : msg.edit}
+                                      ${isEditing ? null : t0Icon("pencil")}
+                                      <span>${isEditing ? msg.done : msg.edit}</span>
                                     </button>
                                     <button
                                       type="button"
@@ -3168,7 +3170,8 @@ export class T0RaceSetup extends LitElement {
                                         }
                                       }}"
                                     >
-                                      ${courseOpen ? msg.done : msg.edit}
+                                      ${courseOpen ? null : t0Icon("pencil")}
+                                      <span>${courseOpen ? msg.done : msg.edit}</span>
                                     </button>
                                     <button
                                       type="button"
@@ -3277,9 +3280,10 @@ export class T0RaceSetup extends LitElement {
                                                     }
                                                   }}"
                                                 >
-                                                  ${splitOpen
+                                                  ${splitOpen ? null : t0Icon("pencil")}
+                                                  <span>${splitOpen
                                                     ? msg.done
-                                                    : msg.edit}
+                                                    : msg.edit}</span>
                                                 </button>
                                                 <button
                                                   type="button"

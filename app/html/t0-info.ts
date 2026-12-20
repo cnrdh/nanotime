@@ -255,21 +255,40 @@ export class T0Info extends LitElement {
     const disciplineText = localizeRaceDiscipline(race.discipline, lang, t);
     const classTotal = new Set(athletes.map((a) => a.cat).filter(Boolean)).size ||
       (race.categories?.length ?? 0);
-    const metaItems = [
-      sportText,
-      disciplineText,
-      competitionText &&
+
+    const facts: { label: string; value: string; mono?: boolean }[] = [
+      {
+        label: t("info.dateTime", lang),
+        value: formatFullDate(race.active?.from, tz, lang),
+      },
+      ...(venue ? [{ label: t("info.venue", lang), value: venue }] : []),
+      ...(orgName ? [{ label: t("info.organizer", lang), value: orgName }] : []),
+      ...(sportText ? [{ label: t("race.sport", lang), value: sportText }] : []),
+      ...(disciplineText
+        ? [{ label: t("race.discipline", lang), value: disciplineText }]
+        : []),
+      ...(competitionText &&
           competitionText.toLowerCase() !== disciplineText?.toLowerCase()
-        ? competitionText
-        : "",
-      startTypeText,
-      athletes.length > 0
-        ? `${athletes.length} ${t(athletes.length === 1 ? "info.starterSingular" : "info.starterPlural", lang)}`
-        : "",
-      classTotal > 0
-        ? `${classTotal} ${t(classTotal === 1 ? "info.classSingular" : "info.classPlural", lang)}`
-        : "",
-    ].filter((item): item is string => Boolean(item));
+        ? [{ label: t("info.competition", lang), value: competitionText }]
+        : []),
+      ...(startTypeText
+        ? [{ label: t("info.startType", lang), value: startTypeText }]
+        : []),
+      ...(athletes.length > 0
+        ? [{
+          label: t("info.starters", lang),
+          value: String(athletes.length),
+          mono: true,
+        }]
+        : []),
+      ...(classTotal > 0
+        ? [{
+          label: t("info.classes", lang),
+          value: String(classTotal),
+          mono: true,
+        }]
+        : []),
+    ];
 
     const coursesWithSplits = groups.filter((g) => (g.timers?.length ?? 0) > 0);
 
@@ -283,17 +302,21 @@ export class T0Info extends LitElement {
 
     return html`
       <div class="t0-info-root">
-        <!-- Essentials: Name, Venue, Time -->
-        <section class="t0-info-hero">
-          <div class="t0-info-hero-head">
-            <div class="t0-info-hero-titles">
-              <h2 class="t0-info-hero-title">${race.name}</h2>
-              ${orgName
-                ? html`<p class="t0-info-hero-org text-sm text-muted-foreground">${orgName}</p>`
-                : null}
-            </div>
-            ${canEdit
-              ? html`
+        <!-- Race facts -->
+        <section class="t0-info-facts-section" aria-label="${t("info.raceDetails", lang)}">
+          <div class="t0-info-hero">
+            <dl class="t0-info-facts">
+              ${facts.map((fact) => html`
+                <div class="t0-info-fact-row">
+                  <dt class="t0-info-fact-label">${fact.label}</dt>
+                  <dd class="t0-info-fact-value${fact.mono ? " mono" : ""}">${fact.value}</dd>
+                </div>
+              `)}
+            </dl>
+          </div>
+          ${canEdit
+            ? html`
+              <div class="t0-info-card-actions">
                 <button
                   type="button"
                   class="t0-btn-secondary"
@@ -301,39 +324,10 @@ export class T0Info extends LitElement {
                   aria-controls="t0-race-sheet"
                   @click="${this.#openRaceDetails}"
                 >
-                  ${t0Icon("calendar-event")}
+                  ${t0Icon("pencil")}
                   <span>${t("info.editDetails", lang)}</span>
                 </button>
-              `
-              : null}
-          </div>
-
-          <div class="t0-info-essentials">
-            <div class="t0-info-essential">
-              <span class="t0-info-essential-icon" aria-hidden="true">${t0Icon("calendar-event")}</span>
-              <div class="t0-info-essential-body">
-                <span class="text-xs text-muted-foreground">${t("info.dateTime", lang)}</span>
-                <span class="text-sm font-medium">${formatFullDate(race.active?.from, tz, lang)}</span>
               </div>
-            </div>
-            ${venue
-              ? html`
-                <div class="t0-info-essential">
-                  <span class="t0-info-essential-icon" aria-hidden="true">${t0Icon("map-pin")}</span>
-                  <div class="t0-info-essential-body">
-                    <span class="text-xs text-muted-foreground">${t("info.venue", lang)}</span>
-                    <span class="text-sm font-medium">${venue}</span>
-                  </div>
-                </div>
-              `
-              : null}
-          </div>
-
-          ${metaItems.length > 0
-            ? html`
-              <p class="t0-info-hero-meta text-xs text-muted-foreground">
-                ${metaItems.map((item) => html`<span class="t0-info-meta-item">${item}</span>`)}
-              </p>
             `
             : null}
         </section>
@@ -496,7 +490,8 @@ export class T0Info extends LitElement {
                       class="t0-btn-secondary"
                       @click="${() => this.#startEditLinks(safeLinks)}"
                     >
-                      ${t("info.editLinks", lang)}
+                      ${t0Icon("pencil")}
+                      <span>${t("info.editLinks", lang)}</span>
                     </button>
                   `
                   : null}
@@ -531,7 +526,8 @@ export class T0Info extends LitElement {
                                         this.#activeUid = isOpen ? null : d.uid;
                                       }}"
                                     >
-                                      ${t(isOpen ? "info.done" : "info.edit", lang)}
+                                      ${isOpen ? null : t0Icon("pencil")}
+                                      <span>${t(isOpen ? "info.done" : "info.edit", lang)}</span>
                                     </button>
                                     <button
                                       type="button"
