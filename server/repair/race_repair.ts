@@ -21,7 +21,7 @@ function canonical(value: any): any {
 export const digest = (value: unknown): string => createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
 const abs = (value: bigint) => value < 0n ? -value : value;
 const tagsOf = (a: Starter) => [...new Set([...(a.tags ?? []), a.tag1, a.tag2].filter((t): t is string => Boolean(t)).map(String))];
-const normalizeDevice = (s: string) => s.replace(/^emit:/, "").split(":")[0];
+const normalizeTimer = (s: string) => s.replace(/^emit:/, "").split(":")[0];
 const material = ({ updatedAt: _, ...result }: RaceResultRecord) => result;
 
 export async function repairEngineFingerprint(): Promise<string> {
@@ -76,7 +76,7 @@ export function chipCandidates(state: RepairState, profiles: EliteProfile[]): Re
   const reads = new Map<string, { id: string; ns: bigint; receiver: string }[]>();
   for (const ev of state.reduced.signalLog) {
     if (ev.op !== "pass" || ev.src !== "emit" || !ev.tag || state.reduced.voidedTargets.has(ev.id)) continue;
-    const receiver = normalizeDevice(ev.device ?? ev.timer ?? "");
+    const receiver = normalizeTimer(ev.timer ?? "");
     const list = reads.get(ev.tag) ?? [];
     list.push({ id: ev.id, ns: ev.ns, receiver }); reads.set(ev.tag, list);
   }
@@ -85,7 +85,7 @@ export function chipCandidates(state: RepairState, profiles: EliteProfile[]): Re
     if (!athlete || profile.ambiguous || (profile.status !== null && profile.status !== "FIN")) return [];
     const group = state.race.groups?.find(g => g.name === athlete.group);
     return [{ profile, athlete, checkpoints: profile.checkpoints.map(c => ({ ...c,
-      receivers: new Set((group?.timers?.find(t => t.id === c.id)?.ids ?? []).map(normalizeDevice)),
+      receivers: new Set((group?.timers?.find(t => t.id === c.id)?.ids ?? []).map(normalizeTimer)),
     })) }];
   });
   const output: RepairCandidate[] = [];
@@ -149,11 +149,11 @@ export interface RepairPlan {
 export async function createRepairPlan(state: RepairState, snapshot: EliteSnapshot, options: {
   receiverPriority: string[]; allSupported?: boolean; tags?: string[];
 }): Promise<RepairPlan> {
-  const priority = options.receiverPriority.map(normalizeDevice);
-  const configured = new Set(state.race.timers.flatMap(t => [t.id, String((t as { serial?: number }).serial ?? "")]).map(normalizeDevice));
+  const priority = options.receiverPriority.map(normalizeTimer);
+  const configured = new Set(state.race.timers.flatMap(t => [t.id, String((t as { serial?: number }).serial ?? "")]).map(normalizeTimer));
   if (!priority.length || new Set(priority).size !== priority.length || priority.some(p => !p || !configured.has(p))) throw Error("Supply unique configured start receiver IDs in priority order");
   for (const receiver of priority) {
-    if (!state.reduced.signalLog.some(e => e.op === "start" && e.src === "gate" && normalizeDevice(e.device ?? "") === receiver && !e.id.startsWith("gate-match:"))) {
+    if (!state.reduced.signalLog.some(e => e.op === "start" && e.src === "gate" && normalizeTimer(e.timer ?? "") === receiver && !e.id.startsWith("gate-match:"))) {
       throw Error(`Receiver ${receiver} has no raw start trigger in this race`);
     }
   }

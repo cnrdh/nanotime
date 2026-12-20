@@ -29,9 +29,9 @@ function fixture() {
   const add = (tag: string, seconds: number, known = false, delta = 0n, elapsed = 300n * S) => {
     const start = base + BigInt(seconds) * S;
     if (known) athletes.push({ id: `a${tag}`, bib: Number(tag), gn: `Known ${tag}`, fn: "Racer", gender: "M", cat: "M16", group: "3km", tags: [tag], startplanned: Temporal.Instant.fromEpochNanoseconds(start).toString() });
-    events.push({ v: 0, id: `g${tag}`, op: "start", src: "gate", device: "F", ns: start });
-    for (const [device, time] of [["S", start + 100_000_000n], ["P1", start + 100n * S], ["P2", start + 200n * S], ["F", start + elapsed]] as const) {
-      events.push({ v: 0, id: `${tag}-${device}`, op: "pass", src: "emit", device, tag, ns: time + delta });
+    events.push({ v: 0, id: `g${tag}`, op: "start", src: "gate", timer: "F", ns: start });
+    for (const [timer, time] of [["S", start + 100_000_000n], ["P1", start + 100n * S], ["P2", start + 200n * S], ["F", start + elapsed]] as const) {
+      events.push({ v: 0, id: `${tag}-${timer}`, op: "pass", src: "emit", timer, tag, ns: time + delta });
     }
   };
   add("1", 0, true); add("2", 40, true); add("3", 60, true);
@@ -148,7 +148,7 @@ test("race replay blocks admission if an unknown chip would steal a known racer'
   const f = fixture();
   // Different starts, same finish: unassigned chip is earlier and would take the only pulse.
   f.events.find(e => e.id === "900-F")!.ns = base + 299n * S;
-  f.events.push({ v: 0, id: "cell", op: "pass", src: "photocell", station: "finish", device: "F", ns: base + 300n * S + 100_000_000n });
+  f.events.push({ v: 0, id: "cell", op: "pass", src: "photocell", station: "finish", timer: "F", ns: base + 300n * S + 100_000_000n });
   const state = reduce(f), rows = findRacingChips(race, state).candidates;
   assert.equal(rows[0].status, "ready");
   projectRacingChips(race, state, rows);
@@ -234,7 +234,7 @@ test("a missing second lap cannot borrow a finish to complete the course", () =>
     { name: "Lap 2", role: "pass", ids: ["P1"] },
     { name: "Mål", role: "finish", ids: ["F"] },
   ] }] };
-  for (const e of f.events) if (e.op === "pass" && e.device === "P2") e.device = "P1";
+  for (const e of f.events) if (e.op === "pass" && e.timer === "P2") e.timer = "P1";
   f.events = f.events.filter(e => e.id !== "900-P2");
   assert.equal(inspect(f, {}, lapRace).candidates[0].status, "excluded");
 });
@@ -268,7 +268,7 @@ test("a grouped EmiTag starter appears once in the browser result model and clas
 
 test("course detection does not require any registered bearer, start pulse, class or scheduled start", () => {
   const f = fixture(); f.athletes = [];
-  f.events = f.events.filter(e => e.op === "pass" && e.tag === "900" && e.device !== "S");
+  f.events = f.events.filter(e => e.op === "pass" && e.tag === "900" && e.timer !== "S");
   const row = inspect(f).candidates[0];
   assert.equal(row.racing.detected, true);
   assert.equal(row.racing.readCount, 3);
@@ -305,7 +305,7 @@ test("start collisions affect bearer evidence and admission, never racing-chip d
 
 test("chips with identical course traces group without inventing a common start or bearer", () => {
   const f = fixture(); f.add("901", 20, false, 20_000_000n); f.athletes = [];
-  f.events = f.events.filter(e => e.op === "pass" && ["900", "901"].includes(e.tag!) && e.device !== "S");
+  f.events = f.events.filter(e => e.op === "pass" && ["900", "901"].includes(e.tag!) && e.timer !== "S");
   const report = inspect(f), row = report.candidates[0];
   assert.equal(report.candidates.length, 1);
   assert.deepEqual(row.tags, ["900", "901"]);
@@ -327,7 +327,7 @@ test("compact and verbose CLI output discover unidentified racing chips without 
   try {
     const f = fixture(); f.athletes = [];
     await storage.saveRace(race);
-    for (const e of f.events.filter(e => e.op === "pass" && e.tag === "900" && e.device !== "S")) await storage.saveRaceEvent(race.id, e);
+    for (const e of f.events.filter(e => e.op === "pass" && e.tag === "900" && e.timer !== "S")) await storage.saveRaceEvent(race.id, e);
     const config = parseRacingChipsArgs([race.id, "--sqlite", path, "--json"]);
     const lines: string[] = [], summary: string[] = [];
     await runRacingChipsCli(config, { log: s => lines.push(s), error: s => summary.push(s) });
@@ -371,7 +371,7 @@ test("compact --all output distinguishes incomplete traces from racing chips", a
   const storage = new SqliteStorage(path);
   try {
     await storage.saveRace(race);
-    await storage.saveRaceEvent(race.id, { v: 0, op: "pass", id: "single-pass", ns: base + S, src: "emit", device: "P1", tag: "900" });
+    await storage.saveRaceEvent(race.id, { v: 0, op: "pass", id: "single-pass", ns: base + S, src: "emit", timer: "P1", tag: "900" });
     const config = parseRacingChipsArgs([race.id, "--sqlite", path, "--json"]);
     const lines: string[] = [], io = { log: (s: string) => lines.push(s), error: () => {} };
     await runRacingChipsCli(config, io);

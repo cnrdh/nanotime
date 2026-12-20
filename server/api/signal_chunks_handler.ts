@@ -602,10 +602,10 @@ export const createAppendSignalEventHandler = (
             message: "pass event requires athleteId or tag",
           });
         }
-        const device = typeof body.device === "string" && body.device.trim()
-          ? body.device.trim()
-          : typeof body.timer === "string" && body.timer.trim()
+        const timer = typeof body.timer === "string" && body.timer.trim()
           ? body.timer.trim()
+          : typeof body.device === "string" && body.device.trim()
+          ? body.device.trim()
           : undefined;
         event = {
           ...base,
@@ -613,7 +613,7 @@ export const createAppendSignalEventHandler = (
           ...(target.athleteId ? { athleteId: target.athleteId } : {}),
           ...(tag ? { tag } : {}),
           ...(target.bib !== undefined ? { bib: target.bib } : {}),
-          ...(device ? { device } : {}),
+          ...(timer ? { timer } : {}),
           ...(typeof body.station === "string"
             ? { station: body.station.trim() }
             : {}),

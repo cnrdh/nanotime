@@ -10,7 +10,12 @@ import {
   viewSignalFrame,
   viewSpectatorFrame,
 } from "./signal_binary.ts";
-import type { TimeSignalEvent } from "./signal_event.ts";
+import { parseTimeSignal, type TimeSignalEvent } from "./signal_event.ts";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SqliteStorage } from "../storage/sqlite.ts";
 
 const makeFixtureEvents = (): TimeSignalEvent[] => {
   const baseNs = 1_797_068_090_898_000_000n;
@@ -21,7 +26,7 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       id: "emit:876200569:29534791",
       ns: baseNs,
       src: "emit",
-      device: "876200569",
+      timer: "876200569",
       tag: "4348504",
       raw: "!29534791\tY876200569\tBM\tE12:34:50.898\tN4348504\tC248\tM12",
     },
@@ -31,7 +36,7 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       id: "emit:876200569:6933476",
       ns: baseNs + 1_500_000_000n,
       src: "gate",
-      device: "876200569",
+      timer: "876200569",
     },
     {
       v: 0,
@@ -39,7 +44,7 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       id: "emit:876200569:6933999",
       ns: baseNs + 2_123_456_789n, // sub-ms ns precision!
       src: "photocell",
-      device: "876200569",
+      timer: "876200569",
       station: "finish",
     },
     {
@@ -48,7 +53,7 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       id: "op:cam:01test",
       ns: baseNs + 2_500_000_000n,
       src: "camera",
-      device: "cam-1",
+      timer: "cam-1",
       bib: 42,
       athleteId: "8466964",
       by: "operator:che@example.com",
@@ -60,7 +65,7 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       id: "emit:876200569:6933477",
       ns: baseNs + 3_000_000_000n,
       src: "gate",
-      device: "876200569",
+      timer: "876200569",
       gate: "start",
       state: "release",
     },
@@ -101,7 +106,7 @@ const makeFixtureEvents = (): TimeSignalEvent[] => {
       id: "emit:876200569:raw:1",
       ns: baseNs + 7_000_000_000n,
       src: "emit",
-      device: "876200569",
+      timer: "876200569",
       tag: "BLE-AA:BB:CC",
       reason: "missing-timestamp",
       raw: "!1\tY876200569\tBM\tN0",
@@ -135,7 +140,7 @@ test("NT0 viewSignalFrame exposes zero-copy BigInt64Array/Uint32Array columns an
   assert.strictEqual(view.subject.buffer, encoded.buffer);
   assert.strictEqual(view.ns[0], input[0].ns);
   assert.strictEqual(view.subject[0], 4348504);
-  assert.strictEqual(view.devices[view.deviceIdx[0]], "876200569");
+  assert.strictEqual(view.timers[view.timerIdx[0]], "876200569");
   assert.strictEqual(CODE_TO_OP[view.opSrc[0] & 0x07], "pass");
   assert.strictEqual(CODE_TO_SRC[(view.opSrc[0] >>> 4) & 0x0f], "emit");
   assert.strictEqual(view.idMode, "seq");
@@ -165,7 +170,7 @@ test("NT0 empty frame and hot-only mode roundtrip cleanly", () => {
       id: "emit:876200569:1",
       ns: 1_797_068_090_898_000_000n,
       src: "emit",
-      device: "876200569",
+      timer: "876200569",
       tag: "4348504",
     },
   ];
@@ -188,7 +193,7 @@ test("NT0 supports native 16-byte binary ULID and UUIDv7 ID columns losslessly",
       id: "01m9vcnt552sxg1jm4hz6r5hbp",
       ns: baseNs,
       src: "ble",
-      device: "esp32-1",
+      timer: "esp32-1",
       tag: "4348504",
     },
     {
@@ -197,7 +202,7 @@ test("NT0 supports native 16-byte binary ULID and UUIDv7 ID columns losslessly",
       id: "01m9zqa0b2t4059d5ynjw670w1",
       ns: baseNs + 500_000_000n,
       src: "ble",
-      device: "esp32-1",
+      timer: "esp32-1",
       tag: "4493458",
     },
     // Mixed custom ID in the same chunk gracefully falls back to sparse tail
@@ -223,7 +228,7 @@ test("NT0 supports native 16-byte binary ULID and UUIDv7 ID columns losslessly",
       id: "01945f2c-8a1b-7c3d-9e4f-123456789abc",
       ns: baseNs,
       src: "rfid",
-      device: "gate-a",
+      timer: "gate-a",
       tag: "1001",
     },
     {
@@ -232,7 +237,7 @@ test("NT0 supports native 16-byte binary ULID and UUIDv7 ID columns losslessly",
       id: "01945f2c-8a20-7000-8000-fedcba987654",
       ns: baseNs + 250_000_000n,
       src: "rfid",
-      device: "gate-a",
+      timer: "gate-a",
       tag: "1002",
     },
   ];
@@ -259,4 +264,77 @@ test("NTS0 spectator frame encodes 12 B/pass zero-copy TypedArrays", () => {
   assert.strictEqual(view.ns[2], rows[2].ns);
   assert.strictEqual(view.station[2], 2);
   assert.strictEqual(view.kind[2], 2);
+});
+
+test("parseTimeSignal upgrades legacy device field to timer and strips device", () => {
+  const parsed = parseTimeSignal({
+    v: 0,
+    op: "pass",
+    id: "emit:876300011:29530153",
+    ns: "1797076043997000000",
+    src: "emit",
+    device: "876300011",
+    tag: "4417978",
+  });
+  assert.strictEqual(parsed.timer, "876300011");
+  assert.strictEqual("device" in parsed, false);
+});
+
+test("SqliteStorage startup migration rewrites legacy race_events device JSON key to timer", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "nt-timer-mig-"));
+  const dbPath = join(dir, "test.db");
+  try {
+    const rawDb = new DatabaseSync(dbPath);
+    rawDb.exec(`
+      CREATE TABLE race_events (
+        race_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        ns TEXT NOT NULL,
+        at TEXT NOT NULL,
+        op TEXT NOT NULL,
+        by TEXT NOT NULL,
+        src TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (race_id, id)
+      );
+    `);
+    rawDb.prepare(
+      `INSERT INTO race_events (race_id, id, ns, at, op, by, src, data)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "01testrace0000000000000000",
+      "gate-match:876200564:1",
+      "1797076043997000000",
+      "2026-12-20T10:00:00Z",
+      "start",
+      "gate:876200564",
+      "gate",
+      JSON.stringify({
+        v: 0,
+        op: "start",
+        id: "gate-match:876200564:1",
+        ns: "1797076043997000000",
+        src: "gate",
+        device: "876200564",
+        athleteId: "a1",
+      }),
+    );
+    rawDb.close();
+
+    const storage = new SqliteStorage(dbPath);
+    const events = await storage.listRaceEvents("01testrace0000000000000000");
+    assert.strictEqual(events.length, 1);
+    assert.strictEqual(events[0].timer, "876200564");
+    assert.strictEqual("device" in events[0], false);
+    storage.close();
+
+    const verifyDb = new DatabaseSync(dbPath, { readOnly: true });
+    const row = verifyDb.prepare("SELECT data FROM race_events").get() as { data: string };
+    const stored = JSON.parse(row.data) as Record<string, unknown>;
+    assert.strictEqual(stored.timer, "876200564");
+    assert.strictEqual("device" in stored, false);
+    verifyDb.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

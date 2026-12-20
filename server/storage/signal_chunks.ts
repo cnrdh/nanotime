@@ -10,7 +10,7 @@ import {
   isEventVisibleToPublicIdeal,
 } from "../timing/ideal.ts";
 import {
-  dedicatedStartDevices,
+  dedicatedStartTimers,
   type ReducedRaceState,
   reduceRaceStateFromStorage,
 } from "../timing/reduce_race.ts";
@@ -240,7 +240,7 @@ export const filterRawEmitEntriesForPublicIdeal = (
   tagToAthleteIds: ReadonlyMap<string, readonly string[]>,
   selectedPassKeys: ReadonlySet<string>,
   selectedEventIds: ReadonlySet<string>,
-  startDevices: ReadonlySet<string>,
+  startTimers: ReadonlySet<string>,
 ): RawEmitEntry[] => {
   const timeZone = race.active.timeZone || "Europe/Oslo";
   const allowedRaw = new Set(
@@ -259,7 +259,7 @@ export const filterRawEmitEntriesForPublicIdeal = (
         serverTimeStamp: entry.serverTimeStamp,
         fallbackNs: entry.ns,
         includeRawFallback: false,
-        startDevices,
+        startTimers,
       });
       if (!ev) return false;
       return isEventVisibleToPublicIdeal(
@@ -285,7 +285,7 @@ export const collectPairedIdealChunkPayload = async (
   }
 
   const timeZone = race.active.timeZone || "Europe/Oslo";
-  const startDevices = dedicatedStartDevices(race);
+  const startTimers = dedicatedStartTimers(race);
   const pairedAfter = getPairedIdealAthleteIds(race, reducedAfter);
   const newlyPairedResults = new Map<string, RaceResultRecord>();
   for (const id of newlyPairedIds) {
@@ -313,7 +313,7 @@ export const collectPairedIdealChunkPayload = async (
     tagToAthleteIds,
     selectedPassKeys,
     selectedEventIds,
-    startDevices,
+    startTimers,
   );
 
   const rawEmitLines: string[] = [];
@@ -324,7 +324,7 @@ export const collectPairedIdealChunkPayload = async (
       serverTimeStamp: entry.serverTimeStamp,
       fallbackNs: entry.ns,
       includeRawFallback: false,
-      startDevices,
+      startTimers,
     });
     if (ev) coveredEventIds.add(ev.id);
   }
@@ -360,7 +360,7 @@ export const buildRaceDualChunks = async (
   visibility: "public" | "operator" = "public",
 ): Promise<BuiltDualChunk[]> => {
   const timeZone = race.active.timeZone || "Europe/Oslo";
-  const startDevices = dedicatedStartDevices(race);
+  const startTimers = dedicatedStartTimers(race);
   const [rawEntriesRaw, operatorEventsRaw] = await Promise.all([
     collectRaceRawEmitEntries(race, storage),
     storage.listRaceEvents(race.id),
@@ -387,7 +387,7 @@ export const buildRaceDualChunks = async (
       tagToAthleteIds,
       selectedPassKeys,
       selectedEventIds,
-      startDevices,
+      startTimers,
     );
     operatorEvents = operatorEventsRaw.filter((ev) =>
       isEventVisibleToPublicIdeal(
@@ -419,7 +419,7 @@ export const buildRaceDualChunks = async (
         serverTimeStamp: entry.serverTimeStamp,
         fallbackNs: entry.ns,
         includeRawFallback: true,
-        startDevices,
+        startTimers,
       });
       if (ev) allEvents.push(ev);
     }
@@ -554,7 +554,7 @@ export const appendLiveSignalChunk = async (
   const interpreted: TimeSignalEvent[] = [...extraEvents];
 
   if (cleanedRaw.length > 0) {
-    const startDevices = dedicatedStartDevices(race);
+    const startTimers = dedicatedStartTimers(race);
     rawBody = cleanedRaw.join("\n") + "\n";
     rawName = await formatChunkName(nextSeq, rawBody, "txt");
     const fallbackNowNs = Temporal.Now.instant().epochNanoseconds;
@@ -562,7 +562,7 @@ export const appendLiveSignalChunk = async (
       const ev = emitLineToSignalEvent(rawLine, timeZone, {
         fallbackNs: fallbackNowNs,
         includeRawFallback: true,
-        startDevices,
+        startTimers,
       });
       if (ev) interpreted.push(ev);
     }

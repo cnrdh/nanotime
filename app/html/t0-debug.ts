@@ -28,7 +28,7 @@ import type { Race, Starter } from "t0/server/types.ts";
 import {
   isLegacyRawChunkRef,
   resolveGateChannel,
-  signalDevice,
+  signalTimer,
   stringifyTimeSignal,
   type TimeSignalEvent,
 } from "t0/server/timing/signal_event.ts";
@@ -81,8 +81,29 @@ const extractEmitColumns = (
   return { code, seq };
 };
 
+const hasExpandableDebugDetails = (
+  row: DebugRowItem,
+  rawLine: string | null,
+): boolean => {
+  if (rawLine || row.rawRef) return true;
+  const ev = row.event;
+  if (ev.note || ev.by) return true;
+  switch (ev.op) {
+    case "raw":
+    case "tag":
+    case "flag":
+    case "void":
+      return true;
+    case "pass":
+      return Boolean(ev.station && ev.timer && ev.station !== ev.timer);
+    default:
+      return false;
+  }
+};
+
 const shouldExpandByDefault = (row: DebugRowItem): boolean =>
-  row.level === "error" || row.level === "warn";
+  (row.level === "error" || row.level === "warn") &&
+  hasExpandableDebugDetails(row, null);
 
 const formatDelta = (deltaMs: number | null, used: string | null): string => {
   if (used) return formatDurationHhMmSs(used, 1);
@@ -256,8 +277,8 @@ const buildDebugRows = (
     const clock = clockFromNs(nsBig, tz);
 
     if (ev.op === "start") {
-      const dev = signalDevice(ev) ?? "";
-      const st = dev ? resolveStationInfo(race, dev) : null;
+      const timer = signalTimer(ev) ?? "";
+      const st = timer ? resolveStationInfo(race, timer) : null;
       const { code, seq } = extractEmitColumns(ev);
       const matchedAth = (ev.athleteId ? byId.get(ev.athleteId) : undefined) ??
         (ev.bib !== undefined ? byBib.get(ev.bib) : undefined) ??
@@ -282,7 +303,7 @@ const buildDebugRows = (
         level: cls.level,
         phase: cls.phase,
         timeText: clock,
-        serial: dev || ev.src,
+        serial: timer || ev.src,
         code,
         stationName: st?.name ?? ev.src,
         seq,
@@ -301,8 +322,8 @@ const buildDebugRows = (
     }
 
     if (ev.op === "gate") {
-      const dev = signalDevice(ev) ?? "";
-      const st = resolveStationInfo(race, dev);
+      const timer = signalTimer(ev) ?? "";
+      const st = resolveStationInfo(race, timer);
       const { code, seq } = extractEmitColumns(ev);
       const matchedAth = byStartNs.get(nsBig) ?? null;
       const plannedStartNs = matchedAth
@@ -323,7 +344,7 @@ const buildDebugRows = (
         level: cls.level,
         phase: cls.phase,
         timeText: clock,
-        serial: dev,
+        serial: timer,
         code,
         stationName: st.name,
         seq,
@@ -344,8 +365,8 @@ const buildDebugRows = (
         (ev.bib !== undefined ? byBib.get(ev.bib) : undefined) ??
         (ev.tag ? byTag.get(ev.tag) : undefined) ??
         null;
-      const dev = signalDevice(ev);
-      const st = resolveStationInfo(race, dev, ev.station);
+      const timer = signalTimer(ev);
+      const st = resolveStationInfo(race, timer, ev.station);
       const { code, seq } = extractEmitColumns(ev);
       const athleteStartNs = ath ? resolveStartNs(race, ath).startNs : null;
       const athleteFinishNs = ath ? byFinishNs.get(ath.id) ?? null : null;
@@ -365,7 +386,7 @@ const buildDebugRows = (
         level: cls.level,
         phase: cls.phase,
         timeText: clock,
-        serial: dev ?? ev.station ?? ev.src,
+        serial: timer ?? ev.station ?? ev.src,
         code,
         stationName: st.name,
         seq,
@@ -381,8 +402,8 @@ const buildDebugRows = (
     }
 
     if (ev.op === "raw") {
-      const dev = signalDevice(ev);
-      const st = dev ? resolveStationInfo(race, dev) : null;
+      const timer = signalTimer(ev);
+      const st = timer ? resolveStationInfo(race, timer) : null;
       const ath = ev.tag ? byTag.get(ev.tag) ?? null : null;
       const { code, seq } = extractEmitColumns(ev);
       const cls = classifyDebugEvent({
@@ -400,7 +421,7 @@ const buildDebugRows = (
         level: cls.level,
         phase: cls.phase,
         timeText: clock,
-        serial: dev ?? "",
+        serial: timer ?? "",
         code,
         stationName: st?.name ?? "",
         seq,
@@ -486,6 +507,30 @@ class T0DebugDetails extends LitElement {
       ? this.resolveRaw(row)
       : { line: null, loading: false };
     const highlights = !ath ? emitHighlights(row, rawInfo.line) : [];
+    const expandable = hasExpandableDebugDetails(row, rawInfo.line);
+    const rawReason = row.event.op === "raw" ? row.event.reason : undefined;
+
+    const summaryContent = ath
+      ? html`
+        <span>
+          ${ath.bib !== undefined
+            ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", this.lang)} ${ath.bib}">${ath.bib}</span> `
+            : null}${ath.gn} ${ath.fn}
+          <span class="text-muted-foreground">(${ath.cat})</span>
+          ${gateSummary
+            ? html`<span class="text-muted-foreground"> ${gateSummary}</span>`
+            : rawReason
+            ? html`<span class="text-muted-foreground"> ${rawReason}</span>`
+            : null}
+        </span>
+      `
+      : gateSummary
+      ? html`<span class="text-muted-foreground">${gateSummary}${highlights.length > 0 ? ` ${highlights.join(" ")}` : ""}</span>`
+      : html`<span class="text-muted-foreground">${highlights.join(" ") || row.event.id}</span>`;
+
+    if (!expandable) {
+      return html`<div class="t0-debug-summary-plain">${summaryContent}</div>`;
+    }
 
     let panel = null;
     if (this.open) {
@@ -497,8 +542,6 @@ class T0DebugDetails extends LitElement {
         </div>
       `;
     }
-
-    const rawReason = row.event.op === "raw" ? row.event.reason : undefined;
 
     return html`
       <details
@@ -516,25 +559,7 @@ class T0DebugDetails extends LitElement {
           );
         }}"
       >
-        <summary class="t0-debug-summary">
-          ${ath
-            ? html`
-              <span>
-                ${ath.bib !== undefined
-                  ? html`<span class="t0-bib-badge mono" title="${t("athlete.bib", this.lang)} ${ath.bib}">${ath.bib}</span> `
-                  : null}${ath.gn} ${ath.fn}
-                <span class="text-muted-foreground">(${ath.cat})</span>
-                ${gateSummary
-                  ? html`<span class="text-muted-foreground"> · ${gateSummary}</span>`
-                  : rawReason
-                  ? html`<span class="text-muted-foreground"> · ${rawReason}</span>`
-                  : null}
-              </span>
-            `
-            : gateSummary
-            ? html`<span class="text-muted-foreground">${gateSummary}${highlights.length > 0 ? ` · ${highlights.join(" · ")}` : ""}</span>`
-            : html`<span class="text-muted-foreground">${highlights.join(" · ") || row.event.id}</span>`}
-        </summary>
+        <summary class="t0-debug-summary">${summaryContent}</summary>
         ${panel}
       </details>
     `;

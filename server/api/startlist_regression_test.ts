@@ -583,7 +583,7 @@ describe("Startlist Gate 2 Empirical Probe & Regression Tests", () => {
         id: "pass-1",
         ns: finishNs,
         src: "emit",
-        device: "876200564",
+        timer: "876200564",
         tag: "1001",
       },
     ]);

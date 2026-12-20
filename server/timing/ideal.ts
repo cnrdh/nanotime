@@ -25,7 +25,7 @@ import type {
 import {
   type TimeSignalEvent,
   compareSignalEvents,
-  signalDevice,
+  signalTimer,
 } from "./signal_event.ts";
 
 export interface CalendarDateParts {
@@ -863,7 +863,7 @@ export const computeIdealDiagnostics = (
       ev.athleteId || ev.bib !== undefined || ev.tag,
     );
     if (!hasIdentity && ev.src === "photocell") continue;
-    const timer = signalDevice(ev) ?? ev.station ?? "";
+    const timer = signalTimer(ev) ?? ev.station ?? "";
     if (!isIdealFinishTimer(race, timer)) continue;
     passes.push({
       ns: ev.ns,

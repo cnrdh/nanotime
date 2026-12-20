@@ -1,9 +1,9 @@
 import { MAX_EMIT_ELAPSED_NS } from "../ingest/emit/elapsed.ts";
 import type { GroupTimerSpec } from "../types.ts";
-import { signalDevice, type TimeSignalPass, type TimeSignalStart } from "./signal_event.ts";
+import { signalTimer, type TimeSignalPass, type TimeSignalStart } from "./signal_event.ts";
 
 export type ChipRead = TimeSignalPass | TimeSignalStart;
-export const normalizeChipDevice = (s: string) => s.replace(/^emit:/, "").split(":")[0];
+export const normalizeChipTimer = (s: string) => s.replace(/^emit:/, "").split(":")[0];
 const abs = (n: bigint) => n < 0n ? -n : n;
 const compare = (a: bigint, b: bigint) => a < b ? -1 : a > b ? 1 : 0;
 /** Maximum span of reset estimates from independent checkpoints, not a gate matching window. */
@@ -22,8 +22,8 @@ export function chipResetNs(read: ChipRead): bigint | undefined {
 }
 
 export function readAtCheckpoint(read: ChipRead, checkpoint: GroupTimerSpec): boolean {
-  const device = normalizeChipDevice(signalDevice(read) ?? "");
-  return !!device && (checkpoint.ids ?? []).some(id => normalizeChipDevice(id) === device);
+  const timer = normalizeChipTimer(signalTimer(read) ?? "");
+  return !!timer && (checkpoint.ids ?? []).some(id => normalizeChipTimer(id) === timer);
 }
 
 /** Broad course sanity limits; distances are cumulative kilometres from the start. */
@@ -73,7 +73,7 @@ export function corroborateTagResets(trace: readonly ChipRead[], course: readonl
     const finishReads = reads.filter(atFinish);
     // A reset after finishing, a reversed course or a shared receiver alone is insufficient.
     if (!splitReads.some(s => finishReads.some(f => s.ns < f.ns &&
-      normalizeChipDevice(signalDevice(s) ?? "") !== normalizeChipDevice(signalDevice(f) ?? "")))) continue;
+      normalizeChipTimer(signalTimer(s) ?? "") !== normalizeChipTimer(signalTimer(f) ?? "")))) continue;
     reads.sort((a, b) => compare(a.ns, b.ns) || a.id.localeCompare(b.id));
     evidence.push({ resetNs, reads });
   }

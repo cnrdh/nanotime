@@ -55,10 +55,10 @@ test("chip fallback uses the start receiver even with no photocells or pairing d
   assert.equal(baseline.matchedPhotocellByEventId.size, 0);
   assert.deepEqual(withoutUpdatedAt(run([...input, ...input].reverse()).resultsByAthleteId.get(athlete.id)!), withoutUpdatedAt(baseline.resultsByAthleteId.get(athlete.id)!));
   assert.equal(run(events, false).resultsByAthleteId.get(athlete.id)?.finishNs, ns("15:27:01.697"));
-  assert.equal(run(input.filter(e => !(e.op === "pass" && e.device === "876200541"))).resultsByAthleteId.get(athlete.id)?.finishNs, ns("15:27:01.661"));
+  assert.equal(run(input.filter(e => !(e.op === "pass" && e.timer === "876200541"))).resultsByAthleteId.get(athlete.id)?.finishNs, ns("15:27:01.661"));
   // A valid backup photocell wins over the primary's uncorrected chip read.
   assert.equal(run([...input, gateSignalToGateEvent(gates[3])]).resultsByAthleteId.get(athlete.id)?.finishNs, ns("15:27:01.997"));
-  const manual: TimeSignalEvent = { v: 0, id: "manual-finish", op: "pass", src: "operator", athleteId: athlete.id, device: "876200543", ns: ns("15:27:01.500") };
+  const manual: TimeSignalEvent = { v: 0, id: "manual-finish", op: "pass", src: "operator", athleteId: athlete.id, timer: "876200543", ns: ns("15:27:01.500") };
   assert.equal(run([...input, manual]).resultsByAthleteId.get(athlete.id)?.finishNs, manual.ns);
   assert.equal(baseline.auditSignalsByAthleteId.get(athlete.id)?.filter(s => s.src === "emit").length, 2);
   const machine = new RaceStateMachine(selectedRace, [starter]);
@@ -195,7 +195,7 @@ test("use a backup photocell when the first chip receiver has none; voiding all 
 
 test("late receiver data and replay keep the browser result on a photocell", () => {
   const machine = new RaceStateMachine(race, [athlete]);
-  const first = events.filter(e => e.device !== "876200541");
+  const first = events.filter(e => e.timer !== "876200541");
   machine.applySignalNdjson(first.map(stringifyTimeSignal).join("\n"));
   assert.equal(machine.getAthleteResult(athlete.id)?.used, "PT26M1.97S");
   machine.applySignalNdjson(events.map(stringifyTimeSignal).join("\n"));

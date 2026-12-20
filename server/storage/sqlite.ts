@@ -529,6 +529,25 @@ export class SqliteStorage implements StorageBackend {
     if (!chunkCols.has("raw_name")) {
       this.#db.exec("ALTER TABLE race_signal_chunks ADD COLUMN raw_name TEXT;");
     }
+    const hasLegacyDevice = this.#db
+      .prepare(
+        "SELECT 1 FROM race_events WHERE json_extract(data, '$.device') IS NOT NULL LIMIT 1",
+      )
+      .get();
+    if (hasLegacyDevice) {
+      this.#db.exec(`
+        UPDATE race_events
+        SET data = json_remove(
+          json_set(
+            data,
+            '$.timer',
+            COALESCE(json_extract(data, '$.timer'), json_extract(data, '$.device'))
+          ),
+          '$.device'
+        )
+        WHERE json_extract(data, '$.device') IS NOT NULL;
+      `);
+    }
   }
 
   #bumpCursor(raceId: string): void {

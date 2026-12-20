@@ -39,7 +39,7 @@ const race: Race = {
 const athlete: Starter = { id: "a", bib: 1, gn: "Athlete", fn: "One", gender: "m", cat: "M", group: "3km", startplanned: "09:30:30", tags: ["100"], start: ns(1491) };
 const second: Starter = { ...athlete, id: "b", bib: 2, fn: "Two", tags: ["200"], startplanned: "09:31:00", start: undefined };
 const policy = { receiverPriority: ["876200541", "876200543"], replayAutomatic: true as const };
-const legacy: TimeSignalEvent = { v: 0, id: "gate-match:876100193:old", op: "start", src: "gate", device: "876100193", athleteId: "a", ns: ns(1491) };
+const legacy: TimeSignalEvent = { v: 0, id: "gate-match:876100193:old", op: "start", src: "gate", timer: "876100193", athleteId: "a", ns: ns(1491) };
 const material = (rows: any[]) => rows.map(({ updatedAt: _, ...row }) => row);
 
 function source(): EliteSnapshot {
@@ -96,7 +96,7 @@ test("mixed-role receivers: explicit priority replaces only proven automatic sta
     assert.equal(run([...f.state.reduced.signalLog, override]).resultsByAthleteId.get("a")!.startNs, ns(999));
     assert.equal(run([...f.state.reduced.signalLog, override, { ...voidPrimary, id: "void-manual", target: "manual" }]).resultsByAthleteId.get("a")!.startNs, ns(402));
     assert.equal(run(f.state.reduced.signalLog.filter(e => e !== legacy && e.id !== legacy.id), [{ ...athlete, start: ns(888) }, second]).resultsByAthleteId.get("a")!.startNs, ns(888), "unproven cached start is preserved");
-    assert.equal(run(f.state.reduced.signalLog.filter(e => e.id !== primaryId && e.device !== "876200543")).resultsByAthleteId.get("a")!.startNs, ns(0), "disallowed 193 cannot become fallback");
+    assert.equal(run(f.state.reduced.signalLog.filter(e => e.id !== primaryId && e.timer !== "876200543")).resultsByAthleteId.get("a")!.startNs, ns(0), "disallowed 193 cannot become fallback");
   } finally { f.close(); }
 });
 

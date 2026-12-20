@@ -509,7 +509,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:premature",
         ns: zdtNs("2026-04-20T18:15:01.999+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "99",
       },
       // Valid Run 1 pass at exactly +2.000s -> 00:02.000 (wait: use 05:00.000 for realism)
@@ -519,7 +519,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:r1-first",
         ns: zdtNs("2026-04-20T18:20:00.500+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "99",
       },
       // Duplicate Run 1 pass inside window -> ignored
@@ -529,7 +529,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:r1-dup",
         ns: zdtNs("2026-04-20T18:22:00.000+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "99",
       },
       // Exact same elapsed in Run 2 -> diffMs === 0
@@ -539,7 +539,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:r2-exact",
         ns: zdtNs("2026-04-20T18:40:00.500+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "99",
       },
       // Post-end Run 2 pass at 18:49:00.001 -> ignored
@@ -549,7 +549,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:r2-late",
         ns: zdtNs("2026-04-20T18:49:00.001+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "99",
       },
       // Second athlete: 500 ms diff, also in <1 s bucket
@@ -559,7 +559,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:a2-r1",
         ns: zdtNs("2026-04-20T18:20:10.000+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "98",
       },
       {
@@ -568,7 +568,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:a2-r2",
         ns: zdtNs("2026-04-20T18:40:10.500+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "98",
       },
     ];
@@ -611,7 +611,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:a1-r1",
         ns: zdtNs("2026-04-20T18:20:00.000+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "1",
       },
       {
@@ -620,7 +620,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:a1-r2",
         ns: zdtNs("2026-04-20T18:40:00.900+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "1",
       },
       {
@@ -629,7 +629,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:pc-1",
         ns: zdtNs("2026-04-20T18:40:01.200+02:00[Europe/Oslo]"),
         src: "photocell",
-        device: "870100044",
+        timer: "870100044",
         station: "finish",
       },
       // a2: Run 1 = 03:00.000 (18:18:00), Run 2 = 03:00.400 (18:38:00.400) -> diff 400ms (<1 s, rank 1)
@@ -640,7 +640,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:a2-r1",
         ns: zdtNs("2026-04-20T18:18:00.000+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "2",
       },
       {
@@ -649,7 +649,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:a2-r2",
         ns: zdtNs("2026-04-20T18:38:00.400+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "2",
       },
       // a3: unlinked tag "333" passes both runs
@@ -659,7 +659,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:a3-r1",
         ns: zdtNs("2026-04-20T18:21:00.000+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "333",
       },
       {
@@ -668,7 +668,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "emit:870100044:a3-r2",
         ns: zdtNs("2026-04-20T18:41:00.200+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "333",
       },
     ];
@@ -764,7 +764,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "ev-p-r1",
         ns: zdtNs("2026-04-20T18:20:00.000+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "1",
       },
       {
@@ -773,7 +773,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "ev-p-r1-dup",
         ns: zdtNs("2026-04-20T18:22:00.000+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "1",
       },
       {
@@ -782,7 +782,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "ev-p-r2",
         ns: zdtNs("2026-04-20T18:40:00.100+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "1",
       },
       {
@@ -791,7 +791,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "ev-u-r1",
         ns: zdtNs("2026-04-20T18:21:00.000+02:00[Europe/Oslo]"),
         src: "emit",
-        device: "870100044",
+        timer: "870100044",
         tag: "2",
       },
       {
@@ -800,7 +800,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
         id: "ev-gate",
         ns: zdtNs("2026-04-20T18:21:05.000+02:00[Europe/Oslo]"),
         src: "gate",
-        device: "870100044",
+        timer: "870100044",
         gate: "finish",
         state: "trigger",
       },
@@ -848,7 +848,7 @@ describe("Ideal-time & Multi-Run Engine (M1 & M2 Acceptance)", () => {
       id: "ev-shared",
       ns: zdtNs("2026-04-20T18:20:00.000+02:00[Europe/Oslo]"),
       src: "emit",
-      device: "870100044",
+      timer: "870100044",
       tag: "77",
     };
     assert.equal(
