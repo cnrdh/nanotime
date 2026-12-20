@@ -1339,6 +1339,7 @@ export const createRaceSetupHandler = (
       const wasPublic = isRacePublic(race);
       const nowPublic = isRacePublic(updated);
       if (nowPublic) {
+        const newlyPublished = !wasPublic;
         const isOrWasIdeal = race.competition === "ideal" ||
           updated.competition === "ideal";
         const idealSignalRebuild = isOrWasIdeal && (
@@ -1348,17 +1349,31 @@ export const createRaceSetupHandler = (
           ("timing" in body && body.timing !== undefined) ||
           ("public" in body && body.public === true)
         );
-        const only: RaceSnapshotKind[] = idealSignalRebuild
+        const timersChanged = "timers" in body && body.timers !== undefined;
+        const existingChunks = !newlyPublished && !idealSignalRebuild &&
+            !timersChanged
+          ? await storage.listRaceSignalChunks(updated.id, 0)
+          : null;
+        const needsSignalPublish = newlyPublished || idealSignalRebuild ||
+          timersChanged ||
+          (existingChunks !== null && existingChunks.length === 0);
+        const only: RaceSnapshotKind[] = needsSignalPublish
           ? ["signal", "meta", "startlist", "times", "live"]
-          : wasPublic
-          ? ["meta", "times", "live"]
-          : ["meta", "startlist", "times", "live"];
-        await publishRaceSnapshots(updated, storage, r2, {
+          : ["meta", "times", "live"];
+        const pubRes = await publishRaceSnapshots(updated, storage, r2, {
           only,
-          persistManifest: idealSignalRebuild,
+          persistManifest: needsSignalPublish,
         });
+        if (pubRes.signalChunks) {
+          if (pubRes.signalChunks.length > 0) {
+            updated.signalChunks = pubRes.signalChunks;
+          } else {
+            delete updated.signalChunks;
+          }
+        }
       } else if (wasPublic) {
         await deleteRaceSnapshots(updated.id, r2, storage);
+        delete updated.signalChunks;
       }
     }
 
