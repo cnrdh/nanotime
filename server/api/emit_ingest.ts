@@ -33,11 +33,9 @@ interface RawBatchBody {
   checkpoints?: PollCheckpoint[];
 }
 
-// Stop reading before buffering an oversized/chunked body; content-length is only a hint.
-async function readBatch(request: Request): Promise<RawBatchBody> {
-  if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
-    throw new HTTPException(415, { message: "Expected application/json" });
-  }
+const MAX_CHECKPOINTS_HEADER_BYTES = 16_384;
+
+async function readBoundedText(request: Request): Promise<string> {
   const reader = request.body?.getReader();
   if (!reader) throw new HTTPException(400, { message: "Missing batch" });
   const decoder = new TextDecoder();
@@ -57,6 +55,43 @@ async function readBatch(request: Request): Promise<RawBatchBody> {
   } finally {
     reader.releaseLock();
   }
+  return text;
+}
+
+function parseCheckpointsHeader(raw: string | null): PollCheckpoint[] | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  if (raw.length > MAX_CHECKPOINTS_HEADER_BYTES) {
+    throw new HTTPException(400, { message: "X-Emit-Checkpoints header too large" });
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) throw new Error("not array");
+    return parsed as PollCheckpoint[];
+  } catch {
+    throw new HTTPException(400, { message: "Invalid X-Emit-Checkpoints header" });
+  }
+}
+
+// Stop reading before buffering an oversized/chunked body; content-length is only a hint.
+async function readBatch(
+  request: Request,
+  opts: { allowPlainText?: boolean } = {},
+): Promise<RawBatchBody> {
+  const ct = (request.headers.get("content-type") ?? "").toLowerCase();
+  if (opts.allowPlainText && ct.startsWith("text/plain")) {
+    const text = await readBoundedText(request);
+    const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
+    const checkpoints = parseCheckpointsHeader(request.headers.get("x-emit-checkpoints"));
+    return { lines, ...(checkpoints ? { checkpoints } : {}) };
+  }
+  if (!ct.startsWith("application/json")) {
+    throw new HTTPException(415, {
+      message: opts.allowPlainText
+        ? "Expected text/plain or application/json"
+        : "Expected application/json",
+    });
+  }
+  const text = await readBoundedText(request);
   try {
     return JSON.parse(text) as RawBatchBody;
   } catch {
@@ -243,7 +278,7 @@ async function authorizeRaceEmitAccess(
     return { ok: true, race };
   }
   if (isMutation) {
-    assertSameOriginMutation(c, { requireJson: true });
+    assertSameOriginMutation(c, { requireJson: false });
   }
   const user = await readSessionUser(c, authConfig, storage);
   if (!user) {
@@ -303,7 +338,7 @@ export const createRaceEmitBatchesHandler = (
     }
     const auth = await authorizeRaceEmitAccess(c, storage, authConfig, raceId, true);
     if (!auth.ok) return auth.response;
-    const body = await readBatch(c.req.raw);
+    const body = await readBatch(c.req.raw, { allowPlainText: true });
     if (!body || typeof body !== "object") {
       throw new HTTPException(400, { message: "Invalid Emit batch" });
     }

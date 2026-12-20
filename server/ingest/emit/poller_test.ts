@@ -11,11 +11,13 @@ import { pollIncidentsFromEmitApi } from "./poll.ts";
 import {
   buildEmitPortGapUrl,
   buildEmitTagPassGapUrl,
+  createNodeEmitTransport,
   EmitHttpError,
   type EmitTransport,
   FetchEmitTransport,
   findPortMessageIdGaps,
   findTagPassMessageIdGaps,
+  formatEmitError,
   normalizeNextRequest,
   parseEmitCursorF,
   pollEmitIncidents,
@@ -1243,6 +1245,136 @@ test("poller recovers earlier race-day TagPassMessages via leading gap even when
   assertEquals(stats.incidentsSeen, 2);
   assertEquals(stats.incidentsInserted, 2);
   assertEquals(stats.stoppedReason, "once_complete");
+});
+
+test("formatEmitError surfaces nested cause codes and AggregateError details", () => {
+  const socketErr = Object.assign(new Error("other side closed"), {
+    code: "UND_ERR_SOCKET",
+  });
+  const fetchErr = new TypeError("fetch failed", { cause: socketErr });
+  assertStrictEquals(
+    formatEmitError(fetchErr),
+    "fetch failed (UND_ERR_SOCKET: other side closed)",
+  );
+
+  const agg = new AggregateError(
+    [
+      Object.assign(new Error("connect ECONNREFUSED ::1:443"), { code: "ECONNREFUSED" }),
+      Object.assign(new Error("connect ETIMEDOUT 1.2.3.4:443"), { code: "ETIMEDOUT" }),
+    ],
+    "",
+  );
+  const aggFetchErr = new TypeError("fetch failed", { cause: agg });
+  assertStrictEquals(
+    formatEmitError(aggFetchErr),
+    "fetch failed (connect ECONNREFUSED ::1:443; connect ETIMEDOUT 1.2.3.4:443)",
+  );
+
+  assertStrictEquals(formatEmitError(new Error("plain error")), "plain error");
+});
+
+test("createNodeEmitTransport retries transient fetch failed / 503 with connection: close and skips non-retryable 404", async () => {
+  const serial = 876200503;
+  const url = `https://api.emit.se/v1/incidents/${serial}?MinDate=20261220000000`;
+  const delays: number[] = [];
+  const headersSeen: Array<string | null> = [];
+  let attempt = 0;
+
+  const transport = createNodeEmitTransport({
+    maxRetries: 3,
+    retryDelayMs: 100,
+    sleepFn: (ms) => {
+      delays.push(ms);
+      return Promise.resolve();
+    },
+    fetchFn: async (_input, init) => {
+      attempt += 1;
+      headersSeen.push(new Headers(init?.headers).get("connection"));
+      if (attempt === 1) {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }),
+        });
+      }
+      if (attempt === 2) {
+        return new Response("busy", { status: 503, statusText: "Service Unavailable" });
+      }
+      return new Response(
+        JSON.stringify(makePage([makeTagIncident(1, 1, serial)], url, "s1", serial)),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+
+  const page = await transport.fetchPage(url);
+  assertStrictEquals(page.Incidents.length, 1);
+  assertEquals(delays, [100, 200]);
+  assertEquals(headersSeen, ["close", "close", "close"]);
+
+  // 404 must NOT retry
+  let notFoundAttempts = 0;
+  const nonRetryTransport = createNodeEmitTransport({
+    maxRetries: 3,
+    retryDelayMs: 100,
+    sleepFn: () => Promise.resolve(),
+    fetchFn: async () => {
+      notFoundAttempts += 1;
+      return new Response("not found", { status: 404, statusText: "Not Found" });
+    },
+  });
+  await assert.rejects(
+    () => nonRetryTransport.fetchPage(url),
+    (err: unknown) => err instanceof EmitHttpError && err.status === 404,
+  );
+  assertStrictEquals(notFoundAttempts, 1);
+});
+
+test("poller reports failing gapUrl instead of main pageUrl on gap fetch error", async () => {
+  const storage = new InMemoryStorage();
+  const serial = 876300043;
+  const page1Url = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-04-20`;
+  const nextSet1 = btoa("idMmin=28350101&idPmin=0&idRmin=0");
+  const nextUrl1 = `https://api.emit.se/v1/incidents/${serial}?MinDate=2026-04-20&f=${nextSet1}`;
+  const expectedGapUrl = buildEmitTagPassGapUrl(page1Url, {
+    idMmin: 0,
+    idMmax: 28350098,
+    idPmin: 0,
+    idRmin: 0,
+  });
+
+  const inc1: EmitIncident = {
+    ...makeTagIncident(28350099, 1, serial, 101, "10:00:00.000"),
+    ServerTimeStamp: "2026-04-21T10:00:00",
+  };
+  const inc2: EmitIncident = {
+    ...makeTagIncident(28350100, 2, serial, 102, "10:00:05.000"),
+    ServerTimeStamp: "2026-04-21T10:00:05",
+  };
+
+  const errorUrls: string[] = [];
+  const transport: EmitTransport = {
+    async fetchPage(url) {
+      if (url === page1Url) return makePage([inc1, inc2], nextUrl1, nextSet1, serial);
+      throw new TypeError("fetch failed", {
+        cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }),
+      });
+    },
+  };
+
+  const stats = await pollEmitIncidents({
+    serial,
+    storage,
+    transport,
+    from: "2026-04-20",
+    maxDate: "2026-04-20",
+    once: true,
+    tagPassMessagePageSize: 2,
+    onError: (_err, ctx) => {
+      errorUrls.push(ctx.url);
+    },
+  });
+
+  assertStrictEquals(stats.stoppedReason, "error");
+  assertEquals(errorUrls, [expectedGapUrl]);
 });
 
 test("static check: poller.ts, poll.ts, and to_time_signal.ts have zero Deno.openKv, node:sqlite, or Date.now coupling", async () => {

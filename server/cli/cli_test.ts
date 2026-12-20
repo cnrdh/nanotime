@@ -326,7 +326,6 @@ test("parsePollCliConfig: parses defaults, env vars, and CLI flag overrides", ()
     T0_TIMEZONE: "UTC",
     T0_STORAGE: "sqlite",
     T0_SQLITE_PATH: "/tmp/env.sqlite",
-    T0_KV_PATH: "/tmp/env.kv",
     POLL_INTERVAL_MS: "2500",
     T0_POLL_MAX_DURATION_MS: "60000",
     T0_MATCH_START_GATE: "true",
@@ -341,7 +340,6 @@ test("parsePollCliConfig: parses defaults, env vars, and CLI flag overrides", ()
   assertEquals(envConfig.timeZone, "UTC");
   assertEquals(envConfig.storage, "sqlite");
   assertEquals(envConfig.sqlitePath, "/tmp/env.sqlite");
-  assertEquals(envConfig.kvPath, "/tmp/env.kv");
   assertEquals(envConfig.intervalMs, 2500);
   assertEquals(envConfig.maxDurationMs, 60000);
   assertEquals(envConfig.matchStartGate, true);
@@ -497,7 +495,7 @@ test("parseVerifyCliArgs: parses defaults, env vars, and CLI overrides", () => {
     {
       T0_RACE_ID: "race-env",
       T0_EQ_EVENT_ID: "85443",
-      T0_STORAGE: "deno-kv",
+      T0_STORAGE: "memory",
       T0_VERIFY_TOLERANCE_MS: "5000",
     },
   );

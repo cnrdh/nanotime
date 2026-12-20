@@ -25,26 +25,156 @@ export class EmitHttpError extends Error {
   }
 }
 
+export interface FetchEmitTransportOptions {
+  /** Per-attempt timeout in milliseconds (0 disables). */
+  timeoutMs?: number;
+  /** Number of retries on transient network errors or HTTP 429/502/503/504 (default: 0). */
+  maxRetries?: number;
+  /** Base retry delay in milliseconds, doubled per attempt (default: 500). */
+  retryDelayMs?: number;
+  /** Extra headers to send (Node-only; avoid forbidden headers in browsers). */
+  headers?: Record<string, string>;
+  sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+const formatSingleError = (err: unknown): string => {
+  if (!(err instanceof Error)) return String(err);
+  const code = (err as Error & { code?: unknown }).code;
+  const codeStr = typeof code === "string" && code.trim() ? code.trim() : "";
+  const msg = err.message?.trim() ?? "";
+  if (err instanceof AggregateError && Array.isArray(err.errors) && err.errors.length > 0) {
+    const parts = err.errors.slice(0, 2).map((sub) => formatSingleError(sub)).filter(Boolean);
+    const agg = parts.join("; ");
+    return msg ? `${msg}: ${agg}` : agg || err.name;
+  }
+  if (codeStr && msg && !msg.includes(codeStr)) return `${codeStr}: ${msg}`;
+  return msg || codeStr || err.name;
+};
+
+/**
+ * Formats an error including any nested `cause` chain (e.g., Node undici's
+ * `TypeError: fetch failed` + `UND_ERR_SOCKET: other side closed`).
+ * Returns `error.message` verbatim when no `cause` is present.
+ */
+export const formatEmitError = (error: unknown): string => {
+  if (!(error instanceof Error)) return String(error);
+  const base = error.message || error.name;
+  const details: string[] = [];
+  const seen = new Set<unknown>([error]);
+  let cursor = (error as Error & { cause?: unknown }).cause;
+  let depth = 0;
+  while (cursor !== undefined && cursor !== null && depth < 4 && !seen.has(cursor)) {
+    seen.add(cursor);
+    const detail = formatSingleError(cursor);
+    if (detail && !base.includes(detail) && !details.includes(detail)) {
+      details.push(detail);
+    }
+    cursor = cursor instanceof Error
+      ? (cursor as Error & { cause?: unknown }).cause
+      : undefined;
+    depth++;
+  }
+  return details.length > 0 ? `${base} (${details.join(" <- ")})` : base;
+};
+
+const isRetryableEmitError = (error: unknown): boolean => {
+  if (error instanceof EmitHttpError) {
+    switch (error.status) {
+      case 429:
+      case 502:
+      case 503:
+      case 504:
+        return true;
+      default:
+        return false;
+    }
+  }
+  return true;
+};
+
+const combineAttemptSignal = (
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): AbortSignal | undefined => {
+  if (timeoutMs <= 0 || typeof AbortSignal.timeout !== "function") {
+    return signal;
+  }
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!signal) return timeoutSignal;
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([signal, timeoutSignal]);
+  }
+  return signal;
+};
+
 export class FetchEmitTransport implements EmitTransport {
   #fetchFn: typeof fetch;
+  #timeoutMs: number;
+  #maxRetries: number;
+  #retryDelayMs: number;
+  #headers?: Record<string, string>;
+  #sleepFn: (ms: number, signal?: AbortSignal) => Promise<void>;
 
   constructor(
     fetchFn: typeof fetch = (input, init) => globalThis.fetch(input, init),
+    options: FetchEmitTransportOptions = {},
   ) {
     this.#fetchFn = fetchFn;
+    this.#timeoutMs = Math.max(0, options.timeoutMs ?? 0);
+    this.#maxRetries = Math.max(0, Math.floor(options.maxRetries ?? 0));
+    this.#retryDelayMs = Math.max(0, options.retryDelayMs ?? 500);
+    this.#headers = options.headers;
+    this.#sleepFn = options.sleepFn ?? sleep;
   }
 
   async fetchPage(
     url: string,
     signal?: AbortSignal,
   ): Promise<EmitIncidentApiV1> {
-    const res = await this.#fetchFn(url, { signal });
-    if (!res.ok) {
-      throw new EmitHttpError(res.status, res.statusText, url);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const init: RequestInit = {
+          signal: combineAttemptSignal(signal, this.#timeoutMs),
+        };
+        if (this.#headers) {
+          init.headers = this.#headers;
+        }
+        const res = await this.#fetchFn(url, init);
+        if (!res.ok) {
+          await res.body?.cancel?.().catch(() => {});
+          throw new EmitHttpError(res.status, res.statusText, url);
+        }
+        return (await res.json()) as EmitIncidentApiV1;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (attempt >= this.#maxRetries || !isRetryableEmitError(error)) {
+          throw error;
+        }
+        const delayMs = this.#retryDelayMs * (2 ** attempt);
+        await this.#sleepFn(delayMs, signal);
+        if (signal?.aborted) throw error;
+      }
     }
-    return (await res.json()) as EmitIncidentApiV1;
   }
 }
+
+/**
+ * Node CLI transport with per-attempt timeout, bounded transient retries, and
+ * `Connection: close` to prevent Node undici from reusing stale keep-alive
+ * sockets dropped by Emit's IIS servers. Never use in browsers.
+ */
+export const createNodeEmitTransport = (
+  options: FetchEmitTransportOptions & { fetchFn?: typeof fetch } = {},
+): FetchEmitTransport => {
+  const { fetchFn, headers, ...rest } = options;
+  return new FetchEmitTransport(fetchFn, {
+    timeoutMs: 30_000,
+    maxRetries: 3,
+    retryDelayMs: 500,
+    headers: { connection: "close", ...headers },
+    ...rest,
+  });
+};
 
 export interface PollEmitIncidentEvent {
   incident: EmitIncident;
@@ -494,6 +624,7 @@ export const pollEmitIncidents = async (
 
     polls += 1;
     const pageUrl = currentUrl;
+    let activeUrl = pageUrl;
     let urlChanged = false;
     let hadError = false;
     let pastMaxDate = false;
@@ -619,7 +750,9 @@ export const pollEmitIncidents = async (
             if (range.minId > range.maxId) continue;
             gapPagesUsed += 1;
             const gapUrl = buildGapUrl(range);
+            activeUrl = gapUrl;
             const gapData = await transport.fetchPage(gapUrl, signal);
+            activeUrl = pageUrl;
             if (signal?.aborted) break;
 
             if (!Array.isArray(gapData?.Incidents)) throw new Error("Invalid Emit gap page: missing Incidents array");
@@ -765,7 +898,7 @@ export const pollEmitIncidents = async (
 
       // Keep synchronous CLI line breaks adjacent to the error, even with concurrent stations.
       const notification = onError?.(error, {
-        url: pageUrl,
+        url: activeUrl,
         consecutiveErrors,
         waitMs: currentInterval,
       });
@@ -775,10 +908,10 @@ export const pollEmitIncidents = async (
         JSON.stringify({
           event: "emit_poll_error",
           serial,
-          url: pageUrl,
+          url: activeUrl,
           consecutiveErrors,
           waitMs: currentInterval,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatEmitError(error),
         }),
       );
 

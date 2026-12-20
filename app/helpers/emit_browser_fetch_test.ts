@@ -24,10 +24,10 @@ const makeRow = (id: number): EmitIncident => ({
 });
 
 describe("browser-direct Emit timing fetch", () => {
-  it("fetches Emit directly, sends 1 compact raw-lines POST when new data arrives, and 0 POSTs when idle", async () => {
+  it("fetches Emit directly, sends 1 verbatim NDTXT text/plain POST when new data arrives, and 0 POSTs when idle", async () => {
     clearBrowserEmitFetchCache();
     let getPlanCalls = 0;
-    const postedBodies: Array<{ lines?: string[]; checkpoints?: Array<{ serial: number; nextRequest: string }> }> = [];
+    const postedBatches: Array<{ contentType: string; lines: string[]; checkpoints?: Array<{ serial: number; nextRequest: string }> }> = [];
     const emitUrls: string[] = [];
 
     const apiFetch: typeof fetch = async (input, init) => {
@@ -44,14 +44,19 @@ describe("browser-direct Emit timing fetch", () => {
         });
       }
       if (url.endsWith(`/api/race/${raceId}/emit-batches`) && init?.method === "POST") {
-        const body = JSON.parse(String(init.body));
-        postedBodies.push(body);
+        const headers = new Headers(init.headers);
+        const contentType = headers.get("content-type") ?? "";
+        const text = String(init.body ?? "");
+        const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+        const rawCp = headers.get("x-emit-checkpoints");
+        const checkpoints = rawCp ? JSON.parse(rawCp) : undefined;
+        postedBatches.push({ contentType, lines, checkpoints });
         return Response.json({
           ok: true,
           raceId,
-          received: body.lines.length,
-          inserted: body.lines.length,
-          signalsInserted: body.lines.length,
+          received: lines.length,
+          inserted: lines.length,
+          signalsInserted: lines.length,
         });
       }
       throw new Error(`Unexpected API call: ${init?.method ?? "GET"} ${url}`);
@@ -77,9 +82,10 @@ describe("browser-direct Emit timing fetch", () => {
     assert.equal(getPlanCalls, 1);
     assert.equal(first.uploadedBatches, 1);
     assert.equal(first.inserted, 2);
-    assert.equal(postedBodies.length, 1);
-    assert.equal(postedBodies[0].lines?.length, 2);
-    assert.equal(postedBodies[0].checkpoints?.[0]?.nextRequest, nextUrl);
+    assert.equal(postedBatches.length, 1);
+    assert.match(postedBatches[0].contentType, /^text\/plain/i);
+    assert.equal(postedBatches[0].lines.length, 2);
+    assert.equal(postedBatches[0].checkpoints?.[0]?.nextRequest, nextUrl);
 
     // Second tick (idle): 0 POSTs to Nanotime, 0 extra plan GETs, resumes directly from nextUrl!
     pageData = [];
@@ -90,7 +96,7 @@ describe("browser-direct Emit timing fetch", () => {
       now: () => 1_010_000,
     });
     assert.equal(getPlanCalls, 1, "reuses cached checkpoint plan within TTL");
-    assert.equal(postedBodies.length, 1, "must send ZERO POSTs to Nanotime when idle");
+    assert.equal(postedBatches.length, 1, "must send ZERO POSTs to Nanotime when idle");
     assert.equal(idle.uploadedBatches, 0);
     assert.equal(idle.inserted, 0);
     assert.equal(emitUrls.at(-1), nextUrl);
@@ -117,13 +123,13 @@ describe("browser-direct Emit timing fetch", () => {
       if (postAttempt === 1) {
         return Response.json({ ok: false, error: "Timing for this race is still processing" }, { status: 409 });
       }
-      const body = JSON.parse(String(init?.body ?? "{}"));
+      const lines = String(init?.body ?? "").split(/\r?\n/).filter((l) => l.trim().length > 0);
       return Response.json({
         ok: true,
         raceId,
-        received: body.lines.length,
-        inserted: body.lines.length,
-        signalsInserted: body.lines.length,
+        received: lines.length,
+        inserted: lines.length,
+        signalsInserted: lines.length,
       });
     };
 

@@ -21,7 +21,6 @@ export interface VerifyCliConfig {
   eqEventId?: number;
   eqFixture?: string;
   storage: StorageKind;
-  kvPath?: string;
   sqlitePath?: string;
   toleranceMs: number;
   resolutionMs?: number;
@@ -45,8 +44,6 @@ export interface VerifyCliResult {
 }
 
 const VALID_STORAGES = new Set<StorageKind>([
-  "both",
-  "deno-kv",
   "sqlite",
   "memory",
 ]);
@@ -92,16 +89,13 @@ const parseStorageKind = (raw: string, source: string): StorageKind => {
   const trimmed = raw.trim() as StorageKind;
   if (!VALID_STORAGES.has(trimmed)) {
     throw new Error(
-      `Invalid ${source} "${raw}". Expected one of: deno-kv, sqlite, memory`,
+      `Invalid ${source} "${raw}". Expected one of: sqlite, memory`,
     );
   }
   return trimmed;
 };
 
-const defaultCliStorageKind = (): StorageKind =>
-  typeof (globalThis as { Deno?: unknown }).Deno === "undefined"
-    ? "sqlite"
-    : "both";
+const defaultCliStorageKind = (): StorageKind => "sqlite";
 
 const readEnvDefault = (): Record<string, string | undefined> => {
   if (typeof process !== "undefined" && process.env) {
@@ -120,8 +114,7 @@ Options:
   --race-id <id>          Nanotime race ID in storage (env: T0_RACE_ID)
   --eq-event <id>         EQ Timing event ID to fetch results from (env: T0_EQ_EVENT_ID)
   --eq-fixture <path>     Local JSON fixture file of EQ results (env: T0_EQ_FIXTURE)
-  --storage <kind>        Storage backend: sqlite | memory | deno-kv | both (default: sqlite, env: T0_STORAGE)
-  --kv-path <path>        Deno KV database path (env: T0_KV_PATH)
+  --storage <kind>        Storage backend: sqlite | memory (default: sqlite, env: T0_STORAGE)
   --sqlite-path <path>    SQLite database path (env: T0_SQLITE_PATH)
   --tolerance-ms <ms>     Extra allowed difference after truncation (default: 0, env: T0_VERIFY_TOLERANCE_MS)
   --resolution-ms <ms>    Override race display precision in ms (default: race precision, normally 100 ms; env: T0_VERIFY_RESOLUTION_MS)
@@ -145,7 +138,6 @@ export const parseVerifyCliArgs = (
     storage: env.T0_STORAGE?.trim()
       ? parseStorageKind(env.T0_STORAGE, "T0_STORAGE")
       : defaultCliStorageKind(),
-    kvPath: env.T0_KV_PATH?.trim() || undefined,
     sqlitePath: env.T0_SQLITE_PATH?.trim() || undefined,
     toleranceMs: hasExplicitTolerance
       ? parseNumberStrict(env.T0_VERIFY_TOLERANCE_MS!, "T0_VERIFY_TOLERANCE_MS")
@@ -210,12 +202,6 @@ export const parseVerifyCliArgs = (
       case "--storage": {
         const { val, nextIdx } = takeValue(i, inlineVal, flag);
         config.storage = parseStorageKind(val, flag);
-        i = nextIdx;
-        break;
-      }
-      case "--kv-path": {
-        const { val, nextIdx } = takeValue(i, inlineVal, flag);
-        config.kvPath = val.trim();
         i = nextIdx;
         break;
       }
@@ -291,35 +277,10 @@ export const runVerifyCli = async (
     return { exitCode: 0, help: true };
   }
 
-  if (!deps?.storage && config.storage === "both") {
-    const kvRes = await runVerifyCli(
-      { ...config, storage: "deno-kv" },
-      { ...deps, log: (s) => !config.json && log(`[deno-kv]\n${s}`) },
-    );
-    const sqliteRes = await runVerifyCli(
-      { ...config, storage: "sqlite" },
-      { ...deps, log: (s) => !config.json && log(`\n[sqlite]\n${s}`) },
-    );
-    if (config.json) {
-      log(
-        JSON.stringify(
-          { "deno-kv": kvRes.report, sqlite: sqliteRes.report },
-          null,
-          2,
-        ),
-      );
-    }
-    return {
-      exitCode: Math.max(kvRes.exitCode, sqliteRes.exitCode),
-      report: kvRes.report,
-    };
-  }
-
   const ownsStorage = !deps?.storage;
   const storage = deps?.storage ??
     (await createStorage({
       kind: config.storage,
-      kvPath: config.kvPath,
       sqlitePath: config.sqlitePath,
     }));
 

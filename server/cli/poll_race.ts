@@ -6,8 +6,8 @@ import "../helpers/temporal_polyfill.ts";
 import { pathToFileURL } from "node:url";
 import { emitBaseV1 } from "../ingest/emit/incidents_api.ts";
 import {
+  createNodeEmitTransport,
   type EmitTransport,
-  FetchEmitTransport,
   pollEmitIncidents,
   type PollEmitStats,
 } from "../ingest/emit/poller.ts";
@@ -19,9 +19,8 @@ import {
 import { createStorage, type StorageKind } from "../storage/factory.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import {
-  buildTagBearerLookup,
   emitTimerSerials,
-  processIncidentIntoSignals,
+  processIncidentsIntoSignals,
   recomputeRaceResults,
 } from "../timing/engine.ts";
 import { matchStartGateSignalsBatch } from "../timing/start_gate.ts";
@@ -34,7 +33,6 @@ export interface PollCliConfig {
   from?: string;
   timeZone: string;
   storage: StorageKind;
-  kvPath?: string;
   sqlitePath?: string;
   intervalMs: number;
   maxDurationMs?: number;
@@ -62,8 +60,6 @@ export interface PollCliResult {
 }
 
 const VALID_STORAGES = new Set<StorageKind>([
-  "both",
-  "deno-kv",
   "sqlite",
   "memory",
 ]);
@@ -116,16 +112,13 @@ const parseStorageKind = (raw: string, source: string): StorageKind => {
   const trimmed = raw.trim() as StorageKind;
   if (!VALID_STORAGES.has(trimmed)) {
     throw new Error(
-      `Invalid ${source} "${raw}". Expected one of: deno-kv, sqlite, memory`,
+      `Invalid ${source} "${raw}". Expected one of: sqlite, memory`,
     );
   }
   return trimmed;
 };
 
-const defaultCliStorageKind = (): StorageKind =>
-  typeof (globalThis as { Deno?: unknown }).Deno === "undefined"
-    ? "sqlite"
-    : "both";
+const defaultCliStorageKind = (): StorageKind => "sqlite";
 
 const readEnvDefault = (): Record<string, string | undefined> => {
   if (typeof process !== "undefined" && process.env) {
@@ -151,8 +144,7 @@ Options:
   --emit-serial <serial,...>   Emit station serial(s), repeatable or comma-separated (env: T0_EMIT_SERIAL)
   --from <YYYYMMDDHHMMSS|URL> Replay from this Emit server time (ISO also accepted; env: T0_EMIT_FROM)
   --timezone <iana>            IANA time zone (default: Europe/Oslo, env: T0_TIMEZONE)
-  --storage <kind>             Storage backend: sqlite | memory | deno-kv | both (default: sqlite, env: T0_STORAGE)
-  --kv-path <path>             Deno KV database path (env: T0_KV_PATH)
+  --storage <kind>             Storage backend: sqlite | memory (default: sqlite, env: T0_STORAGE)
   --sqlite-path <path>         SQLite database path (env: T0_SQLITE_PATH)
   --interval-ms <ms>          Wait between checks (default: ${DEFAULT_POLL_INTERVAL_MS}, min: 500; env: POLL_INTERVAL_MS)
   --max-duration-ms <ms>       Stop polling after duration ms (env: T0_POLL_MAX_DURATION_MS)
@@ -179,7 +171,6 @@ export const parsePollCliConfig = (
     storage: env.T0_STORAGE?.trim()
       ? parseStorageKind(env.T0_STORAGE, "T0_STORAGE")
       : defaultCliStorageKind(),
-    kvPath: env.T0_KV_PATH?.trim() || undefined,
     sqlitePath: env.T0_SQLITE_PATH?.trim() || undefined,
     intervalMs: env.POLL_INTERVAL_MS?.trim()
       ? parsePollIntervalMs(env.POLL_INTERVAL_MS)
@@ -284,12 +275,6 @@ export const parsePollCliConfig = (
       case "--storage": {
         const { val, nextIdx } = takeValue(i, inlineVal, flag);
         config.storage = parseStorageKind(val, flag);
-        i = nextIdx;
-        break;
-      }
-      case "--kv-path": {
-        const { val, nextIdx } = takeValue(i, inlineVal, flag);
-        config.kvPath = val.trim();
         i = nextIdx;
         break;
       }
@@ -423,11 +408,10 @@ export const runPollCli = async (
   const storage = deps?.storage ??
     (await createStorage({
       kind: config.storage,
-      kvPath: config.kvPath,
       sqlitePath: config.sqlitePath,
     }));
 
-  const transport = deps?.transport ?? new FetchEmitTransport();
+  const transport = deps?.transport ?? createNodeEmitTransport();
   const controller = new AbortController();
 
   const externalSignal = deps?.signal;
@@ -511,11 +495,9 @@ export const runPollCli = async (
       );
     }
 
-    const tagBearers = await buildTagBearerLookup(storage, race.id);
-
     // Serialize signal processing + start-gate matching across concurrent
-    // station pollers so tagBearers, alreadyStartedIds, and RaceResultRecords
-    // stay strictly consistent while HTTP polling remains concurrent.
+    // station pollers so storage writes and RaceResultRecords stay consistent
+    // while HTTP polling remains concurrent.
     let signalChain: Promise<void> = Promise.resolve();
     const enqueueSignalWork = (fn: () => Promise<void>): Promise<void> => {
       const next = signalChain.then(fn, fn);
@@ -555,47 +537,31 @@ export const runPollCli = async (
               received: page.incidentCount, inserted: page.insertedCount, catchingUp: page.urlChanged,
               at: Temporal.Now.instant().toString() }));
           }),
-          onIncident: ({ incident }) =>
+          onIncidents: (events) =>
             enqueueSignalWork(async () => {
-              const outcome = await processIncidentIntoSignals({
-                race: resolvedRace,
-                incident,
+              const outcomes = await processIncidentsIntoSignals(
+                resolvedRace,
+                events.map((e) => e.incident),
                 storage,
-                tagBearers, deferRecompute: true,
-              });
-              needsRecompute ||= outcome.inserted;
-              if (
-                config.matchStartGate &&
-                outcome.kind === "gate" &&
-                outcome.inserted
-              ) {
-                const batch = await matchStartGateSignalsBatch({
+              );
+              const insertedGates = [];
+              for (const outcome of outcomes) {
+                if (outcome.inserted) {
+                  needsRecompute = true;
+                  if (outcome.kind === "gate") {
+                    insertedGates.push(outcome.signal);
+                  }
+                }
+              }
+              if (config.matchStartGate && insertedGates.length > 0) {
+                await matchStartGateSignalsBatch({
                   race: resolvedRace,
                   storage,
-                  signals: [outcome.signal],
+                  signals: insertedGates,
                   options: config.maxGateDeviationMs !== undefined
                     ? { maxDeviationMs: config.maxGateDeviationMs }
                     : undefined,
                 });
-                for (const item of batch.results) {
-                  if (
-                    item.outcome.status === "matched" &&
-                    item.outcome.starter
-                  ) {
-                    const updatedStarter = item.outcome.starter;
-                    for (const tag of new Set(updatedStarter.tags ?? [])) {
-                      const list = tagBearers.get(String(tag));
-                      if (list) {
-                        const idx = list.findIndex(
-                          (a) => a.id === updatedStarter.id,
-                        );
-                        if (idx >= 0) {
-                          list[idx] = updatedStarter;
-                        }
-                      }
-                    }
-                  }
-                }
               }
             }),
         })

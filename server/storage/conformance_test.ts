@@ -27,8 +27,6 @@ const assertEquals = assert.deepStrictEqual;
 const assertNotEquals = assert.notDeepStrictEqual;
 const assertStrictEquals = assert.strictEqual;
 
-const HAS_DENO = typeof (globalThis as { Deno?: unknown }).Deno !== "undefined";
-
 /**
  * In-memory D1Database mock backed by node:sqlite that intentionally casts
  * SQLite INTEGER (bigint) results to float64 Number() on read, simulating
@@ -144,24 +142,6 @@ const backends: BackendFactory[] = [
       cleanup: async () => {},
     }),
   },
-  ...(HAS_DENO
-    ? [
-      {
-        name: "DenoKvStorage (temp file)",
-        create: async () => {
-          const dir = await mkdtemp(join(tmpdir(), "t0_kv_test_"));
-          const kvPath = `${dir}/test.sqlite3`;
-          const storage = await createStorage({ kind: "deno-kv", kvPath });
-          return {
-            storage,
-            cleanup: async () => {
-              await rm(dir, { recursive: true, force: true });
-            },
-          };
-        },
-      },
-    ]
-    : []),
   {
     name: "SqliteStorage (:memory:)",
     create: async () => ({
@@ -592,90 +572,6 @@ for (const backend of backends) {
     await runConformance(backend);
   });
 }
-
-test(
-  "DenoKvStorage preserves legacy numeric race_tag_timer keys (79991 compatibility)",
-  { skip: !HAS_DENO },
-  async () => {
-    const { DenoKvStorage } = await import("./deno_kv.ts");
-    const dir = await mkdtemp(join(tmpdir(), "t0_kv_legacy_"));
-    const kvPath = `${dir}/legacy.sqlite3`;
-    // deno-lint-ignore no-explicit-any
-    const denoGlobal = (globalThis as unknown as {
-      Deno: { openKv(path: string): Promise<any> };
-    }).Deno;
-    const kv = await denoGlobal.openKv(kvPath);
-    try {
-      // Seed exact legacy race 01m9k487sr3tr2vw2cdp57j233 key shapes
-      await kv.set(["race", "01m9k487sr3tr2vw2cdp57j233"], {
-        id: "01m9k487sr3tr2vw2cdp57j233",
-        name: "Adventsrennet 2025 SNN-Cup klassisk",
-        where: { venue: { name: "Storelva skistadion" } },
-        orgs: [{ name: "Kvaløysletta Skilag", country: "" }],
-        active: {
-          from: "2025-12-13T11:00:00+01:00[Europe/Oslo]",
-          until: "2025-12-13T23:59:00+01:00[Europe/Oslo]",
-          timeZone: "Europe/Oslo",
-        },
-        timers: [],
-        categories: [],
-      });
-      await kv.set(
-        ["race_tag_timer", "01m9k487sr3tr2vw2cdp57j233", "10", "876200564", 2007],
-        1765620843951000000n,
-      );
-
-      const storage = new DenoKvStorage(kv, false);
-      const race = await storage.getRace("01m9k487sr3tr2vw2cdp57j233");
-      assert(race !== null);
-      assert(race.active.from instanceof Temporal.ZonedDateTime);
-
-      const signals = await storage.listRaceTagSignals(
-        "01m9k487sr3tr2vw2cdp57j233",
-        "10",
-      );
-      assertEquals(signals, [
-        {
-          raceId: "01m9k487sr3tr2vw2cdp57j233",
-          timer: "876200564",
-          tag: "10",
-          ns: 1765620843951000000n,
-          seq: 2007n,
-        },
-      ]);
-
-      const dup = await storage.saveRaceTagSignal({
-        raceId: "01m9k487sr3tr2vw2cdp57j233",
-        timer: "876200564",
-        tag: "10",
-        ns: 1765620843951000000n,
-        seq: 2007n,
-      });
-      assertEquals(dup, { inserted: false });
-
-      const fresh = await storage.saveRaceTagSignal({
-        raceId: "01m9k487sr3tr2vw2cdp57j233",
-        timer: "876200564",
-        tag: "10",
-        ns: 1765620844000000000n,
-        seq: 2008n,
-      });
-      assertEquals(fresh, { inserted: true });
-      const rawEntry = await kv.get<bigint>([
-        "race_tag_timer",
-        "01m9k487sr3tr2vw2cdp57j233",
-        "10",
-        "876200564",
-        2008,
-      ]);
-      assertEquals(rawEntry.value, 1765620844000000000n);
-      await storage.close();
-    } finally {
-      kv.close();
-      await rm(dir, { recursive: true, force: true });
-    }
-  },
-);
 
 test("SqliteStorage file-backed WAL persistence across reopen", async () => {
   const dir = await mkdtemp(join(tmpdir(), "t0_sqlite_persist_"));

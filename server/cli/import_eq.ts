@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  createNodeEmitTransport,
   type EmitTransport,
-  FetchEmitTransport,
+  formatEmitError,
   pollEmitIncidents,
 } from "../ingest/emit/poller.ts";
 import {
@@ -23,9 +24,8 @@ import {
 import { SqliteStorage } from "../storage/sqlite.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import {
-  buildTagBearerLookup,
   emitTimerSerials,
-  processIncidentIntoSignals,
+  processIncidentsIntoSignals,
   raceCalendarDates,
   recomputeRaceResults,
 } from "../timing/engine.ts";
@@ -592,8 +592,7 @@ export const runImportEqCli = async (
 
     if (shouldPollEmit) {
       emitPolled = true;
-      const transport = deps?.transport ?? new FetchEmitTransport();
-      const tagBearers = await buildTagBearerLookup(storage, race.id);
+      const transport = deps?.transport ?? createNodeEmitTransport();
       const minDate = config.from ?? raceDateString(race);
       const raceDays = raceCalendarDates(race);
       const lastDay = raceDays.at(-1);
@@ -620,21 +619,22 @@ export const runImportEqCli = async (
             saveCheckpoint: true, resumeFromCheckpoint: config.from === undefined,
             timeOverlapMs: DEFAULT_EMIT_OVERLAP_MS,
             once: true,
-            onError: error => { errors.push(`Emit ${serial}: ${error instanceof Error ? error.message : String(error)}`); },
-            onIncident: ({ incident }) =>
+            onError: error => { errors.push(`Emit ${serial}: ${formatEmitError(error)}`); },
+            onIncidents: (events) =>
               enqueue(async () => {
-                const outcome = await processIncidentIntoSignals({
+                const outcomes = await processIncidentsIntoSignals(
                   race,
-                  incident,
+                  events.map((e) => e.incident),
                   storage,
-                  tagBearers,
-                });
-                if (outcome.kind === "tag" && outcome.inserted) {
-                  tagSignalsInserted++;
-                } else if (outcome.kind === "gate" && outcome.inserted) {
-                  gateSignalsInserted++;
-                } else if (outcome.kind === "raw") {
-                  rawIncidentsSeen++;
+                );
+                for (const outcome of outcomes) {
+                  if (outcome.kind === "tag" && outcome.inserted) {
+                    tagSignalsInserted++;
+                  } else if (outcome.kind === "gate" && outcome.inserted) {
+                    gateSignalsInserted++;
+                  } else if (outcome.kind === "raw") {
+                    rawIncidentsSeen++;
+                  }
                 }
               }),
           })

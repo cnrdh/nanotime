@@ -48,14 +48,11 @@ export interface FlagCliConfig {
   bucket: string;
   jurisdiction: string;
   storage: StorageKind;
-  kvPath?: string;
   sqlitePath?: string;
   help: boolean;
 }
 
 const VALID_STORAGES = new Set<StorageKind>([
-  "both",
-  "deno-kv",
   "sqlite",
   "memory",
 ]);
@@ -95,8 +92,7 @@ Options:
   --d1 <name>             Cloudflare D1 database name for production (default: nanotime)
   --bucket <name>         Cloudflare R2 bucket name for production (default: nanotime)
   --jurisdiction <j>      Cloudflare R2 jurisdiction for production (default: eu)
-  --storage <kind>        Storage backend: sqlite | memory | deno-kv | both (default: sqlite)
-  --kv-path <path>        Deno KV database path
+  --storage <kind>        Storage backend: sqlite | memory (default: sqlite)
   --sqlite, --sqlite-path SQLite database path
   -h, --help              Show this help text
 `;
@@ -167,7 +163,6 @@ export const parseFlagCliArgs = (
     bucket: DEFAULT_BUCKET,
     jurisdiction: DEFAULT_JURISDICTION,
     storage: storageRaw,
-    kvPath: env.T0_KV_PATH?.trim() || undefined,
     sqlitePath: env.T0_SQLITE_PATH?.trim() || undefined,
     help: false,
   };
@@ -300,12 +295,6 @@ export const parseFlagCliArgs = (
           throw new Error(`Invalid --storage "${val}"`);
         }
         config.storage = s;
-        i = nextIdx;
-        break;
-      }
-      case "--kv-path": {
-        const { val, nextIdx } = takeValue(i, inlineVal, flag);
-        config.kvPath = val.trim();
         i = nextIdx;
         break;
       }
@@ -534,7 +523,6 @@ export const runFlagCli = async (
   const storage = deps?.storage ??
     (await createStorage({
       kind: config.storage,
-      kvPath: config.kvPath,
       sqlitePath: config.sqlitePath,
     }));
 

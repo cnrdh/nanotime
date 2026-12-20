@@ -17,8 +17,6 @@ import {
 } from "../../timing/engine.ts";
 import { getPairedIdealAthleteIds } from "../../timing/ideal.ts";
 import { reduceRaceStateFromStorage } from "../../timing/reduce_race.ts";
-import type { RaceSignalEvent } from "../../timing/signal_event.ts";
-import { matchStartGateSignalsBatch } from "../../timing/start_gate.ts";
 import type { EmitIncident } from "./types.ts";
 import { raceEmitWindow } from "./relay_protocol.ts";
 import type { Race } from "../../types.ts";
@@ -26,6 +24,7 @@ import {
   type EmitTransport,
   type PollEmitIncidentEvent,
   FetchEmitTransport,
+  formatEmitError,
   pollEmitIncidents,
 } from "./poller.ts";
 
@@ -80,13 +79,10 @@ export const findTodaysActiveRaces = async (
 };
 
 const defaultEmitTransport = (timeoutMs = 5000): EmitTransport =>
-  new FetchEmitTransport((input, init) => {
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
-    const signal = init?.signal
-      ? AbortSignal.any([init.signal, timeoutSignal])
-      : timeoutSignal;
-    return fetch(input, { ...init, signal });
-  });
+  new FetchEmitTransport(
+    (input, init) => fetch(input, init),
+    { timeoutMs, maxRetries: 1, retryDelayMs: 250 },
+  );
 
 interface CollectionSummary {
   pages: number;
@@ -122,7 +118,7 @@ export const pollRaceTimingOnce = (
       checkpointScope: raceEmitPollScope(race.id, from, until), saveCheckpoint: true,
       resumeFromCheckpoint: !opts.replay, continuationOnly: true, from, maxDate: until,
       once: true, maxPages: opts.maxPages ?? 10, onIncidents: accept,
-      onError: err => { summary.errors.push(err instanceof Error ? err.message : String(err)); },
+      onError: err => { summary.errors.push(formatEmitError(err)); },
     })));
     for (const result of settled) {
       if (result.status === "rejected") summary.errors.push(String(result.reason));
@@ -187,7 +183,6 @@ const processRaceTiming = async (
   let signalsInserted = 0;
   const errors: string[] = [];
   const newRawLines: string[] = [];
-  const newSignalEvents: RaceSignalEvent[] = [];
 
   const { from: raceMinDate, until: raceMaxDate } = raceEmitWindow(race);
   const checkpointScope = raceEmitPollScope(race.id, raceMinDate, raceMaxDate);
@@ -228,7 +223,6 @@ const processRaceTiming = async (
     return typeof value === "function" ? value.bind(target) : value;
   } });
 
-  const recovering = needsRecompute;
   const collected = await collect(pollStorage, (events) => enqueueSignalWork(async () => {
     const affected = new Set(events.map(event => event.incident.UnitId));
     try {
@@ -236,26 +230,12 @@ const processRaceTiming = async (
       // signals, so interrupted processing can be repaired without dirtying idle ones.
       for (const serial of affected) await markPending(serial);
       const outcomes = await processIncidentsIntoSignals(race, events.map(e => e.incident), storage);
-      const gates = outcomes.flatMap(outcome => outcome.kind === "gate" && (outcome.inserted || recovering) ? [outcome.signal] : []);
       for (let i = 0; i < outcomes.length; i++) {
         const outcome = outcomes[i];
         needsRecompute ||= outcome.inserted;
         if (outcome.inserted) signalsInserted++;
         if ((events[i].inserted || outcome.inserted) && outcome.kind !== "ignored" && events[i].incident.OriginalMessage?.trim()) {
           newRawLines.push(events[i].incident.OriginalMessage.trim());
-        }
-      }
-      if (gates.length) {
-        const batch = await matchStartGateSignalsBatch({
-          race,
-          storage,
-          signals: gates,
-          options: { deferResultRecompute: true },
-        });
-        for (const item of batch.results) {
-          if (item.outcome.status === "matched" && item.outcome.startEvent) {
-            newSignalEvents.push(item.outcome.startEvent);
-          }
         }
       }
     } catch (error) {
@@ -276,7 +256,7 @@ const processRaceTiming = async (
     precomputedReduced = recomputed.reduced;
   }
 
-  if (inserted > 0 || newRawLines.length > 0 || newSignalEvents.length > 0) {
+  if (inserted > 0 || newRawLines.length > 0) {
     invalidateDualChunkCache(storage, race.id);
   }
 
@@ -288,7 +268,6 @@ const processRaceTiming = async (
       });
     } else if (
       newRawLines.length > 0 ||
-      newSignalEvents.length > 0 ||
       inserted > 0
     ) {
       if (race.competition === "ideal") {
@@ -324,10 +303,10 @@ const processRaceTiming = async (
             reduced: reducedAfter,
           });
         }
-      } else if (newRawLines.length > 0 || newSignalEvents.length > 0) {
+      } else if (newRawLines.length > 0) {
         const appended = await appendLiveSignalChunk(
           race,
-          { rawEmitLines: newRawLines, events: newSignalEvents },
+          { rawEmitLines: newRawLines },
           storage,
           r2,
         );

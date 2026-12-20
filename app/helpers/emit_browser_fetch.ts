@@ -5,6 +5,7 @@ import {
 } from "../../server/ingest/emit/relay_protocol.ts";
 import {
   FetchEmitTransport,
+  formatEmitError,
   pollEmitIncidents,
   type EmitTransport,
 } from "../../server/ingest/emit/poller.ts";
@@ -155,11 +156,13 @@ export const fetchRaceTimingInBrowser = async (
 
   const baseTransport =
     opts.emitTransport ??
-    new FetchEmitTransport((url, init) =>
-      globalThis.fetch(url, {
-        ...init,
-        credentials: "omit",
-      })
+    new FetchEmitTransport(
+      (url, init) =>
+        globalThis.fetch(url, {
+          ...init,
+          credentials: "omit",
+        }),
+      { timeoutMs: 15_000, maxRetries: 1, retryDelayMs: 400 },
     );
 
   const stagedLines: Array<{ key: string; line: string }> = [];
@@ -227,7 +230,7 @@ export const fetchRaceTimingInBrowser = async (
           maxTagPassGapPages: 25,
           signal: opts.signal,
           onError: (err) => {
-            errors.push(`Y${serial}: ${err instanceof Error ? err.message : String(err)}`);
+            errors.push(`Y${serial}: ${formatEmitError(err)}`);
           },
         });
         pages += stats.successfulPages;
@@ -259,12 +262,13 @@ export const fetchRaceTimingInBrowser = async (
     };
   }
 
-  // Partition into bounded batches (<= 500 lines, <= 1 MiB - 64 KiB envelope headroom).
+  // Partition into bounded NDTXT batches (<= 500 lines, <= 1 MiB - 64 KiB headroom).
   const batches: Array<Array<{ key: string; line: string }>> = [];
   let current: Array<{ key: string; line: string }> = [];
   let currentBytes = 0;
   for (const item of stagedLines) {
-    const itemBytes = utf8ByteLength(item.line) + 6;
+    const cleanLine = item.line.replace(/\r?\n$/, "");
+    const itemBytes = utf8ByteLength(cleanLine) + 1;
     if (
       current.length >= EMIT_BATCH_LIMIT ||
       (current.length > 0 && currentBytes + itemBytes > EMIT_BATCH_BYTES - 65_536)
@@ -273,7 +277,7 @@ export const fetchRaceTimingInBrowser = async (
       current = [];
       currentBytes = 0;
     }
-    current.push(item);
+    current.push({ key: item.key, line: cleanLine });
     currentBytes += itemBytes;
   }
   if (current.length > 0) batches.push(current);
@@ -287,17 +291,20 @@ export const fetchRaceTimingInBrowser = async (
     if (opts.signal?.aborted) break;
     const isFinal = i === batches.length - 1;
     const batchItems = batches[i];
-    const payload: { lines: string[]; checkpoints?: PollCheckpoint[] } = {
-      lines: batchItems.map((x) => x.line),
-      ...(isFinal && cpsToUpload.length > 0 ? { checkpoints: cpsToUpload } : {}),
+    const ndtxtBody = `${batchItems.map((x) => x.line).join("\n")}\n`;
+    const headers: Record<string, string> = {
+      "Content-Type": "text/plain; charset=utf-8",
     };
+    if (isFinal && cpsToUpload.length > 0) {
+      headers["X-Emit-Checkpoints"] = JSON.stringify(cpsToUpload);
+    }
     const res = await apiFetch(
       `/api/race/${encodeURIComponent(opts.raceId)}/emit-batches`,
       {
         method: "POST",
         credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        headers,
+        body: ndtxtBody,
         signal: opts.signal,
       },
     );

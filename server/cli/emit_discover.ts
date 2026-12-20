@@ -18,8 +18,8 @@ import {
 import { emitBaseV1 } from "../ingest/emit/incidents_api.ts";
 import { DEFAULT_EMIT_OVERLAP_MS, raceEmitPollScope } from "../ingest/emit/time_cursor.ts";
 import {
+  createNodeEmitTransport,
   type EmitTransport,
-  FetchEmitTransport,
   pollEmitIncidents,
   sleep,
 } from "../ingest/emit/poller.ts";
@@ -571,7 +571,7 @@ export const runEmitDiscover = async (
   deps: EmitDiscoverDeps = {},
 ): Promise<EmitDiscoverSummary> => {
   const fetchFn = deps.fetchFn ?? globalThis.fetch;
-  const emitTransport = deps.emitTransport ?? new FetchEmitTransport(fetchFn);
+  const emitTransport = deps.emitTransport ?? createNodeEmitTransport({ fetchFn, sleepFn: deps.sleepFn });
   const sleepFn = deps.sleepFn ?? sleep;
   const log = deps.log ?? ((line: string) => console.log(line));
   const today = deps.today ?? Temporal.Now.plainDateISO().toString();

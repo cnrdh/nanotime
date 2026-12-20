@@ -6,7 +6,7 @@ import { createStorage, type StorageKind } from "./storage/factory.ts";
 import { LiveEventBus } from "./timing/live_bus.ts";
 
 const resolveStorageKind = (raw: string | undefined): StorageKind => {
-  if (raw === "sqlite" || raw === "memory" || raw === "deno-kv" || raw === "both") {
+  if (raw === "sqlite" || raw === "memory") {
     return raw;
   }
   return "sqlite";
@@ -14,7 +14,6 @@ const resolveStorageKind = (raw: string | undefined): StorageKind => {
 
 const env = typeof process !== "undefined" ? process.env : {};
 const storageKind = resolveStorageKind(env.T0_STORAGE);
-const kvPath = env.T0_KV_PATH;
 const sqlitePath = env.T0_SQLITE_PATH;
 const portEnv = env.T0_PORT ?? env.PORT;
 const port = portEnv !== undefined ? Number(portEnv) : 8000;
@@ -22,8 +21,7 @@ const hostname = env.T0_HOSTNAME ?? env.HOST;
 
 const storage = await createStorage({
   kind: storageKind,
-  kvPath,
-  sqlitePath: sqlitePath ?? (storageKind === "sqlite" || storageKind === "both" ? "./t0.db" : undefined),
+  sqlitePath: sqlitePath ?? (storageKind === "sqlite" ? "./t0.db" : undefined),
 });
 
 const bus = new LiveEventBus();

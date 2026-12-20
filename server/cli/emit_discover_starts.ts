@@ -3,7 +3,7 @@ import "../helpers/temporal_polyfill.ts";
 import { ndjson } from "../helpers/json.ts";
 import { fetchEmitTimingStatus, fetchEmitTimingTags, type EmitTimingStatusRow } from "../ingest/emit/emittiming_live.ts";
 import { StartDiscoveryScanner, matchStationsToStarts } from "../ingest/emit/discover_starts.ts";
-import { FetchEmitTransport, sleep } from "../ingest/emit/poller.ts";
+import { createNodeEmitTransport, sleep } from "../ingest/emit/poller.ts";
 import { guessAndApplyStationsToRace } from "../ingest/emit/station_guess.ts";
 import type { GateSignal } from "../kv/time_signal.ts";
 import type { StorageBackend } from "../storage/types.ts";
@@ -18,7 +18,7 @@ export const runStartDiscover = async (
   const log = deps.log ?? console.log;
   const emit = (value: object) => ndjson(value, log);
   const fetchFn = deps.fetchFn ?? globalThis.fetch;
-  const transport = deps.emitTransport ?? new FetchEmitTransport(fetchFn);
+  const transport = deps.emitTransport ?? createNodeEmitTransport({ fetchFn, sleepFn: deps.sleepFn });
   const scanner = new StartDiscoveryScanner();
   const zone = race.active.timeZone;
   const from = Temporal.ZonedDateTime.from(String(race.active.from)).withTimeZone(zone).toPlainDate().toString();

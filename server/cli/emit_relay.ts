@@ -7,7 +7,7 @@ import { readRemoteJson, remoteRetryMs, RemoteRequestError } from "./remote_http
 import { applyEnvSelection, type CliEnv, DEFAULT_REMOTE_ORIGIN, matchEnvArg, REPO_ROOT } from "./remote_cf.ts";
 import { EmitRelayStore } from "./emit_relay_store.ts";
 import { assertEmitCursor, parseRelayAck, parseRelayPlan, type EmitRelayPlan } from "../ingest/emit/relay_protocol.ts";
-import { FetchEmitTransport, pollEmitIncidents, sleep, type EmitTransport } from "../ingest/emit/poller.ts";
+import { createNodeEmitTransport, formatEmitError, pollEmitIncidents, sleep, type EmitTransport } from "../ingest/emit/poller.ts";
 import { raceEmitPollScope } from "../ingest/emit/time_cursor.ts";
 
 export const HELP = `nt emit poll --env=production [race-id] [options]
@@ -120,9 +120,12 @@ export async function runEmitRelay(cfg: EmitRelayOptions, deps: RelayDeps = {}):
     try { return await readRemoteJson(await fetcher(url, {...init, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(cfg.timeoutMs)])}), maxBytes); }
     finally { clearInterval(timer); }
   };
-  const transport = deps.transport ?? new FetchEmitTransport((url, init) => fetcher(url, {
-    ...init, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(cfg.timeoutMs)]),
-  }));
+  const transport = deps.transport ?? createNodeEmitTransport({
+    fetchFn: (url, init) => fetcher(url, { ...init, redirect: "error" }),
+    timeoutMs: cfg.timeoutMs,
+    maxRetries: 2,
+    sleepFn: deps.sleep,
+  });
   const authHeaders = {"Authorization": `Bearer ${cfg.secret}`};
   const postHeaders = {"Authorization": `Bearer ${cfg.secret}`, "Content-Type": "application/json"};
   let plan: EmitRelayPlan | null = store.loadPlan();
@@ -155,7 +158,7 @@ export async function runEmitRelay(cfg: EmitRelayOptions, deps: RelayDeps = {}):
           if (signal.aborted) break;
           if (terminal(error) || cfg.once) throw error;
           refreshAt = now() + 60_000;
-          output.error(`Configuration: ${String(error)}${plan ? "; using cached stations" : "; retrying in 60s"}`);
+          output.error(`Configuration: ${formatEmitError(error)}${plan ? "; using cached stations" : "; retrying in 60s"}`);
         }
       }
       const stations = (plan?.races ?? []).flatMap(race => race.serials.map(serial => ({race, serial, key: raceEmitPollScope(race.raceId, race.from, race.until) + serial})));
