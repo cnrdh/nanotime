@@ -170,28 +170,139 @@ export const buildFinishTimerIdSet = (
   return finishTimerIds;
 };
 
+const DISTANCE_TOKEN_RE =
+  /(?:(\d+)\s*[x×]\s*)?(\d+(?:[.,]\d+)?)\s*(km|m)(?![a-zA-ZæøåÆØÅ])/gi;
+
+const isAutomaticTagSignal = (sig: TimeSignal): boolean => {
+  if (sig.tag.startsWith("manual:")) return false;
+  switch (sig.src) {
+    case "operator":
+    case "manual":
+    case "camera":
+    case "photocell":
+      return false;
+    default:
+      return true;
+  }
+};
+
+/**
+ * Resolve the official course distance (in km) used for finish-speed sanity checks.
+ * Prefers an explicit `km` on the group's finish timer spec; otherwise parses all
+ * distance tokens from the group name (e.g. `"4x5km"`, `"7.5 km og 5 km"`) and
+ * returns the smallest positive distance so multi-distance group labels never
+ * over-reject legitimate shorter-course finishers.
+ */
+export const resolveCourseFinishKm = (
+  group: Group | undefined,
+  athlete: Starter,
+): number | null => {
+  const groupTimers = group?.timers ?? [];
+  let finalFinishSpecIdx = -1;
+  for (let i = groupTimers.length - 1; i >= 0; i--) {
+    if (groupTimers[i].role === "finish") {
+      finalFinishSpecIdx = i;
+      break;
+    }
+  }
+  for (let i = groupTimers.length - 1; i >= 0; i--) {
+    const t = groupTimers[i];
+    if (
+      t.role === "finish" &&
+      typeof t.km === "number" &&
+      Number.isFinite(t.km) &&
+      t.km > 0
+    ) {
+      return t.km;
+    }
+  }
+  const label = (group?.name ?? athlete.group ?? "").trim();
+  if (!label) return null;
+
+  let minKm: number | null = null;
+  for (const match of label.matchAll(DISTANCE_TOKEN_RE)) {
+    const laps = match[1] ? Number(match[1]) : 1;
+    const rawVal = Number(match[2].replace(",", "."));
+    const unit = match[3].toLowerCase();
+    if (!Number.isFinite(laps) || laps <= 0 || !Number.isFinite(rawVal) || rawVal <= 0) {
+      continue;
+    }
+    const km = laps * (unit === "m" ? rawVal / 1000 : rawVal);
+    if (km > 0 && (minKm === null || km < minKm)) {
+      minKm = km;
+    }
+  }
+  return minKm;
+};
+
+/**
+ * Minimum physically plausible elapsed time for an automatic chip/Emit finish
+ * crossing on cross-country / roller-ski courses, preventing short-lap DNFs or
+ * start-area finish-mat glitches from being ranked as winners:
+ *   - >= 5 km: 36 km/h ceiling (100 s/km = 1:40 /km)
+ *   - 1..5 km: 50 km/h ceiling (72 s/km = 1:12 /km, safe for fast roller-ski sprints)
+ *   - < 1 km, unknown distance, or Ideal Time: disabled (`0n`).
+ */
+export const minPlausibleFinishNs = (
+  race: Race,
+  group: Group | undefined,
+  athlete: Starter,
+  runCount = 1,
+): bigint => {
+  if (race.competition === "ideal") return 0n;
+  const km = resolveCourseFinishKm(group, athlete);
+  if (km === null) return 0n;
+  const effectiveKm = runCount > 1 ? km / runCount : km;
+  if (effectiveKm >= 5) {
+    return BigInt(Math.floor(effectiveKm * 100)) * 1_000_000_000n;
+  }
+  if (effectiveKm >= 1) {
+    return BigInt(Math.floor(effectiveKm * 72)) * 1_000_000_000n;
+  }
+  return 0n;
+};
+
 const evaluateStandardRunPasses = ({
   group,
   startNs,
+  passStartNs,
   afterStart,
   finishTimerIds,
+  minFinishNs = 0n,
 }: {
   group: Group | undefined;
   startNs: bigint | null;
+  passStartNs?: bigint | null;
   afterStart: TimeSignal[];
   finishTimerIds: Set<string>;
+  minFinishNs?: bigint;
 }): {
   passes: RacePassRecord[];
   finishNs: bigint | null;
   matchedFinishPass?: RacePassRecord;
   firstFinishSignal?: TimeSignal;
 } => {
+  const finishOriginNs = passStartNs ?? startNs;
+  const isPlausibleFinishSignal = (sig: TimeSignal): boolean => {
+    if (finishOriginNs === null || minFinishNs <= 0n) return true;
+    if (!isAutomaticTagSignal(sig)) return true;
+    return sig.ns - finishOriginNs >= minFinishNs;
+  };
+
   const finishSignals = afterStart.filter(
     (s) =>
-      finishTimerIds.has(s.timer) ||
-      finishTimerIds.has(normalizeTimerId(s.timer)),
+      (finishTimerIds.has(s.timer) ||
+        finishTimerIds.has(normalizeTimerId(s.timer))) &&
+      isPlausibleFinishSignal(s),
   );
   const groupTimers = group?.timers ?? [];
+  let finalFinishSpecIdx = -1;
+  for (let i = groupTimers.length - 1; i >= 0; i--) {
+    if (groupTimers[i].role === "finish") {
+      finalFinishSpecIdx = i;
+      break;
+    }
+  }
 
   const usedIndices = new Set<number>();
   let prevNs = startNs ?? 0n;
@@ -289,6 +400,9 @@ const evaluateStandardRunPasses = ({
       const minAllowedNs = isSameStationAsPrev
         ? prevNs + MIN_SAME_STATION_LAP_NS
         : prevNs + 1n;
+      if (specIdx === finalFinishSpecIdx && !isPlausibleFinishSignal(sig)) {
+        continue;
+      }
       if (
         (stationIds.has(sig.timer) || stationIds.has(sigNorm)) &&
         sig.ns >= minAllowedNs
@@ -326,15 +440,13 @@ const evaluateStandardRunPasses = ({
     return rec;
   });
 
-  const groupHasFinishSpec = groupTimers.some((gt) => gt.role === "finish");
-  let matchedFinishPass: RacePassRecord | undefined;
-  for (let i = passes.length - 1; i >= 0; i--) {
-    const p = passes[i];
-    if (p.role === "finish" && p.ns !== undefined) {
-      matchedFinishPass = p;
-      break;
-    }
-  }
+  const groupHasFinishSpec = finalFinishSpecIdx >= 0;
+  const finalFinishPass = finalFinishSpecIdx >= 0
+    ? passes[finalFinishSpecIdx]
+    : undefined;
+  const matchedFinishPass = finalFinishPass?.ns !== undefined
+    ? finalFinishPass
+    : undefined;
   const firstFinishSignal = finishSignals[0];
 
   const finishNs: bigint | null = matchedFinishPass?.ns !== undefined
@@ -357,6 +469,7 @@ export const computeAthleteResult = ({
   signals,
   nowIso,
   startSignalSource,
+  skipFinishSanity = false,
 }: {
   race: Race;
   athlete: Starter;
@@ -364,6 +477,8 @@ export const computeAthleteResult = ({
   nowIso?: string;
   /** Gate provenance enables the late-start rule; operator/unknown starts retain their time. */
   startSignalSource?: SignalSource;
+  /** Disables course-speed finish sanity checks (used for synthetic mid-course chip probes). */
+  skipFinishSanity?: boolean;
 }): RaceResultRecord => {
   const sorted = [...signals].sort((a, b) =>
     a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0
@@ -385,6 +500,9 @@ export const computeAthleteResult = ({
   const group = (race.groups ?? []).find((g) => g.name === athlete.group);
   const finishTimerIds = buildFinishTimerIdSet(race, group);
   const windows = (race.runs?.length ?? 0) > 0 ? resolveRaceRunWindows(race) : [];
+  const minFinishNs = skipFinishSanity
+    ? 0n
+    : minPlausibleFinishNs(race, group, athlete, Math.max(1, windows.length));
 
   if (windows.length >= 2) {
     const runRecords: RaceRunResultRecord[] = [];
@@ -412,8 +530,10 @@ export const computeAthleteResult = ({
       const evaluated = evaluateStandardRunPasses({
         group,
         startNs: runStartNs,
+        passStartNs: runPassStartNs,
         afterStart: windowSignals,
         finishTimerIds,
+        minFinishNs,
       });
 
       const runLabel = w.label ?? `Run ${w.run}`;
@@ -537,8 +657,10 @@ export const computeAthleteResult = ({
   const evaluated = evaluateStandardRunPasses({
     group,
     startNs,
+    passStartNs,
     afterStart,
     finishTimerIds,
+    minFinishNs,
   });
 
   let finishNs = evaluated.finishNs;
@@ -607,6 +729,18 @@ export const buildLivePassEvent = ({
     name: matchedTimer?.name ?? signal.timer,
     role: matchedTimer?.role ?? "pass",
   };
+  if (station.role === "finish" && isAutomaticTagSignal(signal)) {
+    const group = (race.groups ?? []).find((g) => g.name === athlete.group);
+    const minFinishNs = minPlausibleFinishNs(race, group, athlete);
+    const finishOriginNs = passStartNs ?? startNs;
+    if (
+      minFinishNs > 0n &&
+      finishOriginNs !== null &&
+      signal.ns - finishOriginNs < minFinishNs
+    ) {
+      return null;
+    }
+  }
 
   return {
     raceId: race.id,

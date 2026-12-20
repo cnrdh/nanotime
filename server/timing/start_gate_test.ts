@@ -679,9 +679,9 @@ test("end-to-end: matched starter.start overrides startplanned in computeAthlete
   const ath = makeStarter("ath-1", 1, "11:00:30", "2001");
   await storage.saveRaceAthlete(race.id, ath);
 
-  // 1. Finish BM tag pass arrives first -> computed using planned start (11:00:30 -> 11:15:30 = PT15M)
+  // 1. Finish BM tag pass arrives first -> computed using planned start (11:00:30 -> 11:25:30 = PT25M)
   const bmMsg =
-    `!8001\tY${FINISH_SERIAL}\tBM\tE11:15:30.000\tT00:15:00.000\tD 02-14\tN2001\tC248\tO0\tM1\tz2025-12-13 11:15:30\t`;
+    `!8001\tY${FINISH_SERIAL}\tBM\tE11:25:30.000\tT00:25:00.000\tD 02-14\tN2001\tC248\tO0\tM1\tz2025-12-13 11:25:30\t`;
   const bmOutcome = await processIncidentIntoSignals({
     race,
     incident: { OriginalMessage: bmMsg },
@@ -693,7 +693,7 @@ test("end-to-end: matched starter.start overrides startplanned in computeAthlete
   assertEquals(beforeGate.length, 1);
   assertEquals(beforeGate[0].startSource, "planned");
   assertEquals(beforeGate[0].startNs, computePlannedStartNs(race, ath));
-  assertEquals(beforeGate[0].usedDurationIso, "PT15M");
+  assertEquals(beforeGate[0].usedDurationIso, "PT25M");
 
   // 2. Start-gate BP incident arrives via processIncidentIntoSignals (gate opens at 11:00:32.500, +2.5s late)
   const bpMsg =
@@ -720,8 +720,8 @@ test("end-to-end: matched starter.start overrides startplanned in computeAthlete
   assertEquals(afterGate[0].status, "FIN");
   assertEquals(afterGate[0].startSource, "gate");
   assertEquals(afterGate[0].startNs, expectedGateStartNs);
-  assertEquals(afterGate[0].finishNs, nsFromTime("11:15:30.000"));
-  assertEquals(afterGate[0].usedDurationIso, "PT14M57.5S");
+  assertEquals(afterGate[0].finishNs, nsFromTime("11:25:30.000"));
+  assertEquals(afterGate[0].usedDurationIso, "PT24M57.5S");
 
   // 4. Direct computeAthleteResult check confirms identical result
   const tagEmit = parseEmitText(bmMsg) as EmitTagMessage;
@@ -734,7 +734,7 @@ test("end-to-end: matched starter.start overrides startplanned in computeAthlete
   });
   assertEquals(direct.startSource, "gate");
   assertEquals(direct.startNs, expectedGateStartNs);
-  assertEquals(direct.usedDurationIso, "PT14M57.5S");
+  assertEquals(direct.usedDurationIso, "PT24M57.5S");
   assert(direct.usedNs === afterGate[0].usedNs);
 
   await storage.close();

@@ -28,8 +28,10 @@ import { buildRaceDualChunks } from "../storage/signal_chunks.ts";
 import type { Race, Starter } from "../types.ts";
 import {
   computeAthleteResult,
+  minPlausibleFinishNs,
   processIncidentIntoSignals,
   recomputeRaceResults,
+  resolveCourseFinishKm,
 } from "./engine.ts";
 import { reduceRaceState } from "./reduce_race.ts";
 import {
@@ -1011,5 +1013,173 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
     assert.equal(inOrder.getAthleteResult("3749147")?.used, "PT2H45M52.482S");
     inOrder.applySignalNdjson(stringifyTimeSignal(backupEv));
     assert.equal(inOrder.getAthleteResult("3749147")?.used, "PT2H45M52.482S");
+  });
+
+  it("rejects physically implausible automatic finish crossings while keeping splits, manual overrides, and multi-lap courses accurate", () => {
+    const race: Race = {
+      id: "trondheim-mass-sanity",
+      name: "4x5km Mass Start",
+      competition: "standard",
+      startType: "mass",
+      orgs: [],
+      where: { venue: { name: "Granåsen" } },
+      active: {
+        from: "2026-12-20T10:00:00+01:00[Europe/Oslo]",
+        until: "2026-12-20T17:00:00+01:00[Europe/Oslo]",
+        timeZone: "Europe/Oslo",
+      },
+      timers: [
+        { id: "876300010", serial: 876300010, type: "emit", name: "2.0 km", role: "pass", via: "" },
+        { id: "876200541", serial: 876200541, type: "emit", name: "Mål", role: "finish", via: "" },
+      ],
+      groups: [
+        {
+          name: "4x5km",
+          timers: [
+            { id: "s1", name: "2.0 km", role: "pass", ids: ["876300010"], km: 2 },
+            { id: "fin", name: "Mål", role: "finish", ids: ["876200541"], km: 20.5 },
+          ],
+        },
+        {
+          name: "7.5 km og 5 km",
+          timers: [{ id: "fin2", name: "Mål", role: "finish", ids: ["876200541"] }],
+        },
+        {
+          name: "15 km",
+          timers: [
+            { name: "Runde 1", rule: "first", role: "finish", ids: ["876200541"] },
+            { name: "Runde 2", rule: "first", role: "finish", ids: ["876200541"] },
+            { name: "Runde 3", rule: "first", role: "finish", ids: ["876200541"] },
+            { name: "Runde 4", rule: "first", role: "finish", ids: ["876200541"] },
+            { name: "Mål", rule: "first", role: "finish", ids: ["876200541"] },
+          ],
+        },
+        {
+          name: "9.8 km",
+          timers: [
+            { id: "s98", name: "5.0 km", role: "pass", ids: ["876300010"], km: 5 },
+            { id: "fin98", name: "Mål", role: "finish", ids: ["876200541"], km: 9.8 },
+          ],
+        },
+      ],
+      categories: [{ name: "Menn junior" }],
+    };
+
+    // 1. Distance parsing & speed thresholds
+    const dummyAth: Starter = {
+      id: "d", gn: "A", fn: "B", gender: "m", cat: "Menn junior", group: "4x5km", tags: [], startplanned: "12:20:00",
+    };
+    assert.equal(resolveCourseFinishKm(race.groups[0], dummyAth), 20.5);
+    assert.equal(resolveCourseFinishKm(race.groups[1], { ...dummyAth, group: "7.5 km og 5 km" }), 5);
+    assert.equal(resolveCourseFinishKm(undefined, { ...dummyAth, group: "1500 m" }), 1.5);
+    assert.equal(resolveCourseFinishKm(undefined, { ...dummyAth, group: "600 m" }), 0.6);
+    assert.equal(minPlausibleFinishNs(race, race.groups[0], dummyAth), 2050n * 1_000_000_000n); // 34:10
+    assert.equal(minPlausibleFinishNs(race, undefined, { ...dummyAth, group: "600 m" }), 0n);
+    assert.equal(minPlausibleFinishNs({ ...race, competition: "ideal" }, race.groups[0], dummyAth), 0n);
+
+    // 2. Short-lap DNFs at 20:05 (61.2 km/h) and 31:08 (39.5 km/h) stay STARTED; real 51:01 wins
+    const dnf1: Starter = {
+      id: "609", bib: 609, gn: "Even", fn: "Broberg", gender: "m", cat: "Menn junior", group: "4x5km",
+      tags: ["4473344"], startplanned: "12:20:00",
+    };
+    const dnf2: Starter = {
+      id: "665", bib: 665, gn: "Emil", fn: "Tenold", gender: "m", cat: "Menn junior", group: "4x5km",
+      tags: ["4473355"], startplanned: "12:20:00",
+    };
+    const winner: Starter = {
+      id: "603", bib: 603, gn: "Halvor", fn: "Sellesbakk", gender: "m", cat: "Menn junior", group: "4x5km",
+      tags: ["4473366"], startplanned: "12:20:00",
+    };
+    const glitchAth: Starter = {
+      id: "279", bib: 279, gn: "Glitch", fn: "Skier", gender: "m", cat: "Menn junior", group: "9.8 km",
+      tags: ["4473377"], startplanned: "12:20:00",
+    };
+    const multiLapFin: Starter = {
+      id: "202", bib: 202, gn: "Erik", fn: "Valnes", gender: "m", cat: "Menn junior", group: "15 km",
+      tags: ["4473388"], startplanned: "12:20:00",
+    };
+    const multiLapDnf: Starter = {
+      id: "206", bib: 206, gn: "Short", fn: "Roller", gender: "m", cat: "Menn junior", group: "15 km",
+      tags: ["4473399"], startplanned: "12:20:00",
+    };
+    const manualAth: Starter = {
+      id: "999", bib: 999, gn: "Manual", fn: "Override", gender: "m", cat: "Menn junior", group: "4x5km",
+      tags: ["4473300"], startplanned: "12:20:00",
+    };
+
+    const events: RaceSignalEvent[] = [
+      // Even Broberg: 2.0 km at 12:26:03, drops out across Mål at 12:40:05 (20:05)
+      { v: 0, op: "pass", id: "e1", ns: zdtNs("2026-12-20T12:26:03+01:00[Europe/Oslo]"), src: "emit", device: "876300010", tag: "4473344" },
+      { v: 0, op: "pass", id: "e2", ns: zdtNs("2026-12-20T12:40:05.016+01:00[Europe/Oslo]"), src: "emit", device: "876200541", tag: "4473344" },
+      // Emil Tenold: drops out across Mål at 12:51:08 (31:08)
+      { v: 0, op: "pass", id: "e3", ns: zdtNs("2026-12-20T12:51:08.100+01:00[Europe/Oslo]"), src: "emit", device: "876200541", tag: "4473355" },
+      // Halvor Sellesbakk: finishes cleanly at 13:11:01.800 (51:01.8)
+      { v: 0, op: "pass", id: "e4", ns: zdtNs("2026-12-20T12:25:10+01:00[Europe/Oslo]"), src: "emit", device: "876300010", tag: "4473366" },
+      { v: 0, op: "pass", id: "e5", ns: zdtNs("2026-12-20T13:11:01.800+01:00[Europe/Oslo]"), src: "emit", device: "876200541", tag: "4473366" },
+      // Start-area glitch (+0.4s) on 9.8 km followed by real 5 km split and 28:00 finish
+      { v: 0, op: "pass", id: "g1", ns: zdtNs("2026-12-20T12:20:00.400+01:00[Europe/Oslo]"), src: "emit", device: "876200541", tag: "4473377" },
+      { v: 0, op: "pass", id: "g2", ns: zdtNs("2026-12-20T12:34:00.000+01:00[Europe/Oslo]"), src: "emit", device: "876300010", tag: "4473377" },
+      { v: 0, op: "pass", id: "g3", ns: zdtNs("2026-12-20T12:48:00.000+01:00[Europe/Oslo]"), src: "emit", device: "876200541", tag: "4473377" },
+      // Multi-lap 15 km (all 5 specs role="finish"): 5 laps at 6m each -> 30:00 finish
+      ...[6, 12, 18, 24, 30].map((m, idx): RaceSignalEvent => ({
+        v: 0, op: "pass", id: `ml${idx}`,
+        ns: zdtNs(`2026-12-20T12:${String(20 + m).padStart(2, "0")}:00+01:00[Europe/Oslo]`),
+        src: "emit", device: "876200541", tag: "4473388",
+      })),
+      // Multi-lap 15 km DNF after 2 laps (12m) -> stays STARTED (earlier role="finish" lap does not count as finish)
+      ...[6, 12].map((m, idx): RaceSignalEvent => ({
+        v: 0, op: "pass", id: `md${idx}`,
+        ns: zdtNs(`2026-12-20T12:${String(20 + m).padStart(2, "0")}:00+01:00[Europe/Oslo]`),
+        src: "emit", device: "876200541", tag: "4473399",
+      })),
+      // Operator manual finish override (even at 20:00 on 4x5km, must NEVER be rejected)
+      { v: 0, op: "pass", id: "op1", ns: zdtNs("2026-12-20T12:40:00+01:00[Europe/Oslo]"), src: "operator", station: "finish", athleteId: "999", tag: "4473300" },
+    ];
+
+    const reduced = reduceRaceState({
+      race,
+      initialStarters: [dnf1, dnf2, winner, glitchAth, multiLapFin, multiLapDnf, manualAth],
+      events,
+      includeLiveEvents: true,
+    });
+
+    const r609 = reduced.resultsByAthleteId.get("609")!;
+    assert.equal(r609.status, "STARTED");
+    assert.equal(r609.finishNs, null);
+    assert.equal(r609.usedNs, null);
+    assert.equal(r609.passes[0].elapsedIso, "PT6M3S"); // intermediate split preserved
+    assert.equal(r609.passes[1].ns, undefined);
+    // Raw crossing still exists in audit/Debug, excluded from Live finish events
+    assert.equal(reduced.auditSignalsByAthleteId.get("609")!.length, 2);
+    assert.equal(
+      reduced.liveEvents.filter((e) => e.athlete.id === "609" && e.station.role === "finish").length,
+      0,
+    );
+
+    const r665 = reduced.resultsByAthleteId.get("665")!;
+    assert.equal(r665.status, "STARTED");
+    assert.equal(r665.finishNs, null);
+
+    const r603 = reduced.resultsByAthleteId.get("603")!;
+    assert.equal(r603.status, "FIN");
+    assert.equal(r603.usedDurationIso, "PT51M1.8S");
+
+    const r279 = reduced.resultsByAthleteId.get("279")!;
+    assert.equal(r279.status, "FIN");
+    assert.equal(r279.passes[0].elapsedIso, "PT14M"); // 5 km split not blocked by 0.4s glitch
+    assert.equal(r279.usedDurationIso, "PT28M");
+
+    const r202 = reduced.resultsByAthleteId.get("202")!;
+    assert.equal(r202.status, "FIN");
+    assert.equal(r202.usedDurationIso, "PT30M");
+    assert.equal(r202.passes.filter((p) => p.ns !== undefined).length, 5);
+
+    const r206 = reduced.resultsByAthleteId.get("206")!;
+    assert.equal(r206.status, "STARTED");
+    assert.equal(r206.finishNs, null);
+
+    const r999 = reduced.resultsByAthleteId.get("999")!;
+    assert.equal(r999.status, "FIN");
+    assert.equal(r999.usedDurationIso, "PT20M");
   });
 });
