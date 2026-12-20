@@ -23,8 +23,41 @@ import {
   type TimeSignalEvent,
 } from "../../server/timing/signal_event.ts";
 import type { Race, SignalChunk, Starter } from "../../server/types.ts";
+import { RaceTransport } from "./race_transport.ts";
 
 export type RacePhase = "upcoming" | "live" | "completed";
+export type RaceWsAudience = "public" | "operator";
+export type RaceMetaReason =
+  | "setup"
+  | "startlist"
+  | "sync"
+  | "signal"
+  | "lifecycle";
+
+export type RaceWsServerEvent =
+  | {
+    type: "hello";
+    raceId: string;
+    status: RacePhase;
+    public: boolean;
+    latestSeq: number;
+  }
+  | {
+    type: "chunks";
+    raceId: string;
+    audience: RaceWsAudience;
+    chunks: SignalChunk[];
+    latestSeq: number;
+    status?: RacePhase;
+  }
+  | {
+    type: "meta";
+    raceId: string;
+    audience: RaceWsAudience;
+    status: RacePhase;
+    public: boolean;
+    reason: RaceMetaReason;
+  };
 
 export type ClientLiveEvent = ReducedLiveEvent;
 
@@ -139,6 +172,15 @@ export interface RaceMachineFetchers {
     raceId: string,
     signal?: AbortSignal,
   ) => Promise<string | null>;
+  createWebSocket?: (url: string) => WebSocket;
+  fetchRaceMeta?: (
+    raceId: string,
+    signal?: AbortSignal,
+  ) => Promise<Race | null>;
+  fetchStartlist?: (
+    raceId: string,
+    signal?: AbortSignal,
+  ) => Promise<Starter[] | null>;
 }
 
 export const inferRacePhase = (
@@ -193,14 +235,12 @@ export class RaceStateMachine {
   #resultsCache = new Map<string, ClientAthleteTimeEntry>();
   #lastEventTailNs: bigint | null = null;
 
-  #timer: ReturnType<typeof setTimeout> | null = null;
-  #abort: AbortController | null = null;
-  #inFlight = false;
-  #inFlightPromise: Promise<number> | null = null;
-  #stopped = false;
-  #quietTicks = 0;
-  #fetchers: RaceMachineFetchers | null = null;
-  #onVisibilityChange: (() => void) | null = null;
+  #handlingWsMeta = false;
+  readonly #transport: RaceTransport;
+
+  get transportMode(): "ws" | "polling" {
+    return this.#transport.transportMode;
+  }
 
   constructor(race: Race, athletes: Starter[]) {
     this.race = race;
@@ -210,6 +250,30 @@ export class RaceStateMachine {
       race.signalChunks.length > 0;
     // Deep-copy once so initial starter snapshots remain strictly immutable across replays
     this.#initialStarters = athletes.map(normalizeClientStarter);
+    this.#transport = new RaceTransport({
+      getRaceId: () => this.race.id,
+      getPhase: () => this.phase,
+      setPhase: (phase) => {
+        this.phase = phase;
+      },
+      inferPhase: () => inferRacePhase(this.race),
+      getLastChunkSeq: () => this.lastChunkSeq,
+      hasSeenChunks: () => this.#seenChunkNames.size > 0,
+      isHydrated: () => this.hydrated,
+      setConnected: (connected) => {
+        this.connected = connected;
+      },
+      notify: () => this.#notify(),
+      runSyncOnce: (fetchers, signal) => this.#runSyncOnce(fetchers, signal),
+      runRefreshFromServer: (fetchers, reset, signal) =>
+        this.#runRefreshFromServer(fetchers, reset, signal),
+      applyWsChunks: (chunks, fetchers, ensureCatchUp, isStale) =>
+        this.#applyWsChunks(chunks, fetchers, ensureCatchUp, isStale),
+      applyWsMeta: (event, fetchers, isStale) =>
+        this.#applyWsMeta(event, fetchers, isStale),
+      finalizeCompletedMetaAndChunks: (fetchers, opts, isStale) =>
+        this.#finalizeCompletedMetaAndChunks(fetchers, opts, isStale),
+    });
   }
 
   #getReduced(): ReducedRaceState {
@@ -603,12 +667,15 @@ export class RaceStateMachine {
     this.#resultsCacheVersion = -1;
     this.version++;
     this.rebuildGeneration++;
-    const becameActiveOrLive =
-      (prevPhase === "upcoming" && this.phase !== "upcoming") ||
-      (prevPhase !== "live" && this.phase === "live");
-    if (becameActiveOrLive && this.#fetchers && !this.#inFlight) {
-      this.hydrated = false;
-      this.start(this.#fetchers);
+    if (!this.#handlingWsMeta) {
+      const becameActiveOrLive =
+        (prevPhase === "upcoming" && this.phase !== "upcoming") ||
+        (prevPhase !== "live" && this.phase === "live");
+      if (becameActiveOrLive) {
+        this.#transport.handlePhaseTransition(this.phase, () => {
+          this.hydrated = false;
+        });
+      }
     }
     this.#notify();
   }
@@ -856,127 +923,290 @@ export class RaceStateMachine {
   }
 
   async syncOnce(fetchers: RaceMachineFetchers): Promise<number> {
-    if (this.#inFlight || this.#stopped) return 0;
-    // Tag assignments and other operator edits can precede the race window.
-    // Hydrate their event log even when no timing signals are expected yet.
-    if (this.phase === "completed" && this.hydrated) {
+    return this.#transport.syncOnce(fetchers);
+  }
+
+  async #runSyncOnce(
+    fetchers: RaceMachineFetchers,
+    signal: AbortSignal,
+  ): Promise<number> {
+    try {
+      let added = 0;
+
+      // Completed races hydrate directly from meta.json's immutable chunk manifest
+      // (0 Worker invocations, 0 D1 reads, 0 polling!)
+      if (
+        !this.hydrated &&
+        this.phase === "completed" &&
+        !fetchers.preferFreshManifest &&
+        Array.isArray(this.race.signalChunks) &&
+        this.race.signalChunks.length > 0
+      ) {
+        const { added: chunkAdded, hadFailure } = await this.#loadChunks(
+          this.race.signalChunks,
+          fetchers,
+          signal,
+        );
+        if (signal.aborted) return 0;
+        added += chunkAdded;
+        if (!hadFailure) {
+          this.hydrated = true;
+          this.connected = true;
+        } else {
+          this.connected = false;
+        }
+        this.#notify();
+        return added;
+      }
+
+      const manifest = await fetchers.fetchChunkManifest(
+        this.race.id,
+        this.lastChunkSeq,
+        signal,
+      );
+      if (signal.aborted) return 0;
+
+      if (manifest) {
+        this.#applyCompetitionConfig(manifest.competitionConfig);
+        this.phase = manifest.status;
+        let hadFailure = false;
+        if (manifest.chunks.length > 0) {
+          const res = await this.#loadChunks(
+            manifest.chunks,
+            fetchers,
+            signal,
+          );
+          if (signal.aborted) return 0;
+          added += res.added;
+          hadFailure = res.hadFailure;
+        } else if (!this.hydrated && this.lastChunkSeq === 0) {
+          added += await this.#loadLegacyFallbacks(fetchers, signal);
+          if (signal.aborted) return 0;
+        }
+        this.connected = !hadFailure;
+        if (!hadFailure) {
+          this.hydrated = true;
+        }
+        this.#notify();
+        return added;
+      }
+
+      if (!this.hydrated) {
+        const legacyAdded = await this.#loadLegacyFallbacks(fetchers, signal);
+        if (signal.aborted) return 0;
+        if (legacyAdded > 0) {
+          this.connected = true;
+          this.hydrated = true;
+          this.#notify();
+          return legacyAdded;
+        }
+      }
+
+      this.connected = false;
+      this.#notify();
+      return 0;
+    } catch (err) {
+      if ((err as { name?: string })?.name !== "AbortError" && !signal.aborted) {
+        this.connected = false;
+        this.#notify();
+      }
       return 0;
     }
+  }
 
-    this.#inFlight = true;
-    const ac = new AbortController();
-    this.#abort = ac;
-
-    const run = async (): Promise<number> => {
+  async #finalizeCompletedMetaAndChunks(
+    fetchers: RaceMachineFetchers,
+    opts: { metaAlreadyFetched?: boolean },
+    isStale: () => boolean,
+  ): Promise<boolean> {
+    if (!opts.metaAlreadyFetched && fetchers.fetchRaceMeta) {
       try {
-        let added = 0;
-
-        // Completed races hydrate directly from meta.json's immutable chunk manifest
-        // (0 Worker invocations, 0 D1 reads, 0 polling!)
-        if (
-          !this.hydrated &&
-          this.phase === "completed" &&
-          !fetchers.preferFreshManifest &&
-          Array.isArray(this.race.signalChunks) &&
-          this.race.signalChunks.length > 0
-        ) {
-          const { added: chunkAdded, hadFailure } = await this.#loadChunks(
-            this.race.signalChunks,
-            fetchers,
-            ac.signal,
-          );
-          added += chunkAdded;
-          if (!hadFailure) {
-            this.hydrated = true;
-            this.connected = true;
-          } else {
-            this.connected = false;
+        const updatedRace = await fetchers.fetchRaceMeta(this.race.id);
+        if (isStale()) return false;
+        if (updatedRace) {
+          this.#handlingWsMeta = true;
+          try {
+            this.updateRace(updatedRace);
+          } finally {
+            this.#handlingWsMeta = false;
           }
-          this.#notify();
-          return added;
+          this.phase = "completed";
         }
+      } catch {
+        // Fall through to chunk/manifest hydration
+      }
+    }
 
-        const manifest = await fetchers.fetchChunkManifest(
-          this.race.id,
-          this.lastChunkSeq,
-          ac.signal,
-        );
+    if (isStale()) return false;
 
-        if (manifest) {
-          this.#applyCompetitionConfig(manifest.competitionConfig);
-          this.phase = manifest.status;
-          let hadFailure = false;
-          if (manifest.chunks.length > 0) {
-            const res = await this.#loadChunks(
-              manifest.chunks,
-              fetchers,
-              ac.signal,
-            );
-            added += res.added;
-            hadFailure = res.hadFailure;
-          } else if (!this.hydrated && this.lastChunkSeq === 0) {
-            added += await this.#loadLegacyFallbacks(fetchers, ac.signal);
+    if (
+      Array.isArray(this.race.signalChunks) &&
+      this.race.signalChunks.length > 0
+    ) {
+      const { hadFailure } = await this.#loadChunks(
+        this.race.signalChunks,
+        fetchers,
+      );
+      if (isStale()) return false;
+      this.connected = !hadFailure;
+      if (!hadFailure) {
+        this.hydrated = true;
+      }
+      return false;
+    }
+
+    return !this.hydrated;
+  }
+
+  async #applyWsChunks(
+    incoming: SignalChunk[],
+    fetchers: RaceMachineFetchers,
+    ensureCatchUp: () => Promise<boolean>,
+    isStale: () => boolean,
+  ): Promise<boolean> {
+    const unseen = incoming.filter((c) => !this.#seenChunkNames.has(c.name));
+    if (unseen.length > 0) {
+      const sortedUnseen = [...unseen].sort((a, b) => a.seq - b.seq);
+      let contiguousSeq = this.lastChunkSeq;
+      let hasGap = false;
+      for (const chunk of sortedUnseen) {
+        if (chunk.seq > contiguousSeq + 1) {
+          hasGap = true;
+          break;
+        }
+        if (chunk.seq > contiguousSeq) {
+          contiguousSeq = chunk.seq;
+        }
+      }
+
+      if (hasGap) {
+        const catchUpOk = await ensureCatchUp();
+        if (!catchUpOk || isStale()) return false;
+        let gapClosed = true;
+        let expectedSeq = this.lastChunkSeq;
+        for (const chunk of sortedUnseen) {
+          if (chunk.seq > expectedSeq + 1) {
+            gapClosed = false;
+            break;
           }
+          if (chunk.seq > expectedSeq) {
+            expectedSeq = chunk.seq;
+          }
+        }
+        if (gapClosed) {
+          const { hadFailure } = await this.#loadChunks(incoming, fetchers);
+          if (isStale()) return false;
           this.connected = !hadFailure;
           if (!hadFailure) {
             this.hydrated = true;
           }
-          this.#notify();
-          return added;
-        }
-
-        if (!this.hydrated) {
-          const legacyAdded = await this.#loadLegacyFallbacks(fetchers, ac.signal);
-          if (legacyAdded > 0) {
-            this.connected = true;
-            this.hydrated = true;
-            this.#notify();
-            return legacyAdded;
-          }
-        }
-
-        this.connected = false;
-        this.#notify();
-        return 0;
-      } catch (err) {
-        if ((err as { name?: string })?.name !== "AbortError") {
+        } else {
           this.connected = false;
-          this.#notify();
         }
-        return 0;
-      } finally {
-        if (this.#abort === ac) {
-          this.#inFlight = false;
-          this.#inFlightPromise = null;
-          this.#abort = null;
+      } else {
+        const { hadFailure } = await this.#loadChunks(incoming, fetchers);
+        if (isStale()) return false;
+        this.connected = !hadFailure;
+        if (!hadFailure) {
+          this.hydrated = true;
         }
       }
-    };
-
-    this.#inFlightPromise = run();
-    return this.#inFlightPromise;
+    } else {
+      this.connected = true;
+    }
+    return true;
   }
 
-  /**
-   * Forces a fresh manifest fetch from seq 0 regardless of race phase
-   * (`upcoming`, `live`, or already-hydrated `completed`). Used after an
-   * explicit operator sync (`POST /api/race/:id/sync`) or when switching to
-   * operator `?operator=1` chunk loading (`reset: true`).
-   */
-  async refreshFromServer(
-    opts: { reset?: boolean; fetchers?: RaceMachineFetchers } = {},
-  ): Promise<number> {
-    if (opts.fetchers) {
-      this.#fetchers = opts.fetchers;
-    }
-    if (this.#stopped || !this.#fetchers) return 0;
-    if (this.#inFlight && this.#inFlightPromise) {
-      await this.#inFlightPromise.catch(() => 0);
-      if (this.#stopped || !this.#fetchers) return 0;
-    }
-    if (this.#inFlight) return 0;
+  async #applyWsMeta(
+    event: Extract<RaceWsServerEvent, { type: "meta" }>,
+    fetchers: RaceMachineFetchers,
+    isStale: () => boolean,
+  ): Promise<{
+    isCompleted: boolean;
+    needsRefresh: boolean;
+    metaAlreadyFetched: boolean;
+  } | null> {
+    const prevRace = this.race;
+    const [updatedRace, updatedStarters] = await Promise.all([
+      fetchers.fetchRaceMeta
+        ? fetchers.fetchRaceMeta(this.race.id).catch(() => null)
+        : Promise.resolve(null),
+      fetchers.fetchStartlist
+        ? fetchers.fetchStartlist(this.race.id).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    if (isStale()) return null;
 
-    if (opts.reset) {
+    this.#handlingWsMeta = true;
+    try {
+      if (updatedRace) {
+        this.updateRace(updatedRace);
+      }
+      if (updatedStarters) {
+        this.updateInitialStarters(updatedStarters);
+      }
+    } finally {
+      this.#handlingWsMeta = false;
+    }
+
+    const isCompleted =
+      event.status === "completed" || inferRacePhase(this.race) === "completed";
+    if (isCompleted) {
+      return {
+        isCompleted: true,
+        needsRefresh: false,
+        metaAlreadyFetched: Boolean(updatedRace),
+      };
+    }
+
+    const raceTimingChanged = Boolean(
+      updatedRace &&
+        (updatedRace.competition !== prevRace.competition ||
+          updatedRace.startType !== prevRace.startType ||
+          JSON.stringify(updatedRace.timing) !==
+            JSON.stringify(prevRace.timing) ||
+          JSON.stringify(updatedRace.groups) !==
+            JSON.stringify(prevRace.groups) ||
+          JSON.stringify(updatedRace.runs) !== JSON.stringify(prevRace.runs) ||
+          JSON.stringify(updatedRace.sprint) !==
+            JSON.stringify(prevRace.sprint) ||
+          JSON.stringify(updatedRace.active) !==
+            JSON.stringify(prevRace.active) ||
+          updatedRace.public !== prevRace.public),
+    );
+
+    let needsRefresh = false;
+    switch (event.reason) {
+      case "sync":
+      case "signal":
+        needsRefresh = true;
+        break;
+      case "setup":
+        needsRefresh = Boolean(
+          !updatedRace || raceTimingChanged || fetchers.preferFreshManifest,
+        );
+        break;
+      case "startlist":
+        needsRefresh = !updatedStarters;
+        break;
+      case "lifecycle":
+      default:
+        break;
+    }
+
+    return {
+      isCompleted: false,
+      needsRefresh,
+      metaAlreadyFetched: Boolean(updatedRace),
+    };
+  }
+
+  async #runRefreshFromServer(
+    fetchers: RaceMachineFetchers,
+    reset: boolean,
+    signal: AbortSignal,
+  ): Promise<{ added: number; hadActivity: boolean }> {
+    if (reset) {
       this.#seenEventIds.clear();
       this.#seenChunkNames.clear();
       this.#rawEvents.length = 0;
@@ -992,141 +1222,74 @@ export class RaceStateMachine {
       this.rebuildGeneration++;
     }
 
-    const fetchers = this.#fetchers;
-    this.#inFlight = true;
-    const ac = new AbortController();
-    this.#abort = ac;
-
-    const run = async (): Promise<number> => {
-      try {
-        let added = 0;
-        const manifest = await fetchers.fetchChunkManifest(
-          this.race.id,
-          0,
-          ac.signal,
-        );
-        if (manifest) {
-          this.#applyCompetitionConfig(manifest.competitionConfig);
-          this.phase = manifest.status;
-          let hadFailure = false;
-          if (manifest.chunks.length > 0) {
-            const res = await this.#loadChunks(
-              manifest.chunks,
-              fetchers,
-              ac.signal,
-            );
-            added += res.added;
-            hadFailure = res.hadFailure;
-          } else {
-            added += await this.#loadLegacyFallbacks(fetchers, ac.signal);
-          }
-          this.connected = !hadFailure;
-          if (!hadFailure) {
-            this.hydrated = true;
-          }
-          if (added > 0) {
-            this.#quietTicks = 0;
-          }
-          this.#notify();
-          return added;
+    try {
+      let added = 0;
+      const manifest = await fetchers.fetchChunkManifest(
+        this.race.id,
+        0,
+        signal,
+      );
+      if (signal.aborted) return { added: 0, hadActivity: false };
+      if (manifest) {
+        this.#applyCompetitionConfig(manifest.competitionConfig);
+        this.phase = manifest.status;
+        let hadFailure = false;
+        if (manifest.chunks.length > 0) {
+          const res = await this.#loadChunks(manifest.chunks, fetchers, signal);
+          if (signal.aborted) return { added: 0, hadActivity: false };
+          added += res.added;
+          hadFailure = res.hadFailure;
+        } else {
+          added += await this.#loadLegacyFallbacks(fetchers, signal);
+          if (signal.aborted) return { added: 0, hadActivity: false };
         }
-        const legacyAdded = await this.#loadLegacyFallbacks(fetchers, ac.signal);
-        if (legacyAdded > 0) {
-          this.connected = true;
+        this.connected = !hadFailure;
+        if (!hadFailure) {
           this.hydrated = true;
-          this.#notify();
-          return legacyAdded;
         }
-        return 0;
-      } catch (err) {
-        if ((err as { name?: string })?.name !== "AbortError") {
-          this.connected = false;
-          this.#notify();
-        }
-        return 0;
-      } finally {
-        if (this.#abort === ac) {
-          this.#inFlight = false;
-          this.#inFlightPromise = null;
-          this.#abort = null;
-        }
+        this.#notify();
+        return { added, hadActivity: added > 0 };
       }
-    };
+      const legacyAdded = await this.#loadLegacyFallbacks(fetchers, signal);
+      if (signal.aborted) return { added: 0, hadActivity: false };
+      if (legacyAdded > 0) {
+        this.connected = true;
+        this.hydrated = true;
+        this.#notify();
+        return { added: legacyAdded, hadActivity: true };
+      }
+      return { added: 0, hadActivity: false };
+    } catch (err) {
+      if ((err as { name?: string })?.name !== "AbortError" && !signal.aborted) {
+        this.connected = false;
+        this.#notify();
+      }
+      return { added: 0, hadActivity: false };
+    }
+  }
 
-    this.#inFlightPromise = run();
-    return this.#inFlightPromise;
+  /**
+   * Forces a fresh manifest fetch from seq 0 regardless of race phase
+   * (`upcoming`, `live`, or already-hydrated `completed`). Used after an
+   * explicit operator sync (`POST /api/race/:id/sync`) or when switching to
+   * operator `?operator=1` chunk loading (`reset: true`).
+   */
+  async refreshFromServer(
+    opts: { reset?: boolean; fetchers?: RaceMachineFetchers } = {},
+  ): Promise<number> {
+    return this.#transport.refreshFromServer(opts);
   }
 
   /** Resets seen chunks/events and reloads from seq 0 (e.g. upgrading to operator chunks). */
   async resetAndRefresh(fetchers?: RaceMachineFetchers): Promise<number> {
-    return this.refreshFromServer({ reset: true, fetchers });
-  }
-
-  #nextPollDelayMs(): number {
-    if (this.phase === "upcoming") return 30_000;
-    if (this.#quietTicks <= 2) return 3_000;
-    if (this.#quietTicks <= 5) return 5_000;
-    if (this.#quietTicks <= 10) return 8_000;
-    return 12_000;
-  }
-
-  #scheduleNext() {
-    if (this.#stopped || this.phase === "completed" || !this.#fetchers) return;
-    if (typeof document !== "undefined" && document.hidden) return;
-    if (this.#timer !== null) {
-      clearTimeout(this.#timer);
-      this.#timer = null;
-    }
-    this.#timer = setTimeout(async () => {
-      this.#timer = null;
-      if (this.#stopped || this.phase === "completed" || !this.#fetchers) return;
-      const added = await this.syncOnce(this.#fetchers);
-      this.#quietTicks = added > 0 || this.phase === "upcoming" ? 0 : this.#quietTicks + 1;
-      this.#scheduleNext();
-    }, this.#nextPollDelayMs());
+    return this.#transport.resetAndRefresh(fetchers);
   }
 
   start(fetchers: RaceMachineFetchers) {
-    this.stop();
-    this.#stopped = false;
-    this.#fetchers = fetchers;
-    this.#quietTicks = 0;
-
-    if (typeof document !== "undefined") {
-      this.#onVisibilityChange = () => {
-        if (this.#stopped || this.phase === "completed" || !this.#fetchers) return;
-        if (document.hidden) {
-          if (this.#timer !== null) {
-            clearTimeout(this.#timer);
-            this.#timer = null;
-          }
-        } else {
-          this.#quietTicks = 0;
-          void this.syncOnce(this.#fetchers).then(() => this.#scheduleNext());
-        }
-      };
-      document.addEventListener("visibilitychange", this.#onVisibilityChange);
-    }
-
-    void this.syncOnce(fetchers).then((added) => {
-      if (added > 0) this.#quietTicks = 0;
-      this.#scheduleNext();
-    });
+    this.#transport.start(fetchers);
   }
 
   stop() {
-    this.#stopped = true;
-    if (this.#timer !== null) {
-      clearTimeout(this.#timer);
-      this.#timer = null;
-    }
-    this.#abort?.abort();
-    this.#abort = null;
-    this.#inFlight = false;
-    this.#inFlightPromise = null;
-    if (this.#onVisibilityChange && typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", this.#onVisibilityChange);
-      this.#onVisibilityChange = null;
-    }
+    this.#transport.stop();
   }
 }

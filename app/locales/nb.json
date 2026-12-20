@@ -290,6 +290,16 @@
     "noOperatorsAssigned": "Ingen operatører tildelt",
     "createRace": "Nytt renn"
   },
+  "race": {
+    "sport": "Idrett",
+    "discipline": "Disiplin",
+    "sport.langrenn": "Langrenn",
+    "discipline.classical": "Klassisk",
+    "discipline.freestyle": "Fristil",
+    "discipline.skiathlon": "Skiathlon",
+    "discipline.sprint": "Sprint",
+    "discipline.relay": "Stafett"
+  },
   "raceNew": {
     "title": "Nytt renn",
     "subtitle": "Start med det viktigste. Du kan sette opp klasser, stasjoner og startliste etterpå.",

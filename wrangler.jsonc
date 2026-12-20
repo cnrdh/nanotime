@@ -35,5 +35,21 @@
       "bucket_name": "nanotime",
       "jurisdiction": "eu"
     }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RACE_DO",
+        "class_name": "NanotimeRace"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "NanotimeRace"
+      ]
+    }
   ]
 }

@@ -15,6 +15,7 @@
     "types.ts",
     "api/**/*.ts",
     "cli/**/*.ts",
+    "durable_objects/**/*.ts",
     "helpers/**/*.ts",
     "ingest/**/*.ts",
     "kv/time_signal.ts",

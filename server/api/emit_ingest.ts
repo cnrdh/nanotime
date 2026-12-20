@@ -24,6 +24,7 @@ import {
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import { compareEmitCursorUrls, emitPlainDateTime, raceEmitPollScope } from "../ingest/emit/time_cursor.ts";
 import { createRaceTimingLock, type RaceTimingLock } from "./race_timing_lock.ts";
+import type { RaceLiveNotifier } from "../durable_objects/nanotime_race.ts";
 import type { Race } from "../types.ts";
 
 interface RawBatchBody {
@@ -210,9 +211,10 @@ async function persistValidatedBatch(
   from: string,
   until: string,
   r2?: R2BucketLike,
+  notifier?: RaceLiveNotifier,
 ) {
   const result = incidents.length > 0
-    ? await ingestRaceTimingBatch(storage, race, incidents, { r2 })
+    ? await ingestRaceTimingBatch(storage, race, incidents, { r2, notifier })
     : { inserted: 0, signalsInserted: 0 };
   const scope = raceEmitPollScope(race.id, from, until);
   const nowIso = new Date().toISOString();
@@ -333,6 +335,7 @@ export const createRaceEmitBatchesHandler = (
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
   withRaceLock: RaceTimingLock = (_raceId, work) => work(),
+  notifier?: RaceLiveNotifier,
 ) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
@@ -350,7 +353,16 @@ export const createRaceEmitBatchesHandler = (
     }
     const { incidents, checkpoints, from, until } = validateAndNormalizeBatch(auth.race, body);
     return withRaceLock(auth.race.id, async () => {
-      const ack = await persistValidatedBatch(storage, auth.race, incidents, checkpoints, from, until, r2);
+      const ack = await persistValidatedBatch(
+        storage,
+        auth.race,
+        incidents,
+        checkpoints,
+        from,
+        until,
+        r2,
+        notifier,
+      );
       return c.json(ack);
     });
   };
@@ -365,6 +377,7 @@ export function createEmitIngestApi(
   db: D1DatabaseLike,
   r2?: R2BucketLike,
   authCheck?: EmitAdminAuthCheck,
+  notifier?: RaceLiveNotifier,
 ): Hono {
   const app = new Hono();
   const withRaceLock = createRaceTimingLock(db);
@@ -403,7 +416,16 @@ export function createEmitIngestApi(
     if (!race) throw new HTTPException(404, { message: "Race not found" });
     const { incidents, checkpoints, from, until } = validateAndNormalizeBatch(race, body);
     return withRaceLock(race.id, async () => {
-      const ack = await persistValidatedBatch(storage, race, incidents, checkpoints, from, until, r2);
+      const ack = await persistValidatedBatch(
+        storage,
+        race,
+        incidents,
+        checkpoints,
+        from,
+        until,
+        r2,
+        notifier,
+      );
       return c.json(ack);
     });
   });

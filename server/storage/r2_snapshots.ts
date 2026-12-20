@@ -13,7 +13,11 @@ import {
   type ReducedRaceState,
   reduceRaceStateFromStorage,
 } from "../timing/reduce_race.ts";
-import type { Race, SignalChunk } from "../types.ts";
+import {
+  type Race,
+  type SignalChunk,
+  withNormalizedRaceClassification,
+} from "../types.ts";
 import {
   publishRaceSignalChunks,
   rawEmitChunkKey,
@@ -247,7 +251,9 @@ export const publishRaceSnapshots = async (
           const raceWithChunks: Race = chunks.length > 0
             ? { ...race, signalChunks: chunks }
             : race;
-          body = stringify({ race: raceWithChunks });
+          body = stringify({
+            race: withNormalizedRaceClassification(raceWithChunks),
+          });
           break;
         }
         case "startlist": {

@@ -6,6 +6,7 @@ import {
   fetchT0,
   getStartlist,
   getX,
+  parseNdjsonStrict,
   prefetchSignalChunks,
   readSignalChunkResponse,
 } from "../helpers/t0api.ts";
@@ -260,6 +261,7 @@ export class T0Race extends LitElement {
   #activeAthleteId: string | null = null;
   #setupImportStarted = false;
   #chunkFetchMode: "public" | "operator-fresh" | "operator-private" = "public";
+  #retriedAuthNotFound = false;
 
   #filters: RaceFilterState = {
     query: "",
@@ -484,9 +486,41 @@ export class T0Race extends LitElement {
   #buildMachineFetchers(
     mode: "public" | "operator-fresh" | "operator-private",
   ): RaceMachineFetchers {
+    const isAuthenticated = mode === "operator-private" || mode === "operator-fresh";
+    const metaStartlistFetchers: Pick<
+      RaceMachineFetchers,
+      "fetchRaceMeta" | "fetchStartlist"
+    > = {
+      fetchRaceMeta: async (raceId, signal) => {
+        const res = await fetch(apiUrl(`/race/${raceId}`), {
+          signal,
+          cache: "no-store",
+          ...(isAuthenticated ? { credentials: "same-origin" as const } : {}),
+        });
+        if (!res.ok) return null;
+        const body = (await res.json()) as { race?: Race };
+        return body?.race ?? null;
+      },
+      fetchStartlist: async (raceId, signal) => {
+        const res = await fetch(apiUrl(`/athletes/${raceId}`), {
+          signal,
+          cache: "no-store",
+          ...(isAuthenticated ? { credentials: "same-origin" as const } : {}),
+        });
+        if (!res.ok) return null;
+        const starters = parseNdjsonStrict<Starter>(await res.text());
+        return [...starters].sort(
+          (a, b) =>
+            (a?.bib ?? 999_999) - (b?.bib ?? 999_999) ||
+            (a?.startplanned || "99:99:99").localeCompare(b?.startplanned || "99:99:99"),
+        );
+      },
+    };
+
     if (mode === "operator-private") {
       return {
         preferFreshManifest: true,
+        ...metaStartlistFetchers,
         fetchChunkManifest: async (raceId, afterSeq, signal) => {
           const res = await fetch(
             apiUrl(`/race/${raceId}/chunks?after=${afterSeq}&operator=1`),
@@ -522,6 +556,7 @@ export class T0Race extends LitElement {
     }
     return {
       ...(mode === "operator-fresh" ? { preferFreshManifest: true } : {}),
+      ...metaStartlistFetchers,
       fetchChunkManifest: async (raceId, afterSeq, signal) => {
         const res = await fetch(
           apiUrl(`/race/${raceId}/chunks?after=${afterSeq}`),
@@ -560,7 +595,7 @@ export class T0Race extends LitElement {
     const fetchers = this.#buildMachineFetchers(wantMode);
     if (wantMode === "operator-private" || prevMode === "operator-private") {
       void this.#machine.resetAndRefresh(fetchers);
-    } else if (wantMode === "operator-fresh" && this.#machine.phase === "completed") {
+    } else {
       void this.#machine.refreshFromServer({ reset: false, fetchers });
     }
   }
@@ -668,18 +703,28 @@ export class T0Race extends LitElement {
     }
 
     const id = this.getAttribute("id");
+    await this.#loadRace(id);
+  }
+
+  async #loadRace(id: string | null, usePrefetch = true) {
+    this.#loading = true;
+    this.#notFound = false;
     try {
       if (id) {
-        const metaPromise = consumePrefetchedRace(id) ?? getX<Race>("race", id);
+        const metaPromise = (usePrefetch ? consumePrefetchedRace(id) : undefined) ??
+          getX<Race>("race", id);
         void metaPromise.then((meta) => {
           prefetchSignalChunks(id, meta?.signalChunks);
         }).catch(() => {});
         const [meta, athletes] = await Promise.all([
           metaPromise,
-          consumePrefetchedStartlist(id) ?? getStartlist(id),
+          (usePrefetch ? consumePrefetchedStartlist(id) : undefined) ??
+            getStartlist(id),
         ]);
         if (!this.isConnected) return;
         if (meta) {
+          this.#unsubscribeMachine?.();
+          this.#machine?.stop();
           const machine = new RaceStateMachine(meta as Race, athletes);
           this.#machine = machine;
 
@@ -1041,6 +1086,20 @@ export class T0Race extends LitElement {
 
   override updated() {
     this.#syncPrintPageStyle();
+    if (
+      !this.#loading &&
+      this.#notFound &&
+      !this.#retriedAuthNotFound &&
+      this.context?.auth?.loaded &&
+      this.context?.auth?.authenticated
+    ) {
+      const id = this.getAttribute("id");
+      if (id) {
+        this.#retriedAuthNotFound = true;
+        void this.#loadRace(id, false);
+        return;
+      }
+    }
     if (!this.#loading && !this.#notFound && this.race?.id) {
       this.#syncOperatorChunkMode();
       const canEdit = canEditRace(this.context?.auth?.user, this.race);

@@ -21,6 +21,7 @@ import { createRaceEmitsHandler } from "./race_emits_handler.ts";
 import { createRaceSetupHandler } from "./race_setup_handler.ts";
 import { createRaceSyncHandler } from "./race_sync_handler.ts";
 import type { RaceTimingLock } from "./race_timing_lock.ts";
+import type { RaceLiveNotifier } from "../durable_objects/nanotime_race.ts";
 import {
   createAddRaceAthletesHandler,
   createDeleteRaceAthleteHandler,
@@ -62,9 +63,16 @@ export const createNanotimeApi = (
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
   raceTimingLock?: RaceTimingLock,
+  notifier?: RaceLiveNotifier,
 ) => {
   const emitCheckpoints = createRaceEmitCheckpointsHandler(storage, authConfig);
-  const emitBatches = createRaceEmitBatchesHandler(storage, authConfig, r2, raceTimingLock);
+  const emitBatches = createRaceEmitBatchesHandler(
+    storage,
+    authConfig,
+    r2,
+    raceTimingLock,
+    notifier,
+  );
   const app = new Hono();
   app.onError((error, c) => {
     if (error instanceof HTTPException) {
@@ -87,21 +95,22 @@ export const createNanotimeApi = (
     .get("/races/:id/emit-checkpoints", emitCheckpoints)
     .post("/races/:id/emit-batches", emitBatches)
     .get("/race/:id/chunks", createSignalChunksHandler(storage, authConfig))
+    .get("/race/:id/ws", (c) => c.json({ error: "WebSocket live stream unavailable" }, 501))
     .get("/race/:id/signal/:name", createSignalChunkNdjsonHandler(storage, authConfig, r2))
     .get("/race/:id/raw/emit/:name", createRawEmitChunkTextHandler(storage, authConfig, r2))
-    .post("/race/:id/sync", createRaceSyncHandler(storage, authConfig, r2, undefined, raceTimingLock))
-    .post("/race/:id/signal", withOptionalRaceLock(raceTimingLock, createAppendSignalEventHandler(storage, authConfig, r2)))
-    .post("/race/:id/athletes", withOptionalRaceLock(raceTimingLock, createAddRaceAthletesHandler(storage, authConfig, r2)))
+    .post("/race/:id/sync", createRaceSyncHandler(storage, authConfig, r2, undefined, raceTimingLock, notifier))
+    .post("/race/:id/signal", withOptionalRaceLock(raceTimingLock, createAppendSignalEventHandler(storage, authConfig, r2, notifier)))
+    .post("/race/:id/athletes", withOptionalRaceLock(raceTimingLock, createAddRaceAthletesHandler(storage, authConfig, r2, notifier)))
     .patch(
       "/race/:id/athletes/:athleteId",
-      withOptionalRaceLock(raceTimingLock, createPatchRaceAthleteHandler(storage, authConfig, r2)),
+      withOptionalRaceLock(raceTimingLock, createPatchRaceAthleteHandler(storage, authConfig, r2, notifier)),
     )
     .delete(
       "/race/:id/athletes/:athleteId",
-      withOptionalRaceLock(raceTimingLock, createDeleteRaceAthleteHandler(storage, authConfig, r2)),
+      withOptionalRaceLock(raceTimingLock, createDeleteRaceAthleteHandler(storage, authConfig, r2, notifier)),
     )
     .get("/race/:id", createRaceGetHandler(storage, authConfig))
-    .patch("/race/:id", withOptionalRaceLock(raceTimingLock, createRaceSetupHandler(storage, authConfig, r2)))
+    .patch("/race/:id", withOptionalRaceLock(raceTimingLock, createRaceSetupHandler(storage, authConfig, r2, notifier)))
     .get("/emits/:raceid/:serial", createRaceEmitsHandler(storage, authConfig))
     .get("/athletes/:raceid", createRaceAthletesHandler(storage, authConfig))
     .get("/times/:raceid/:athleteid?", createTimesHandler(storage, authConfig))

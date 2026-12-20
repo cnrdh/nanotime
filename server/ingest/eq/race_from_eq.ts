@@ -1,9 +1,9 @@
-import type {
-  Category,
-  EmitStation,
-  Group,
-  GroupTimerSpec,
-  Race,
+import {
+  type Category,
+  type EmitStation,
+  type Group,
+  type GroupTimerSpec,
+  type Race,
 } from "../../types.ts";
 import { emitBaseV1 } from "../emit/incidents_api.ts";
 
@@ -55,7 +55,82 @@ export interface EqEventInput {
   Klasser?: Record<string, EqKlasserInput> | null;
   Puljer?: Record<string, EqPuljerInput> | null;
   Stasjoner?: Record<string, EqStationInput> | null;
+  Disiplin?: { Navn?: string | null; Kode?: string | null } | null;
+  Gren?: { Navn?: string | null; Kode?: string | null } | null;
 }
+
+const mapEqDisciplineToken = (raw: string | null | undefined): string | null => {
+  const token = (raw ?? "").trim().toLowerCase();
+  if (!token) return null;
+  switch (token) {
+    case "c":
+    case "cl":
+    case "kl":
+    case "classic":
+    case "classical":
+    case "klassisk":
+      return "Classical";
+    case "f":
+    case "ft":
+    case "free":
+    case "freestyle":
+    case "fristil":
+    case "friteknikk":
+    case "skate":
+    case "skøyting":
+      return "Freestyle";
+    case "p":
+    case "skiathlon":
+    case "duathlon":
+    case "skibytte":
+    case "pursuit":
+      return "Skiathlon";
+    case "sp":
+    case "sprint":
+      return "Sprint";
+    case "relay":
+    case "stafett":
+      return "Relay";
+    default:
+      return null;
+  }
+};
+
+const matchEqDisciplineHint = (raw: string | null | undefined): string | null => {
+  const text = (raw ?? "").trim().toLowerCase();
+  if (!text) return null;
+  switch (true) {
+    case text.includes("skiathlon") || text.includes("skibytte") || text.includes("duathlon"):
+      return "Skiathlon";
+    case text.includes("stafett") || text.includes("relay") || text.includes("lagsprint") || text.includes("team sprint"):
+      return "Relay";
+    case text.includes("sprint"):
+      return "Sprint";
+    case text.includes("fristil") || text.includes("freestyle") || text.includes("friteknikk") || text.includes("skøyting") || text.includes("skate") || /\((?:f|ft)\)/.test(text):
+      return "Freestyle";
+    case text.includes("klassisk") || text.includes("classical") || text.includes("classic") || /\((?:c|k|cl|kl)\)/.test(text):
+      return "Classical";
+    default:
+      return null;
+  }
+};
+
+export const resolveEqDiscipline = (eq: EqEventInput): string | undefined => {
+  for (const hint of [
+    eq.Disiplin?.Kode,
+    eq.Disiplin?.Navn,
+    eq.Gren?.Kode,
+    eq.Gren?.Navn,
+  ]) {
+    const mapped = mapEqDisciplineToken(hint);
+    if (mapped) return mapped;
+  }
+  for (const hint of [eq.Disiplin?.Navn, eq.Gren?.Navn, eq.Navn]) {
+    const matched = matchEqDisciplineHint(hint);
+    if (matched) return matched;
+  }
+  return undefined;
+};
 
 const serialCodeGlobalRegex = /(?<serial>[0-9]{9})(?<code>[0-9]{3})/g;
 
@@ -154,10 +229,13 @@ export const raceFromEqEvent = (eq: EqEventInput, id: string): Race => {
   const timers = extractTimerStations(eq);
   const groups = extractRaceGroupsWithTimers(eq);
 
+  const discipline = resolveEqDiscipline(eq);
+
   return {
     id,
     ...(typeof eq.UID === "number" && eq.UID > 0 ? { eqEventId: eq.UID } : {}),
     name: eq.Navn ?? "",
+    ...(discipline !== undefined ? { discipline } : {}),
     where,
     orgs: [org],
     active: { from, until, timeZone },

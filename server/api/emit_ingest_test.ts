@@ -2,7 +2,7 @@ import "../helpers/temporal_polyfill.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
-import worker from "../worker.ts";
+import worker from "../worker_app.ts";
 import { D1Storage } from "../storage/d1.ts";
 import { createMockD1Database } from "../storage/testing/mock_d1.ts";
 import { raceEmitPollScope } from "../ingest/emit/time_cursor.ts";

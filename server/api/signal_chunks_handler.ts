@@ -26,7 +26,11 @@ import {
   type ReducedRaceState,
   reduceRaceStateFromStorage,
 } from "../timing/reduce_race.ts";
-import type { Race, StarterStatusFlag } from "../types.ts";
+import type { Race, SignalChunk, StarterStatusFlag } from "../types.ts";
+import {
+  type RaceLiveNotifier,
+  safeNotify,
+} from "../durable_objects/nanotime_race.ts";
 import {
   serializeTimeSignal,
   SIGNAL_EVENT_VERSION,
@@ -99,7 +103,7 @@ const requireOperatorAccess = async (
  * waterfalls) from re-reading and re-parsing all raw Emit incidents N+1 times.
  * Automatically invalidates whenever `race_signal_cursors` advances.
  */
-const getCachedRaceDualChunks = async (
+export const getCachedRaceDualChunks = async (
   race: Race,
   storage: StorageBackend,
   format: SignalChunkFormat = "nte0",
@@ -313,6 +317,15 @@ export const createSignalChunkNdjsonHandler = (
         ? built.find((chunk) => chunk.seq === storedMatch.seq)
         : undefined);
     if (!match) {
+      if (isOperatorQuery && visibility === "operator" && isRacePublic(race) && r2) {
+        const r2Hit = await serveR2SignalChunk(r2, raceId, name);
+        if (r2Hit) {
+          const headers = new Headers(r2Hit.headers);
+          headers.set("vary", "Cookie");
+          headers.set("cache-control", "private, no-store");
+          return new Response(r2Hit.body, { status: r2Hit.status, headers });
+        }
+      }
       throw new HTTPException(404, { message: "Signal chunk not found" });
     }
 
@@ -483,6 +496,7 @@ export const createAppendSignalEventHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
+  notifier?: RaceLiveNotifier,
 ) => {
   return async (c: Context) => {
     assertSameOriginMutation(c, { requireJson: true });
@@ -733,7 +747,7 @@ export const createAppendSignalEventHandler = (
 
     let reducedBefore: ReducedRaceState | null = null;
     let pairedBefore: Set<string> | null = null;
-    if (r2 && isRacePublic(race) && race.competition === "ideal") {
+    if ((r2 || notifier) && isRacePublic(race) && race.competition === "ideal") {
       reducedBefore = await reduceRaceStateFromStorage(race, storage, {
         includeGates: true,
         includeFinishPhotocells: true,
@@ -746,20 +760,43 @@ export const createAppendSignalEventHandler = (
     // Always keep persisted race_results aligned with operator signal events (void/flag/pass/start/tag).
     await recomputeRaceResults(race, storage);
     if (inserted) invalidateDualChunkCache(storage, raceId);
-    let chunk = null;
-    if (inserted && r2 && isRacePublic(race)) {
+    let chunk: SignalChunk | null = null;
+    let publicChunksToNotify: SignalChunk[] = [];
+    let idealPublicAffected = false;
+    const racePublic = isRacePublic(race);
+
+    if (inserted && (r2 || notifier) && racePublic) {
       if (race.competition !== "ideal") {
-        chunk = await appendLiveSignalChunk(
-          race,
-          { events: [event] },
-          storage,
-          r2,
-        );
-        // Keep R2 meta, times, and live snapshots in sync so completed/cached races see operator edits
-        await publishRaceSnapshots(race, storage, r2, {
-          only: ["meta", "times", "live"],
-          persistManifest: false,
-        });
+        if (r2) {
+          chunk = await appendLiveSignalChunk(
+            race,
+            { events: [event] },
+            storage,
+            r2,
+          );
+          if (chunk) publicChunksToNotify = [chunk];
+          // Keep R2 meta, times, and live snapshots in sync so completed/cached races see operator edits
+          await publishRaceSnapshots(race, storage, r2, {
+            only: ["meta", "times", "live"],
+            persistManifest: false,
+          });
+        } else if (notifier) {
+          const built = await buildRaceDualChunks(
+            race,
+            storage,
+            undefined,
+            "nte0",
+            "public",
+          );
+          publicChunksToNotify = built.map((b) => ({
+            seq: b.seq,
+            name: b.signalName,
+            lines: b.lines,
+            ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+            ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+            ...(b.rawName ? { raw: b.rawName } : {}),
+          }));
+        }
       } else {
         const reducedAfter = await reduceRaceStateFromStorage(race, storage, {
           includeGates: true,
@@ -775,21 +812,43 @@ export const createAppendSignalEventHandler = (
               (id) => !beforeSet.has(id),
             );
             if (newlyPairedIds.length > 0) {
-              const payload = await collectPairedIdealChunkPayload(
-                race,
-                storage,
-                reducedAfter,
-                newlyPairedIds,
-              );
-              chunk =
-                payload.rawEmitLines.length > 0 || payload.events.length > 0
-                  ? await appendLiveSignalChunk(race, payload, storage, r2)
-                  : null;
+              idealPublicAffected = true;
+              if (r2) {
+                const payload = await collectPairedIdealChunkPayload(
+                  race,
+                  storage,
+                  reducedAfter,
+                  newlyPairedIds,
+                );
+                chunk =
+                  payload.rawEmitLines.length > 0 || payload.events.length > 0
+                    ? await appendLiveSignalChunk(race, payload, storage, r2)
+                    : null;
+                if (chunk) publicChunksToNotify = [chunk];
+              } else if (notifier) {
+                const built = await buildRaceDualChunks(
+                  race,
+                  storage,
+                  undefined,
+                  "nte0",
+                  "public",
+                );
+                publicChunksToNotify = built.map((b) => ({
+                  seq: b.seq,
+                  name: b.signalName,
+                  lines: b.lines,
+                  ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+                  ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+                  ...(b.rawName ? { raw: b.rawName } : {}),
+                }));
+              }
             }
-            await publishRaceSnapshots(race, storage, r2, {
-              only: ["meta", "times", "live"],
-              persistManifest: false,
-            });
+            if (r2) {
+              await publishRaceSnapshots(race, storage, r2, {
+                only: ["meta", "times", "live"],
+                persistManifest: false,
+              });
+            }
             break;
           }
           case "void":
@@ -806,11 +865,31 @@ export const createAppendSignalEventHandler = (
                 pairedAfter.has(event.athleteId));
 
             if (pairedChanged || touchedPairedOrPublic) {
-              const snap = await publishRaceSnapshots(race, storage, r2, {
-                only: ["signal", "meta", "times", "live"],
-              });
-              chunk = snap.signalChunks?.[snap.signalChunks.length - 1] ?? null;
-            } else {
+              idealPublicAffected = true;
+              if (r2) {
+                const snap = await publishRaceSnapshots(race, storage, r2, {
+                  only: ["signal", "meta", "times", "live"],
+                });
+                publicChunksToNotify = snap.signalChunks ?? [];
+                chunk = publicChunksToNotify[publicChunksToNotify.length - 1] ?? null;
+              } else if (notifier) {
+                const built = await buildRaceDualChunks(
+                  race,
+                  storage,
+                  undefined,
+                  "nte0",
+                  "public",
+                );
+                publicChunksToNotify = built.map((b) => ({
+                  seq: b.seq,
+                  name: b.signalName,
+                  lines: b.lines,
+                  ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+                  ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+                  ...(b.rawName ? { raw: b.rawName } : {}),
+                }));
+              }
+            } else if (r2) {
               await publishRaceSnapshots(race, storage, r2, {
                 only: ["meta", "times", "live"],
                 persistManifest: false,
@@ -819,12 +898,140 @@ export const createAppendSignalEventHandler = (
             break;
           }
           default: {
-            await publishRaceSnapshots(race, storage, r2, {
-              only: ["meta", "times", "live"],
-              persistManifest: false,
-            });
+            if (beforeSet.has(event.athleteId) || pairedAfter.has(event.athleteId)) {
+              idealPublicAffected = true;
+            }
+            if (r2) {
+              await publishRaceSnapshots(race, storage, r2, {
+                only: ["meta", "times", "live"],
+                persistManifest: false,
+              });
+            }
             break;
           }
+        }
+      }
+    }
+
+    if (inserted && notifier) {
+      const status = getRaceLifecycleStatus(race);
+      if (racePublic) {
+        if (race.competition === "ideal") {
+          if (idealPublicAffected) {
+            if (publicChunksToNotify.length > 0) {
+              await safeNotify(notifier, {
+                type: "chunks",
+                raceId,
+                audience: "public",
+                chunks: publicChunksToNotify,
+                latestSeq: publicChunksToNotify[publicChunksToNotify.length - 1].seq,
+                status,
+                public: true,
+              });
+            } else {
+              await safeNotify(notifier, {
+                type: "meta",
+                raceId,
+                audience: "public",
+                status,
+                public: true,
+                reason: "signal",
+              });
+            }
+          }
+          const builtOp = await buildRaceDualChunks(
+            race,
+            storage,
+            undefined,
+            "nte0",
+            "operator",
+          );
+          const opChunks: SignalChunk[] = builtOp.map((b) => ({
+            seq: b.seq,
+            name: b.signalName,
+            lines: b.lines,
+            ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+            ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+            ...(b.rawName ? { raw: b.rawName } : {}),
+          }));
+          if (opChunks.length > 0) {
+            await safeNotify(notifier, {
+              type: "chunks",
+              raceId,
+              audience: "operator",
+              chunks: opChunks,
+              latestSeq: opChunks[opChunks.length - 1].seq,
+              status,
+              public: true,
+            });
+          } else {
+            await safeNotify(notifier, {
+              type: "meta",
+              raceId,
+              audience: "operator",
+              status,
+              public: true,
+              reason: "signal",
+            });
+          }
+        } else {
+          if (publicChunksToNotify.length > 0) {
+            await safeNotify(notifier, {
+              type: "chunks",
+              raceId,
+              audience: "public",
+              chunks: publicChunksToNotify,
+              latestSeq: publicChunksToNotify[publicChunksToNotify.length - 1].seq,
+              status,
+              public: true,
+            });
+          } else {
+            await safeNotify(notifier, {
+              type: "meta",
+              raceId,
+              audience: "public",
+              status,
+              public: true,
+              reason: "signal",
+            });
+          }
+        }
+      } else {
+        const visibility = race.competition === "ideal" ? "operator" : "public";
+        const builtOp = await buildRaceDualChunks(
+          race,
+          storage,
+          undefined,
+          "nte0",
+          visibility,
+        );
+        const opChunks: SignalChunk[] = builtOp.map((b) => ({
+          seq: b.seq,
+          name: b.signalName,
+          lines: b.lines,
+          ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+          ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+          ...(b.rawName ? { raw: b.rawName } : {}),
+        }));
+        if (opChunks.length > 0) {
+          await safeNotify(notifier, {
+            type: "chunks",
+            raceId,
+            audience: "operator",
+            chunks: opChunks,
+            latestSeq: opChunks[opChunks.length - 1].seq,
+            status,
+            public: false,
+          });
+        } else {
+          await safeNotify(notifier, {
+            type: "meta",
+            raceId,
+            audience: "operator",
+            status,
+            public: false,
+            reason: "signal",
+          });
         }
       }
     }

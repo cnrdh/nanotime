@@ -9,19 +9,20 @@ import {
   type R2BucketLike,
 } from "../storage/r2_snapshots.ts";
 import type { StorageBackend } from "../storage/types.ts";
-import type {
-  CompetitionType,
-  EmitStation,
-  Group,
-  GroupTimerSpec,
-  Race,
-  RaceFisMetadata,
-  RaceLink,
-  RaceRunConfig,
-  RaceTimingConfig,
-  StartType,
-  Timer,
-  Where,
+import {
+  type CompetitionType,
+  type EmitStation,
+  type Group,
+  type GroupTimerSpec,
+  type Race,
+  type RaceFisMetadata,
+  type RaceLink,
+  type RaceRunConfig,
+  type RaceTimingConfig,
+  type StartType,
+  type Timer,
+  type Where,
+  withNormalizedRaceClassification,
 } from "../types.ts";
 import {
   assertSameOriginMutation,
@@ -33,9 +34,15 @@ import {
   readSessionUser,
 } from "./auth.ts";
 import { invalidateDualChunkCache } from "./signal_chunks_handler.ts";
+import { getRaceLifecycleStatus } from "../storage/signal_chunks.ts";
+import {
+  type RaceLiveNotifier,
+  safeNotify,
+} from "../durable_objects/nanotime_race.ts";
 
 const MAX_BODY_BYTES = 65_536;
 const MAX_NAME_LEN = 160;
+const MAX_CLASSIFICATION_LEN = 64;
 const VALID_RESOLUTIONS = [
   1,
   10,
@@ -154,7 +161,7 @@ const toZonedString = (
 export const serializeRaceForApi = (race: Race): Record<string, unknown> => {
   const timeZone = race.active?.timeZone || "Europe/Oslo";
   return {
-    ...race,
+    ...withNormalizedRaceClassification(race),
     active: {
       from: toZonedString(race.active?.from, timeZone),
       until: toZonedString(race.active?.until, timeZone),
@@ -290,6 +297,31 @@ export const parseTimingUpdate = (
 
   return Object.keys(next).length > 0 ? next : undefined;
 };
+
+const parseClassificationUpdate = (
+  raw: unknown,
+  field: "sport" | "discipline",
+): string | undefined => {
+  if (raw === null) {
+    return undefined;
+  }
+  if (typeof raw !== "string") {
+    throw new ValidationError(`${field} must be a string or null`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_CLASSIFICATION_LEN) {
+    throw new ValidationError(
+      `${field} must be 1-${MAX_CLASSIFICATION_LEN} characters`,
+    );
+  }
+  return trimmed;
+};
+
+export const parseSportUpdate = (raw: unknown): string | undefined =>
+  parseClassificationUpdate(raw, "sport");
+
+export const parseDisciplineUpdate = (raw: unknown): string | undefined =>
+  parseClassificationUpdate(raw, "discipline");
 
 export const parseCompetitionUpdate = (
   raw: unknown,
@@ -1062,6 +1094,7 @@ export const createRaceSetupHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
+  notifier?: RaceLiveNotifier,
 ) => {
   return async (c: Context) => {
     assertSameOriginMutation(c, { requireJson: true });
@@ -1118,6 +1151,24 @@ export const createRaceSetupHandler = (
           );
         }
         updated.name = trimmedName;
+      }
+
+      if ("sport" in body && body.sport !== undefined) {
+        const nextSport = parseSportUpdate(body.sport);
+        if (nextSport === undefined) {
+          delete updated.sport;
+        } else {
+          updated.sport = nextSport;
+        }
+      }
+
+      if ("discipline" in body && body.discipline !== undefined) {
+        const nextDiscipline = parseDisciplineUpdate(body.discipline);
+        if (nextDiscipline === undefined) {
+          delete updated.discipline;
+        } else {
+          updated.discipline = nextDiscipline;
+        }
       }
 
       if ("where" in body && body.where !== undefined) {
@@ -1310,6 +1361,16 @@ export const createRaceSetupHandler = (
         await deleteRaceSnapshots(updated.id, r2, storage);
       }
     }
+
+    const nowPublic = isRacePublic(updated);
+    await safeNotify(notifier, {
+      type: "meta",
+      raceId: updated.id,
+      audience: nowPublic ? "public" : "operator",
+      status: getRaceLifecycleStatus(updated),
+      public: nowPublic,
+      reason: "setup",
+    });
 
     return c.json({ ok: true, race: serializeRaceForApi(updated) }, 200);
   };

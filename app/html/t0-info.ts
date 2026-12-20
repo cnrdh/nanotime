@@ -9,6 +9,10 @@ import {
 } from "./context.ts";
 import { t } from "../helpers/language.ts";
 import {
+  localizeRaceDiscipline,
+  localizeRaceSport,
+} from "../helpers/race_classification.ts";
+import {
   defaultRaceLinks,
   linkDisplaySub,
   safeExternalHref,
@@ -228,7 +232,7 @@ export class T0Info extends LitElement {
         case "ideal":
           return t("info.competitionIdeal", lang);
         case "sprint":
-          return "Sprint";
+          return t("race.discipline.sprint", lang);
         case "standard":
           return t("info.competitionStandard", lang);
         default:
@@ -247,10 +251,17 @@ export class T0Info extends LitElement {
       }
     })();
 
+    const sportText = localizeRaceSport(race.sport, lang, t);
+    const disciplineText = localizeRaceDiscipline(race.discipline, lang, t);
     const classTotal = new Set(athletes.map((a) => a.cat).filter(Boolean)).size ||
       (race.categories?.length ?? 0);
-    const metaSummary = [
-      competitionText,
+    const metaItems = [
+      sportText,
+      disciplineText,
+      competitionText &&
+          competitionText.toLowerCase() !== disciplineText?.toLowerCase()
+        ? competitionText
+        : "",
       startTypeText,
       athletes.length > 0
         ? `${athletes.length} ${t(athletes.length === 1 ? "info.starterSingular" : "info.starterPlural", lang)}`
@@ -258,9 +269,7 @@ export class T0Info extends LitElement {
       classTotal > 0
         ? `${classTotal} ${t(classTotal === 1 ? "info.classSingular" : "info.classPlural", lang)}`
         : "",
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    ].filter((item): item is string => Boolean(item));
 
     const coursesWithSplits = groups.filter((g) => (g.timers?.length ?? 0) > 0);
 
@@ -320,8 +329,12 @@ export class T0Info extends LitElement {
               : null}
           </div>
 
-          ${metaSummary
-            ? html`<p class="t0-info-hero-meta text-xs text-muted-foreground">${metaSummary}</p>`
+          ${metaItems.length > 0
+            ? html`
+              <p class="t0-info-hero-meta text-xs text-muted-foreground">
+                ${metaItems.map((item) => html`<span class="t0-info-meta-item">${item}</span>`)}
+              </p>
+            `
             : null}
         </section>
 
@@ -500,7 +513,7 @@ export class T0Info extends LitElement {
                             const primary = d.label.trim() || d.title.trim() || d.href.trim() || t("info.linkHrefPlaceholder", lang);
                             const secondary = [d.href.trim(), d.hreflang.trim()]
                               .filter(Boolean)
-                              .join(" · ");
+                              .join(" ");
                             return html`
                               <div class="t0-info-link-card">
                                 <div class="t0-info-link-card-head">

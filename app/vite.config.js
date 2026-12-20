@@ -56,6 +56,7 @@ export default defineConfig({
         // Preserve Host: localhost:5173 for local API so OAuth redirect_uri
         // and same-origin CSRF checks match the browser origin.
         changeOrigin: !isLocalApiProxy,
+        ws: true,
       },
     },
   },

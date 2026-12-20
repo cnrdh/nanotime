@@ -26,7 +26,7 @@ import { processIncidentIntoSignals } from "../timing/engine.ts";
 import { LiveEventBus } from "../timing/live_bus.ts";
 import { decodeSignalFrame } from "../timing/signal_binary.ts";
 import type { Org, Race, Starter } from "../types.ts";
-import worker from "../worker.ts";
+import worker from "../worker_app.ts";
 import { createNanotimeApi } from "./api.ts";
 import { type AuthConfig, signPayload } from "./auth.ts";
 

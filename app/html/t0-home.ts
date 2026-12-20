@@ -8,6 +8,10 @@ import { getRaces } from "../helpers/t0api.ts";
 import { countryFlag, countryName } from "../helpers/country.ts";
 import { flagIcon } from "./badge_svg.ts";
 import { t } from "../helpers/language.ts";
+import {
+  formatRaceClassification,
+  formatRaceClassificationLabel,
+} from "../helpers/race_classification.ts";
 import { filterIconButton } from "./filter_bar.ts";
 
 type RaceStatus = "ongoing" | "today" | "upcoming" | "completed";
@@ -549,6 +553,8 @@ const raceRow = ({ race, lang }: { race: Race; lang: string }) => {
   const { shortDate, year, desktopDate, longDate } = formatDateParts(race, lang);
   const venue = race.where?.venue?.name?.trim() || "";
   const country = getRaceCountry(race);
+  const classification = formatRaceClassification(race, lang, t);
+  const classificationLabel = formatRaceClassificationLabel(race, lang, t);
 
   const debugSuffix = new URLSearchParams(globalThis.location.search).has("debug")
     ? "?debug"
@@ -581,10 +587,26 @@ const raceRow = ({ race, lang }: { race: Race; lang: string }) => {
           </h2>
         </div>
 
-        ${venue || country
+        ${venue || country || classification
           ? html`
-            <p class="text-xs sm:text-sm" style="color: var(--muted-foreground); opacity: 0.85; margin: 0;">
-              ${country ? html`${flagIcon(country)} ` : null}${venue}
+            <p class="t0-card-meta text-xs sm:text-sm">
+              ${country || venue
+                ? html`
+                  <span class="t0-card-place">
+                    ${country ? html`${flagIcon(country)} ` : null}${venue}
+                  </span>
+                `
+                : null}
+              ${classification
+                ? html`
+                  <span
+                    class="t0-card-classification"
+                    title="${classificationLabel}"
+                  >
+                    ${classification}
+                  </span>
+                `
+                : null}
             </p>
           `
           : null}
