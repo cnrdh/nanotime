@@ -93,6 +93,13 @@ export interface RaceResultRecord {
 }
 
 export interface StorageBackend {
+  /**
+   * Optional isolate-scoped cache identity (e.g. underlying `D1Database` binding)
+   * so per-request `StorageBackend` wrappers share resolved read-only chunk caches
+   * without sharing cross-request in-flight I/O promises.
+   */
+  readonly cacheKey?: object;
+
   // Orgs
   getOrg(id: string): Promise<Org | null>;
   saveOrg(org: Org): Promise<void>;

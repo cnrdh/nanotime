@@ -53,24 +53,54 @@ import {
 interface CachedDualChunksEntry {
   cursor: number;
   expiresAt: number;
+  chunks: BuiltDualChunk[];
+}
+
+interface InflightDualChunksEntry {
+  cursor: number;
   promise: Promise<BuiltDualChunk[]>;
 }
 
 const DUAL_CHUNK_CACHE_TTL_MS = 30_000;
-const dualChunkCacheByStorage = new WeakMap<
-  StorageBackend,
+const MAX_RESOLVED_CACHE_ENTRIES_PER_KEY = 8;
+
+/**
+ * Resolved pure-data cache keyed by `storage.cacheKey ?? storage` (e.g. `env.DB`
+ * in Cloudflare Workers) so `/chunks` followed by N `/signal/:name?operator=1`
+ * requests reuse the built chunks without re-reading thousands of D1 rows.
+ */
+const resolvedDualChunksByCacheKey = new WeakMap<
+  object,
   Map<string, CachedDualChunksEntry>
 >();
+
+/**
+ * Per-instance in-flight coalescing (never shared across Cloudflare Worker
+ * request contexts so we never cross-await another request's D1 I/O promise).
+ */
+const inflightDualChunksByStorage = new WeakMap<
+  StorageBackend,
+  Map<string, InflightDualChunksEntry>
+>();
+
+const cacheIdentity = (storage: StorageBackend): object =>
+  storage.cacheKey ?? storage;
 
 export const invalidateDualChunkCache = (
   storage: StorageBackend,
   raceId: string,
 ): void => {
-  const cache = dualChunkCacheByStorage.get(storage);
-  if (!cache) return;
-  for (const key of [...cache.keys()]) {
-    if (key.startsWith(`${raceId}:`)) {
-      cache.delete(key);
+  const prefix = `${raceId}:`;
+  const resolved = resolvedDualChunksByCacheKey.get(cacheIdentity(storage));
+  if (resolved) {
+    for (const key of [...resolved.keys()]) {
+      if (key.startsWith(prefix)) resolved.delete(key);
+    }
+  }
+  const inflight = inflightDualChunksByStorage.get(storage);
+  if (inflight) {
+    for (const key of [...inflight.keys()]) {
+      if (key.startsWith(prefix)) inflight.delete(key);
     }
   }
 };
@@ -98,10 +128,12 @@ const requireOperatorAccess = async (
 };
 
 /**
- * Coalesced per-storage local-dev cache for `buildRaceDualChunks`.
- * Prevents N parallel `/signal/:name` requests (and `/chunks` -> `/signal/:name`
- * waterfalls) from re-reading and re-parsing all raw Emit incidents N+1 times.
- * Automatically invalidates whenever `race_signal_cursors` advances.
+ * Cached `buildRaceDualChunks`:
+ * - Reuses already-resolved chunks across requests sharing `storage.cacheKey`
+ *   (e.g. per-request `D1Storage(env.DB)` in Cloudflare Workers) whenever
+ *   `race_signal_cursors` has not advanced.
+ * - Coalesces concurrent in-flight builds only within the same `StorageBackend`
+ *   instance (preventing cross-request I/O promise sharing in Workers).
  */
 export const getCachedRaceDualChunks = async (
   race: Race,
@@ -109,17 +141,26 @@ export const getCachedRaceDualChunks = async (
   format: SignalChunkFormat = "nte0",
   visibility: "public" | "operator" = "public",
 ): Promise<BuiltDualChunk[]> => {
-  let cache = dualChunkCacheByStorage.get(storage);
-  if (!cache) {
-    cache = new Map();
-    dualChunkCacheByStorage.set(storage, cache);
-  }
   const cursor = await storage.getRaceSignalCursor(race.id);
   const key = `${race.id}:${format}:${visibility}`;
   const now = Date.now();
-  const existing = cache.get(key);
-  if (existing && existing.cursor === cursor && existing.expiresAt > now) {
-    return await existing.promise;
+  const id = cacheIdentity(storage);
+
+  let resolvedMap = resolvedDualChunksByCacheKey.get(id);
+  const hit = resolvedMap?.get(key);
+  if (hit && hit.cursor === cursor && hit.expiresAt > now) {
+    return hit.chunks;
+  }
+
+  let inflightMap = inflightDualChunksByStorage.get(storage);
+  const pending = inflightMap?.get(key);
+  if (pending && pending.cursor === cursor) {
+    return await pending.promise;
+  }
+
+  if (!inflightMap) {
+    inflightMap = new Map();
+    inflightDualChunksByStorage.set(storage, inflightMap);
   }
   const promise = buildRaceDualChunks(
     race,
@@ -128,18 +169,30 @@ export const getCachedRaceDualChunks = async (
     format,
     visibility,
   );
-  cache.set(key, {
-    cursor,
-    expiresAt: now + DUAL_CHUNK_CACHE_TTL_MS,
-    promise,
-  });
+  inflightMap.set(key, { cursor, promise });
+
   try {
-    return await promise;
-  } catch (err) {
-    if (cache.get(key)?.promise === promise) {
-      cache.delete(key);
+    const chunks = await promise;
+    if (!resolvedMap) {
+      resolvedMap = new Map();
+      resolvedDualChunksByCacheKey.set(id, resolvedMap);
     }
-    throw err;
+    if (resolvedMap.has(key)) resolvedMap.delete(key);
+    resolvedMap.set(key, {
+      cursor,
+      expiresAt: Date.now() + DUAL_CHUNK_CACHE_TTL_MS,
+      chunks,
+    });
+    while (resolvedMap.size > MAX_RESOLVED_CACHE_ENTRIES_PER_KEY) {
+      const oldestKey = resolvedMap.keys().next().value;
+      if (oldestKey === undefined) break;
+      resolvedMap.delete(oldestKey);
+    }
+    return chunks;
+  } finally {
+    if (inflightMap.get(key)?.promise === promise) {
+      inflightMap.delete(key);
+    }
   }
 };
 

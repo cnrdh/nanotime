@@ -338,6 +338,7 @@ const normalizeStarter = (raw: Starter): Starter => {
 };
 
 export class D1Storage implements StorageBackend {
+  readonly cacheKey: object;
   #db: D1DatabaseLike;
   #closed = false;
   #watchIntervalMs: number;
@@ -345,6 +346,7 @@ export class D1Storage implements StorageBackend {
   #activeWatchClosers = new Set<() => void>();
 
   constructor(db: D1DatabaseLike, opts: D1StorageOptions = {}) {
+    this.cacheKey = db;
     this.#db = db;
     this.#watchIntervalMs = opts.watchIntervalMs ?? 1500;
     this.#batchChunkSize = Math.max(1, opts.batchChunkSize ?? 50);

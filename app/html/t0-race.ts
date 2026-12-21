@@ -9,6 +9,7 @@ import {
   parseNdjsonStrict,
   prefetchSignalChunks,
   readSignalChunkResponse,
+  setRacePrivacyHint,
 } from "../helpers/t0api.ts";
 import {
   type ChunkManifestResponse,
@@ -471,13 +472,19 @@ export class T0Race extends LitElement {
   #desiredChunkMode(
     race: Race | undefined,
   ): "public" | "operator-fresh" | "operator-private" {
-    if (!race || !this.context?.auth?.loaded) return "public";
+    if (!race) return "public";
+    // Private races are never published to public R2; if /api/race/:id returned
+    // this race, the browser already holds a valid operator session cookie, so
+    // start in operator-private immediately instead of burning 404s waiting for auth.
+    if (race.public === false) {
+      return "operator-private";
+    }
+    if (!this.context?.auth?.loaded) return "public";
     if (!canEditRace(this.context.auth.user, race)) return "public";
-    // Only Ideal-time races (which redact unpaired Run 1 from public R2) and
-    // private races (not published to public R2) differ in chunk contents.
-    // Public standard/sprint races share identical content-hashed R2 chunks
-    // and only need preferFreshManifest so completed races see fresh edits.
-    if (race.competition === "ideal" || race.public === false) {
+    // Only Ideal-time races (which redact unpaired Run 1 from public R2) differ
+    // in chunk contents for public races; public standard/sprint races share
+    // identical content-hashed R2 chunks and only need preferFreshManifest.
+    if (race.competition === "ideal") {
       return "operator-private";
     }
     return "operator-fresh";
@@ -603,6 +610,7 @@ export class T0Race extends LitElement {
   #handleRaceUpdated = (e: Event) => {
     const updated = (e as CustomEvent<{ race?: Race }>).detail?.race;
     if (!updated || !this.#machine) return;
+    setRacePrivacyHint(updated.id, updated.public !== false);
     this.#machine.updateRace(updated);
     this.#syncOperatorChunkMode();
   };
