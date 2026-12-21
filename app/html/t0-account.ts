@@ -59,6 +59,9 @@ export class T0Account extends LitElement {
   @state()
   accessor #adminOrgs: AuthOrgSummary[] | null = null;
 
+  @state()
+  accessor #avatarFailedUrl = "";
+
   #prevTitle = "";
   #adminOrgsFetched = false;
 
@@ -245,8 +248,16 @@ export class T0Account extends LitElement {
               <div class="t0-account-layout">
                 <section class="t0-surface-card t0-account-profile">
                   <div class="t0-account-avatar" aria-hidden="true">
-                    ${user.picture
-                      ? html`<img src="${user.picture}" alt="" referrerpolicy="no-referrer" />`
+                    ${user.picture && user.picture !== this.#avatarFailedUrl
+                      ? html`<img
+                        src="${user.picture}"
+                        alt=""
+                        decoding="async"
+                        referrerpolicy="no-referrer"
+                        @error="${() => {
+                          this.#avatarFailedUrl = user.picture ?? "";
+                        }}"
+                      />`
                       : html`<span>${initialsFor(user.name, user.email)}</span>`}
                   </div>
                   <div class="t0-account-identity">
