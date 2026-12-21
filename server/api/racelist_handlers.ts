@@ -36,6 +36,39 @@ const isTodayRace = (race: Race): boolean => {
   }
 };
 
+const summarizeRaceForList = (race: Race): Record<string, unknown> => {
+  const normalized = withNormalizedRaceClassification(race);
+  const summary: Record<string, unknown> = {
+    id: normalized.id,
+    name: normalized.name,
+    active: normalized.active,
+  };
+  if (normalized.public !== undefined) summary.public = normalized.public;
+  if (normalized.where?.venue?.name) {
+    summary.where = { venue: { name: normalized.where.venue.name } };
+  }
+  if (normalized.orgs?.length) {
+    summary.orgs = normalized.orgs.map((o) => ({
+      ...(o.id ? { id: o.id } : {}),
+      name: o.name,
+      ...(o.country ? { country: o.country } : {}),
+      ...(o.adm1 ? { adm1: o.adm1 } : {}),
+      ...(o.adm2 ? { adm2: o.adm2 } : {}),
+    }));
+  }
+  if (normalized.groups?.length) {
+    summary.groups = normalized.groups.map((g) => ({ name: g.name }));
+  }
+  if (normalized.competition !== undefined) {
+    summary.competition = normalized.competition;
+  }
+  if (normalized.sport !== undefined) summary.sport = normalized.sport;
+  if (normalized.discipline !== undefined) {
+    summary.discipline = normalized.discipline;
+  }
+  return summary;
+};
+
 export const createRacelistHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
@@ -43,9 +76,12 @@ export const createRacelistHandler = (
   return async (c: Context) => {
     const viewer = await readSessionUser(c, authConfig, storage);
     c.header("Vary", "Cookie");
-    if (viewer) {
-      c.header("Cache-Control", "private, no-store");
-    }
+    c.header(
+      "Cache-Control",
+      viewer
+        ? "private, no-store"
+        : "public, max-age=30, stale-while-revalidate=300",
+    );
     const races = await storage.listRaces({ limit: 100, reverse: true });
     const visibleRaces: Race[] = [];
     for (const race of races) {
@@ -58,9 +94,9 @@ export const createRacelistHandler = (
 
     return streamText(c, async (stream) => {
       for (const race of visibleRaces) {
-        const normalizedRace: Race = withNormalizedRaceClassification(race);
+        const raceSummary = summarizeRaceForList(race);
         if (!isTodayRace(race)) {
-          await stream.writeln(stringify(normalizedRace));
+          await stream.writeln(stringify(raceSummary));
           continue;
         }
 
@@ -148,7 +184,7 @@ export const createRacelistHandler = (
             : null,
         };
 
-        await stream.writeln(stringify({ ...normalizedRace, liveMeta }));
+        await stream.writeln(stringify({ ...raceSummary, liveMeta }));
       }
     });
   };

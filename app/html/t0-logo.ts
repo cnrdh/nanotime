@@ -33,13 +33,10 @@ const getLogoProps = (elmt: LogoElement) => {
 
 const renderLogoDom = (host: HTMLElement, { size, href, name }: LogoProps) => {
   const isLg = size === "lg";
-  const header = document.createElement("header");
-  header.style.display = "grid";
-  header.style.alignItems = "center";
-
-  const nav = document.createElement("nav");
-  nav.style.display = "grid";
-  nav.style.alignItems = "center";
+  const wrapper = document.createElement("div");
+  wrapper.className = "t0-logo";
+  wrapper.style.display = "grid";
+  wrapper.style.alignItems = "center";
 
   const link = document.createElement("a");
   link.setAttribute("href", href);
@@ -56,9 +53,8 @@ const renderLogoDom = (host: HTMLElement, { size, href, name }: LogoProps) => {
   span.textContent = name;
 
   link.appendChild(span);
-  nav.appendChild(link);
-  header.appendChild(nav);
-  host.replaceChildren(header);
+  wrapper.appendChild(link);
+  host.replaceChildren(wrapper);
 };
 
 customElements.define(

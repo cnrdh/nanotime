@@ -4,7 +4,7 @@ import { customElement, state } from "lit/decorators.js";
 import type { Org, Race } from "t0/server/types.ts";
 import { consume } from "@lit/context";
 import { context, type T0AppContext } from "./context.ts";
-import { getRaces } from "../helpers/t0api.ts";
+import { consumePrefetchedRaceList, getRaces } from "../helpers/t0api.ts";
 import { countryFlag, countryName } from "../helpers/country.ts";
 import { flagIcon } from "./badge_svg.ts";
 import { t } from "../helpers/language.ts";
@@ -199,7 +199,7 @@ export class T0Home extends LitElement {
 
   override async connectedCallback() {
     super.connectedCallback();
-    await this.#loadRaces();
+    await this.#loadRaces(true);
   }
 
   override updated() {
@@ -216,12 +216,13 @@ export class T0Home extends LitElement {
     }
   }
 
-  async #loadRaces() {
+  async #loadRaces(usePrefetch = false) {
     this.#loading = true;
     this.#fault = undefined;
     this.requestUpdate();
     try {
-      this.races = sortRacesDesc(await getRaces());
+      const pending = usePrefetch ? consumePrefetchedRaceList() : undefined;
+      this.races = sortRacesDesc(await (pending ?? getRaces()));
     } catch (e: unknown) {
       this.#fault = e instanceof Error ? e : new Error(String(e));
     } finally {
@@ -280,6 +281,7 @@ export class T0Home extends LitElement {
       <div class="t0-home-shell">
         <header class="t0-home-topbar">
           <div class="t0-home-brand">
+            <h1 class="sr-only">nanotime</h1>
             <t0-logo size="lg"></t0-logo>
           </div>
           <t0-topbar-actions class="t0-topbar-right"></t0-topbar-actions>

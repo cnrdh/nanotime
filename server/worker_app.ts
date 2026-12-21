@@ -314,6 +314,7 @@ export const handleWorkerFetch = async (
         const headers = new Headers(assetRes.headers);
         const base = `https://r2.nanotime.app/v0/race/${raceId}`;
         const preloads = [
+          `<https://r2.nanotime.app>; rel=preconnect; crossorigin`,
           `<${base}/meta.json>; rel=preload; as=fetch; crossorigin=anonymous`,
           `<${base}/startlist.ndjson>; rel=preload; as=fetch; crossorigin=anonymous`,
         ];

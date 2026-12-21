@@ -11,7 +11,7 @@ import {
 } from "../helpers/navigator.ts";
 import { isRtlLanguage, loadLocale, t } from "../helpers/language.ts";
 import { ensureTemporal } from "../helpers/temporal.ts";
-import { prefetchRaceData } from "../helpers/t0api.ts";
+import { prefetchRaceData, prefetchRaceList } from "../helpers/t0api.ts";
 import { componentForUrl, findRoute } from "../routing/router.ts";
 import { loadRouteComponent } from "../routing/load_route.ts";
 
@@ -63,6 +63,8 @@ export class N0App extends LitElement {
     const initialMatch = findRoute(initialUrl);
     if (initialMatch?.element === "t0-race" && initialMatch.params.id) {
       prefetchRaceData(initialMatch.params.id, false);
+    } else if (initialMatch?.element === "t0-home") {
+      prefetchRaceList();
     }
 
     try {

@@ -205,6 +205,25 @@ export const getRaces = async (fetchFn: typeof fetch = fetch) => {
   return races;
 };
 
+let raceListPrefetch: { promise: Promise<Race[]>; expiresAt: number } | null =
+  null;
+
+export const prefetchRaceList = () => {
+  const now = Date.now();
+  if (raceListPrefetch && raceListPrefetch.expiresAt > now) return;
+  const promise = getRaces();
+  // Avoid unhandled rejection if the user navigates away before consumption.
+  void promise.catch(() => {});
+  raceListPrefetch = { promise, expiresAt: now + 10_000 };
+};
+
+export const consumePrefetchedRaceList = (): Promise<Race[]> | undefined => {
+  const entry = raceListPrefetch;
+  raceListPrefetch = null;
+  if (!entry || entry.expiresAt <= Date.now()) return undefined;
+  return entry.promise;
+};
+
 export const getStartlist = async (id: string) => {
   const startlist = await getNdjson<Starter>(`/athletes/${id}`);
   return [...startlist].sort(

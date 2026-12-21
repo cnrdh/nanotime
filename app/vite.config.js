@@ -15,7 +15,7 @@ function preloadFontsPlugin() {
         const bundle = ctx?.bundle;
         if (!bundle) return html;
         const fontLinks = Object.keys(bundle)
-          .filter((file) => /^assets\/Geist.*\.woff2$/i.test(file))
+          .filter((file) => /^assets\/GeistVariable.*\.woff2$/i.test(file))
           .sort()
           .map(
             (file) =>
