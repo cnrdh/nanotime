@@ -1,0 +1,20 @@
+# Nanotime
+
+> Nanotime is a live timing and results platform for cross-country skiing and endurance races using Emit timing systems, providing real-time split times, start lists, and official race results.
+
+## Pages
+
+- [Nanotime Home](https://nanotime.app/): Browse live, upcoming, and completed races with search and club/region filters.
+
+## Public Read API
+
+- [Public Race List (NDJSON)](https://nanotime.app/api/race/list): Newline-delimited JSON stream of public races including venue, schedule, sport/discipline, and live status metadata.
+- [Agentic Resource Discovery Manifest](https://nanotime.app/.well-known/ard.json): Machine-readable ARD 1.0 catalog of Nanotime's public resources.
+
+## Per-Race Endpoints
+
+For any public `{raceId}` returned by `/api/race/list`:
+
+- `https://r2.nanotime.app/v0/race/{raceId}/meta.json`: Race metadata, courses, split stations, and immutable signal chunk manifest.
+- `https://r2.nanotime.app/v0/race/{raceId}/startlist.ndjson`: Registered athletes, bibs, classes, clubs, and planned start times.
+- `https://r2.nanotime.app/v0/race/{raceId}/times.ndjson`: Computed finish times, split passes, and race statuses.

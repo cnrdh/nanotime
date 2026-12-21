@@ -1,3 +1,4 @@
 User-agent: *
 Allow: /
 Disallow: /api/
+Agentmap: https://nanotime.app/.well-known/ard.json
