@@ -112,6 +112,7 @@ interface PrecomputedCharts {
   vspeedDomain: NumericDomain;
 
   speed: TimeSeriesPathResult;
+  speedElevation: TimeSeriesPathResult;
   speedTicks: number[];
   autolapStepsPath: string;
 
@@ -457,6 +458,16 @@ const precomputeCharts = (parsed: ParsedDeviceLog): PrecomputedCharts => {
     durationSec: dur,
     domain: speedDomain,
   });
+  const speedElevation = buildTimeSeriesPaths(baroSeries, {
+    width: CHART_W,
+    height: CHART_H,
+    padLeft: PAD_L,
+    padRight: PAD_R,
+    padTop: PAD_T,
+    padBottom: PAD_B,
+    durationSec: dur,
+    domain: elevDomain,
+  });
   const speedTicks = computeTicks(speedDomain.min, speedDomain.max, 4);
 
   const autolapWindows = parsed.windows.filter(
@@ -713,6 +724,7 @@ const precomputeCharts = (parsed: ParsedDeviceLog): PrecomputedCharts => {
     vspeedLine,
     vspeedDomain,
     speed,
+    speedElevation,
     speedTicks,
     autolapStepsPath,
     cadenceDistance,
@@ -2836,10 +2848,81 @@ export class T0AthleteWatchSheet extends LitElement {
           ? html`<div class="t0-watch-pill" data-tone="muted">${t("watch.raceHiddenNotice", lang)}</div>`
           : null}
 
-        <!-- 0. Rival Gain / Loss per Split Segment -->
-        ${this.#renderRivalDeltaCard(lang, bindScrubEvents, sampledRival)}
+        <!-- 1. Speed, Autolap Pace & Integrated Terrain Profile -->
+        <article class="t0-watch-chart-card">
+          <div class="t0-watch-card-head">
+            <div>
+              <h3>${t("watch.chartSpeedTitle", lang)}</h3>
+              <p class="t0-watch-card-sub">${t("watch.chartSpeedSub", lang)}</p>
+            </div>
+            <div class="t0-watch-chart-legend">
+              <span class="t0-watch-chart-legend-item">
+                <span class="t0-watch-swatch" style="background: #059669;"></span>
+                <span>${t("watch.seriesSpeed", lang)} (${t("watch.unitKmh", lang)})</span>
+              </span>
+              ${charts.autolapStepsPath
+                ? html`<span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #d97706;"></span>
+                    <span>${t("watch.seriesAutolapAvg", lang)}</span>
+                  </span>`
+                : null}
+              ${charts.speedElevation.linePath
+                ? html`<span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #0284c7;"></span>
+                    <span>${t("watch.seriesBaroAlt", lang)} (${t("watch.unitM", lang)})</span>
+                  </span>`
+                : null}
+              ${(alignment?.markers.length ?? 0) > 0
+                ? html`<span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #f59e0b;"></span>
+                    <span>${t("watch.officialSplit", lang)}</span>
+                  </span>`
+                : null}
+            </div>
+          </div>
+          <div class="t0-watch-chart-svg-wrap">
+            <svg
+              class="t0-watch-chart-svg"
+              viewBox="0 0 ${CHART_W} ${CHART_H}"
+              @pointerdown="${(e: PointerEvent) => bindScrubEvents(e, "down")}"
+              @pointermove="${(e: PointerEvent) => bindScrubEvents(e, "move")}"
+              @pointerup="${(e: PointerEvent) => bindScrubEvents(e, "up")}"
+              @pointercancel="${(e: PointerEvent) => bindScrubEvents(e, "cancel")}"
+            >
+              ${this.#renderChartGridAndCursor(
+                CHART_H,
+                charts.speedTicks,
+                charts.speed.domain,
+                PAD_T,
+                PAD_B,
+                (v) => `${v.toFixed(0)}`,
+                charts.speedElevation.linePath ? charts.elevationTicks : undefined,
+                charts.speedElevation.linePath ? charts.speedElevation.domain : undefined,
+                charts.speedElevation.linePath
+                  ? (v) => `${Math.round(v)}${t("watch.unitM", lang)}`
+                  : undefined,
+              )}
+              ${charts.speedElevation.areaPath
+                ? svg`<path d="${charts.speedElevation.areaPath}" fill="#0284c7" opacity="0.14" />`
+                : null}
+              ${charts.speedElevation.linePath
+                ? svg`<path d="${charts.speedElevation.linePath}" fill="none" stroke="#0284c7" stroke-width="1.2" opacity="0.55" />`
+                : null}
+              ${charts.speed.areaPath
+                ? svg`<path d="${charts.speed.areaPath}" fill="#059669" opacity="0.12" />`
+                : null}
+              ${charts.speed.linePath
+                ? svg`<path d="${charts.speed.linePath}" fill="none" stroke="#059669" stroke-width="1.8" />`
+                : null}
+              ${charts.autolapStepsPath
+                ? svg`<path d="${charts.autolapStepsPath}" fill="none" stroke="#d97706" stroke-width="2" />`
+                : null}
+              ${this.#renderSplitOverlays(alignment?.markers ?? [], dur, PAD_T, CHART_H - PAD_B)}
+            </svg>
+          </div>
+        </article>
 
-        <!-- 1. Elevation & Vertical Speed -->
+        <!-- 2. Elevation & Vertical Speed -->
         <article class="t0-watch-chart-card">
           <div class="t0-watch-card-head">
             <div>
@@ -2912,55 +2995,8 @@ export class T0AthleteWatchSheet extends LitElement {
           </div>
         </article>
 
-        <!-- 2. Speed & Autolap pace -->
-        <article class="t0-watch-chart-card">
-          <div class="t0-watch-card-head">
-            <div>
-              <h3>${t("watch.chartSpeedTitle", lang)}</h3>
-              <p class="t0-watch-card-sub">${t("watch.chartSpeedSub", lang)}</p>
-            </div>
-            <div class="t0-watch-chart-legend">
-              <span class="t0-watch-chart-legend-item">
-                <span class="t0-watch-swatch" style="background: #059669;"></span>
-                <span>${t("watch.seriesSpeed", lang)} (${t("watch.unitKmh", lang)})</span>
-              </span>
-              ${charts.autolapStepsPath
-                ? html`<span class="t0-watch-chart-legend-item">
-                    <span class="t0-watch-swatch" style="background: #d97706;"></span>
-                    <span>${t("watch.seriesAutolapAvg", lang)}</span>
-                  </span>`
-                : null}
-            </div>
-          </div>
-          <div class="t0-watch-chart-svg-wrap">
-            <svg
-              class="t0-watch-chart-svg"
-              viewBox="0 0 ${CHART_W} ${CHART_H}"
-              @pointerdown="${(e: PointerEvent) => bindScrubEvents(e, "down")}"
-              @pointermove="${(e: PointerEvent) => bindScrubEvents(e, "move")}"
-              @pointerup="${(e: PointerEvent) => bindScrubEvents(e, "up")}"
-              @pointercancel="${(e: PointerEvent) => bindScrubEvents(e, "cancel")}"
-            >
-              ${this.#renderChartGridAndCursor(
-                CHART_H,
-                charts.speedTicks,
-                charts.speed.domain,
-                PAD_T,
-                PAD_B,
-                (v) => `${v.toFixed(0)}`,
-              )}
-              ${charts.speed.areaPath
-                ? svg`<path d="${charts.speed.areaPath}" fill="#059669" opacity="0.16" />`
-                : null}
-              ${charts.speed.linePath
-                ? svg`<path d="${charts.speed.linePath}" fill="none" stroke="#059669" stroke-width="1.8" />`
-                : null}
-              ${charts.autolapStepsPath
-                ? svg`<path d="${charts.autolapStepsPath}" fill="none" stroke="#d97706" stroke-width="2" />`
-                : null}
-            </svg>
-          </div>
-        </article>
+        <!-- 3. Rival Gain / Loss per Split Segment -->
+        ${this.#renderRivalDeltaCard(lang, bindScrubEvents, sampledRival)}
 
         <!-- 3. Cadence & Cumulative Distance -->
         <article class="t0-watch-chart-card">
