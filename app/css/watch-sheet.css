@@ -1,0 +1,828 @@
+/* Dedicated Watch Visualization Sheet — Pure CSS Grid ONLY (zero Flexbox) */
+
+.t0-dialog.t0-watch-sheet {
+  width: min(calc(100vw - 1.5rem), 94rem);
+  max-width: calc(100vw - 1.5rem);
+  min-height: min(calc(100dvh - 2rem), 48rem);
+  max-height: calc(100dvh - 1.5rem);
+  margin: auto;
+  padding: 0;
+  overscroll-behavior: contain;
+}
+
+.t0-dialog.t0-watch-sheet:fullscreen,
+.t0-dialog.t0-watch-sheet.t0-watch-sheet-fullscreen {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  min-height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  border-radius: 0;
+  border: 0;
+}
+
+.t0-watch-sheet-inner {
+  display: grid;
+  align-content: start;
+  gap: 1rem;
+  padding: 0 1.5rem 1.75rem;
+  min-width: 0;
+}
+
+.t0-watch-sheet-header {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  margin: 0 -1.5rem;
+  padding: 1rem 1.5rem;
+  background: var(--card);
+  color: var(--card-foreground);
+  border-bottom: 1px solid var(--border);
+}
+
+.t0-watch-sheet-title-wrap {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.t0-watch-sheet-title-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.t0-watch-sheet-title-row h2 {
+  margin: 0;
+  font-size: 1.25rem;
+  letter-spacing: -0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t0-watch-sheet-subrow {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  overflow-x: auto;
+}
+
+.t0-watch-pill {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+  font-size: 0.72rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.t0-watch-pill[data-tone="active"] {
+  border-color: color-mix(in oklch, var(--primary) 45%, var(--border));
+  background: color-mix(in oklch, var(--primary) 12%, var(--card));
+  color: var(--foreground);
+}
+
+.t0-watch-pill[data-tone="muted"] {
+  color: var(--muted-foreground);
+  opacity: 0.8;
+}
+
+.t0-watch-header-controls {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.t0-watch-icon-btn {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-width: 2.4rem;
+  min-height: 2.4rem;
+  padding: 0.35rem 0.65rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.t0-watch-icon-btn:hover {
+  background: color-mix(in oklch, var(--primary) 10%, var(--secondary));
+  border-color: color-mix(in oklch, var(--primary) 40%, var(--border));
+}
+
+.t0-watch-icon-btn[data-active="true"] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: var(--primary);
+}
+
+.t0-watch-icon-btn[data-danger="true"]:hover {
+  color: var(--destructive);
+  border-color: color-mix(in oklch, var(--destructive) 50%, var(--border));
+}
+
+/* Sticky Playback Bar */
+.t0-watch-playback-bar {
+  position: sticky;
+  top: 4.65rem;
+  z-index: 5;
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.75rem 1rem;
+  background: color-mix(in oklch, var(--card) 94%, var(--secondary));
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  box-shadow: 0 6px 20px oklch(0 0 0 / 12%);
+  backdrop-filter: blur(8px);
+}
+
+.t0-watch-playback-controls {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.t0-watch-play-btn {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: 2.35rem;
+  padding: 0.35rem 0.85rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.t0-watch-clock {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: baseline;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.t0-watch-clock-total {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+.t0-watch-scrubber-wrap {
+  position: relative;
+  display: grid;
+  align-items: center;
+  min-width: 0;
+  padding-block: 0.35rem;
+}
+
+.t0-watch-scrubber {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.t0-watch-scrubber-marks {
+  position: relative;
+  height: 0.35rem;
+  pointer-events: none;
+}
+
+.t0-watch-scrubber-mark {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 0.35rem;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: var(--muted-foreground);
+}
+
+.t0-watch-scrubber-mark[data-kind="split"] {
+  background: #f59e0b;
+  height: 0.45rem;
+}
+
+.t0-watch-scrubber-mark[data-kind="lap"] {
+  background: #0284c7;
+}
+
+.t0-watch-rate-group {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.t0-watch-rate-btn {
+  padding: 0.25rem 0.45rem;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.t0-watch-rate-btn[aria-pressed="true"] {
+  background: var(--foreground);
+  color: var(--background);
+  border-color: var(--foreground);
+}
+
+.t0-watch-live-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(6.2rem, 1fr));
+  gap: 0.4rem;
+}
+
+.t0-watch-live-cell {
+  display: grid;
+  gap: 0.1rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: var(--radius);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.t0-watch-live-label {
+  font-size: 0.65rem;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.t0-watch-live-val {
+  font-size: 0.82rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Dashboard Section Layout */
+.t0-watch-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.t0-watch-card {
+  display: grid;
+  align-content: start;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 1rem 1.1rem;
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 4px);
+}
+
+.t0-watch-card-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.5rem 0.75rem;
+  min-width: 0;
+}
+
+.t0-watch-card-head h3 {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 650;
+}
+
+.t0-watch-card-sub {
+  margin: 0.15rem 0 0;
+  font-size: 0.74rem;
+  color: var(--muted-foreground);
+  line-height: 1.4;
+}
+
+/* Interactive Map */
+.t0-watch-map-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.t0-watch-seg-tabs {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  gap: 0.25rem;
+  padding: 0.2rem;
+  border-radius: var(--radius);
+  background: var(--card);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.t0-watch-seg-tab {
+  padding: 0.28rem 0.6rem;
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.t0-watch-seg-tab[aria-pressed="true"],
+.t0-watch-seg-tab[aria-selected="true"] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 650;
+}
+
+.t0-watch-zoom-controls {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  gap: 0.25rem;
+}
+
+.t0-watch-zoom-btn {
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 0.2rem 0.45rem;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--card-foreground);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.t0-watch-map-viewport {
+  position: relative;
+  display: grid;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+}
+
+.t0-watch-map-viewport[data-panning="true"] {
+  cursor: grabbing;
+}
+
+.t0-watch-map-svg {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 14 / 9;
+  display: block;
+}
+
+.t0-watch-map-legend {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+}
+
+.t0-watch-ramp-bar {
+  height: 0.45rem;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    hsl(210 78% 48%) 0%,
+    hsl(155 78% 48%) 35%,
+    hsl(42 84% 48%) 70%,
+    hsl(8 88% 50%) 100%
+  );
+}
+
+.t0-watch-ramp-bar[data-mode="verticalSpeed"] {
+  background: linear-gradient(
+    90deg,
+    hsl(215 80% 52%) 0%,
+    hsl(170 50% 48%) 50%,
+    hsl(10 90% 50%) 100%
+  );
+}
+
+/* KPI & Terrain Grid */
+.t0-watch-right-stack {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.t0-watch-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.5rem;
+}
+
+.t0-watch-kpi-box {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.6rem 0.7rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.t0-watch-kpi-label {
+  font-size: 0.7rem;
+  color: var(--muted-foreground);
+}
+
+.t0-watch-kpi-val {
+  font-size: 0.92rem;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+}
+
+.t0-watch-bar-track {
+  position: relative;
+  height: 0.45rem;
+  border-radius: 999px;
+  background: var(--secondary);
+  overflow: hidden;
+}
+
+.t0-watch-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+}
+
+.t0-watch-stacked-bar {
+  display: grid;
+  grid-auto-flow: column;
+  height: 1rem;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.t0-watch-terrain-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.45rem;
+}
+
+.t0-watch-legend-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 0.55rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 0.74rem;
+}
+
+.t0-watch-swatch {
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 2px;
+}
+
+/* Time-Series Charts */
+.t0-watch-charts-stack {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.t0-watch-chart-card {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.9rem 1rem;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 4px);
+  min-width: 0;
+}
+
+.t0-watch-chart-legend {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+  overflow-x: auto;
+}
+
+.t0-watch-chart-legend-item {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.t0-watch-chart-svg-wrap {
+  position: relative;
+  display: grid;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.35rem 0.25rem 0.25rem;
+  touch-action: pan-y;
+}
+
+.t0-watch-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  cursor: crosshair;
+}
+
+/* Windows & Laps */
+.t0-watch-windows-bars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(4.6rem, 1fr));
+  gap: 0.45rem;
+  align-items: end;
+}
+
+.t0-watch-win-col {
+  display: grid;
+  gap: 0.3rem;
+  padding: 0.45rem 0.35rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--card-foreground);
+  font: inherit;
+  cursor: pointer;
+  text-align: center;
+}
+
+.t0-watch-win-col[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 10%, var(--card));
+}
+
+.t0-watch-win-bar-area {
+  position: relative;
+  display: grid;
+  align-items: end;
+  justify-items: center;
+  height: 5.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.t0-watch-win-bar {
+  width: 54%;
+  border-radius: 3px 3px 0 0;
+  background: var(--primary);
+  opacity: 0.72;
+}
+
+.t0-watch-win-col[aria-pressed="true"] .t0-watch-win-bar,
+.t0-watch-win-col:hover .t0-watch-win-bar {
+  opacity: 1;
+}
+
+.t0-watch-win-whisker {
+  position: absolute;
+  width: 2px;
+  background: var(--foreground);
+  opacity: 0.75;
+}
+
+.t0-watch-win-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  gap: 0.5rem;
+  padding: 0.75rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+/* Multi-column Bottom Analytical Grid */
+.t0-watch-analytics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.t0-watch-hist-rows {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.t0-watch-hist-row {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr) 5.5rem;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.76rem;
+}
+
+.t0-watch-hist-track {
+  height: 0.85rem;
+  border-radius: 4px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.t0-watch-hist-fill {
+  height: 100%;
+  background: var(--primary);
+}
+
+.t0-watch-zone-rows {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.t0-watch-zone-row {
+  display: grid;
+  grid-template-columns: 4.5rem 6.5rem minmax(0, 1fr) 4.2rem;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.74rem;
+}
+
+/* Visual Status Matrix & Gauges */
+.t0-watch-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 0.45rem;
+}
+
+.t0-watch-matrix-cell {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.55rem 0.65rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.t0-watch-matrix-cell[data-state="on"] {
+  border-color: color-mix(in oklch, #10b981 45%, var(--border));
+}
+
+.t0-watch-matrix-cell[data-state="off"] {
+  opacity: 0.78;
+}
+
+.t0-watch-matrix-key {
+  font-size: 0.69rem;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.t0-watch-matrix-val {
+  font-size: 0.82rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Events Timeline Strip */
+.t0-watch-events-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.4rem;
+}
+
+.t0-watch-event-btn {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.6rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--card-foreground);
+  font: inherit;
+  font-size: 0.74rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.t0-watch-event-btn:hover,
+.t0-watch-event-btn[data-active="true"] {
+  border-color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 10%, var(--card));
+}
+
+/* Replace dropzone modal panel */
+.t0-watch-replace-panel {
+  display: grid;
+  gap: 0.65rem;
+  padding: 0.9rem 1rem;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+}
+
+@media (max-width: 960px) {
+  .t0-watch-hero-grid,
+  .t0-watch-analytics-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .t0-watch-playback-controls {
+    grid-template-columns: auto auto minmax(0, 1fr);
+  }
+
+  .t0-watch-rate-group {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}
+
+@media (max-width: 600px) {
+  .t0-dialog.t0-watch-sheet {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+
+  .t0-watch-sheet-inner {
+    padding: 0 0.85rem 1.25rem;
+  }
+
+  .t0-watch-sheet-header {
+    margin: 0 -0.85rem;
+    padding: 0.75rem 0.85rem;
+  }
+
+  .t0-watch-playback-bar {
+    top: 3.9rem;
+    padding: 0.6rem 0.75rem;
+  }
+
+  .t0-watch-hist-row {
+    grid-template-columns: 6rem minmax(0, 1fr) 4.5rem;
+  }
+
+  .t0-watch-zone-row {
+    grid-template-columns: 3.7rem 5rem minmax(0, 1fr) 3.5rem;
+  }
+}

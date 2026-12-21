@@ -51,6 +51,14 @@ export const routes: readonly RouteSpec[] = [
   },
   {
     element: "t0-race",
+    matcher: regexRoute(
+      /^\/race\/([^/]+)\/([^/]+)\/watch\/?$/,
+      ["id", "athlete"],
+      { watch: "1" },
+    ),
+  },
+  {
+    element: "t0-race",
     matcher: regexRoute(/^\/race\/([^/]+)\/([^/]+)\/?$/, ["id", "athlete"]),
   },
   // Athlete profile routes (validated ID vs name fallback)

@@ -1,0 +1,3268 @@
+import "../css/watch-upload.css";
+import "../css/watch-sheet.css";
+import { html, LitElement, svg, type SVGTemplateResult } from "lit";
+import { consume } from "@lit/context";
+import { customElement, query, state } from "lit/decorators.js";
+import type { Starter } from "t0/server/types.ts";
+import { context, type T0AppContext, type T0RaceContext } from "./context.ts";
+import { t0Icon } from "./icon.ts";
+import { t, type MessageKey } from "../helpers/language.ts";
+import {
+  activityTypeKey,
+  type AlignedRaceMarker,
+  alignWatchToRace,
+  type DeviceLogErrorCode,
+  DeviceLogParseError,
+  type DeviceWindow,
+  type EventSample,
+  MAX_DEVICE_LOG_BYTES,
+  type ParsedDeviceLog,
+  parseDeviceLogJson,
+  type RaceTimesInput,
+  sampleAtTime,
+  type SpeedHistogramBucketKey,
+  type WatchRaceAlignment,
+} from "../helpers/device_log.ts";
+import {
+  deleteWatchLog,
+  getWatchLog,
+  saveWatchLog,
+  type WatchLogRecord,
+} from "../helpers/device_log_store.ts";
+import {
+  buildGpsColoredSegments,
+  buildTimeSeriesPaths,
+  type ColoredGpsResult,
+  computeMapScaleBar,
+  computeNumericDomain,
+  computeTicks,
+  downsampleNullableSeries,
+  filterWindowsByTab,
+  findNearestGpsTimeAtPoint,
+  formatClockSec,
+  formatPaceMinPerKm,
+  formatRecoveryTime,
+  type MapColorMode,
+  type NumericDomain,
+  type ProjectedGpsTrack,
+  projectGpsTrack,
+  type TimeSeriesPathResult,
+} from "../helpers/watch_charts.ts";
+
+export type { T0RaceContext };
+
+export interface WatchSheetOpenOptions {
+  hideUnpairedIdeal?: boolean;
+}
+
+export type WatchSheetTimesData = RaceTimesInput;
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "t0-athlete-watch-sheet": T0AthleteWatchSheet;
+  }
+}
+
+type WindowTab = "Autolap" | "Lap" | "Summary";
+type PlaybackRate = 1 | 2 | 5 | 10 | 25 | 50;
+
+const PLAYBACK_RATES: readonly PlaybackRate[] = [1, 2, 5, 10, 25, 50];
+
+const CHART_W = 760;
+const CHART_H = 164;
+const CHART_H_ELEV = 196;
+const PAD_L = 48;
+const PAD_R = 48;
+const PAD_T = 12;
+const PAD_B = 22;
+const PLOT_W = CHART_W - PAD_L - PAD_R;
+
+const MAP_W = 560;
+const MAP_H = 360;
+const MAP_PAD = 28;
+
+interface DualAxisSeries {
+  left: TimeSeriesPathResult;
+  right: TimeSeriesPathResult | null;
+  rightSecondary?: TimeSeriesPathResult | null;
+  leftTicks: number[];
+  rightTicks: number[];
+}
+
+interface PrecomputedCharts {
+  elevation: TimeSeriesPathResult;
+  elevationTicks: number[];
+  gpsElevation: TimeSeriesPathResult | null;
+  vspeedPos: TimeSeriesPathResult | null;
+  vspeedNeg: TimeSeriesPathResult | null;
+  vspeedLine: TimeSeriesPathResult | null;
+  vspeedDomain: NumericDomain;
+
+  speed: TimeSeriesPathResult;
+  speedTicks: number[];
+  autolapStepsPath: string;
+
+  cadenceDistance: DualAxisSeries;
+  gnssErrors: {
+    ehpe: TimeSeriesPathResult;
+    evpe: TimeSeriesPathResult;
+    satellites: TimeSeriesPathResult;
+    snr: TimeSeriesPathResult;
+    errTicks: number[];
+    satTicks: number[];
+  } | null;
+  battery: {
+    charge: TimeSeriesPathResult;
+    voltage: TimeSeriesPathResult;
+    current: TimeSeriesPathResult;
+    pctTicks: number[];
+    voltTicks: number[];
+  } | null;
+  sensors: {
+    hr: TimeSeriesPathResult | null;
+    power: TimeSeriesPathResult | null;
+    temp: TimeSeriesPathResult | null;
+    absPressure: TimeSeriesPathResult | null;
+    seaPressure: TimeSeriesPathResult | null;
+    primaryTicks: number[];
+    primaryDomain: NumericDomain;
+    pressTicks: number[];
+    pressDomain: NumericDomain;
+  };
+  projectedGps: ProjectedGpsTrack;
+  gpsByColor: Record<MapColorMode, ColoredGpsResult>;
+}
+
+const mapWatchErrorMessage = (
+  code: DeviceLogErrorCode,
+  lang: string,
+): string => {
+  switch (code) {
+    case "empty":
+      return t("watch.errEmpty", lang);
+    case "too_large":
+      return t("watch.errTooLarge", lang, {
+        maxMb: Math.round(MAX_DEVICE_LOG_BYTES / (1024 * 1024)),
+      });
+    case "invalid_json":
+      return t("watch.errInvalidJson", lang);
+    case "not_object":
+      return t("watch.errNotObject", lang);
+    case "missing_device_log":
+      return t("watch.errMissingDeviceLog", lang);
+    case "missing_header":
+      return t("watch.errMissingHeader", lang);
+    case "missing_samples":
+      return t("watch.errMissingSamples", lang);
+    case "unusable_empty":
+      return t("watch.errUnusableEmpty", lang);
+    default:
+      return t("watch.errInvalidJson", lang);
+  }
+};
+
+const speedBucketLabel = (
+  key: SpeedHistogramBucketKey,
+  lang: string,
+): string => {
+  switch (key) {
+    case "lt15":
+      return t("watch.bucketLt15", lang);
+    case "15_20":
+      return t("watch.bucket15_20", lang);
+    case "20_25":
+      return t("watch.bucket20_25", lang);
+    case "25_30":
+      return t("watch.bucket25_30", lang);
+    case "30_40":
+      return t("watch.bucket30_40", lang);
+    case "gte40":
+      return t("watch.bucketGte40", lang);
+  }
+};
+
+const windowTypeLabel = (type: string, lang: string): string => {
+  switch (type) {
+    case "Autolap":
+      return t("watch.winTypeAutolap", lang);
+    case "Lap":
+      return t("watch.winTypeLap", lang);
+    case "Activity":
+      return t("watch.winTypeActivity", lang);
+    case "Move":
+      return t("watch.winTypeMove", lang);
+    default:
+      return type;
+  }
+};
+
+const eventLabel = (ev: EventSample, lang: string): string => {
+  switch (ev.kind) {
+    case "lap":
+      switch (ev.lapType) {
+        case "Start":
+          return t("watch.eventLapStart", lang);
+        case "Distance":
+          return t("watch.eventLapDistance", lang);
+        case "Manual":
+          return t("watch.eventLapManual", lang);
+        case "Stop":
+          return t("watch.eventLapStop", lang);
+        default:
+          return t("watch.eventLap", lang);
+      }
+    case "activity":
+      return t("watch.eventActivity", lang);
+    case "pause":
+      return ev.pauseState
+        ? t("watch.eventPause", lang)
+        : t("watch.eventResume", lang);
+    case "other":
+      return t("watch.eventOther", lang);
+  }
+};
+
+const formatDateTimeReadable = (
+  iso: string | null | undefined,
+  lang: string,
+): string => {
+  if (!iso) return "—";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  try {
+    return new Intl.DateTimeFormat(lang || "nb", {
+      dateStyle: "medium",
+      timeStyle: "medium",
+    }).format(new Date(ms));
+  } catch {
+    return iso;
+  }
+};
+
+const fitnessClassLabel = (
+  val: string | null | undefined,
+  lang: string,
+): string => {
+  if (!val) return "—";
+  switch (val) {
+    case "NotAvailable":
+      return t("watch.fitnessClassNotAvailable", lang);
+    case "Excellent":
+      return t("watch.fitnessClassExcellent", lang);
+    case "Good":
+      return t("watch.fitnessClassGood", lang);
+    case "Average":
+      return t("watch.fitnessClassAverage", lang);
+    case "Fair":
+      return t("watch.fitnessClassFair", lang);
+    case "Poor":
+      return t("watch.fitnessClassPoor", lang);
+    default:
+      return val;
+  }
+};
+
+const deviceLocationLabel = (
+  val: string | null | undefined,
+  lang: string,
+): string => {
+  if (!val) return t("watch.unspecified", lang);
+  switch (val) {
+    case "Unspecified":
+      return t("watch.unspecified", lang);
+    case "LeftWrist":
+      return t("watch.locationLeftWrist", lang);
+    case "RightWrist":
+      return t("watch.locationRightWrist", lang);
+    case "Pocket":
+      return t("watch.locationPocket", lang);
+    case "Bike":
+      return t("watch.locationBike", lang);
+    case "Chest":
+      return t("watch.locationChest", lang);
+    default:
+      return val;
+  }
+};
+
+const altiBaroProfileLabel = (
+  val: string | null | undefined,
+  lang: string,
+): string => {
+  if (!val) return t("watch.unspecified", lang);
+  switch (val) {
+    case "Altitude":
+      return t("watch.altiProfileAltitude", lang);
+    case "Barometer":
+      return t("watch.altiProfileBarometer", lang);
+    case "Automatic":
+      return t("watch.altiProfileAutomatic", lang);
+    default:
+      return val;
+  }
+};
+
+const navSystemsLabel = (
+  val: string | null | undefined,
+  lang: string,
+): string => {
+  if (!val) return t("watch.unspecified", lang);
+  switch (val) {
+    case "GPS":
+      return t("watch.navGps", lang);
+    case "GPS+GLONASS":
+      return t("watch.navGpsGlonass", lang);
+    case "GPS+Galileo":
+      return t("watch.navGpsGalileo", lang);
+    case "GPS+BEIDOU":
+      return t("watch.navGpsBeidou", lang);
+    case "All":
+      return t("watch.navAll", lang);
+    case "None":
+      return t("watch.none", lang);
+    default:
+      return val;
+  }
+};
+
+const targetZoneLabel = (
+  val: string | null | undefined,
+  lang: string,
+): string => {
+  if (!val || val === "None") return t("watch.none", lang);
+  return val;
+};
+
+const xAtSec = (tSec: number, durationSec: number): number => {
+  const dur = Math.max(1e-6, durationSec);
+  const clamped = Math.max(0, Math.min(dur, tSec));
+  return PAD_L + (clamped / dur) * PLOT_W;
+};
+
+const precomputeCharts = (parsed: ParsedDeviceLog): PrecomputedCharts => {
+  const dur = Math.max(1, parsed.durationSec);
+  const motion = parsed.samples.motion;
+  const gps = parsed.samples.gps;
+  const gnss = parsed.samples.gnss;
+  const battery = parsed.samples.battery;
+
+  // 1. Elevation + GPS Altitude (upper band y: 12..126) + Vertical Speed (y: 136..172)
+  const baroSeries = downsampleNullableSeries(
+    motion.map((m) => ({ tSec: m.tSec, value: m.altitudeM })),
+    420,
+  );
+  const gpsAltSeries = downsampleNullableSeries(
+    gps.map((g) => ({ tSec: g.tSec, value: g.gpsAltitudeM })),
+    320,
+  );
+  const elevDomain = computeNumericDomain(
+    [
+      ...baroSeries.map((p) => p.value),
+      ...gpsAltSeries.map((p) => p.value),
+      parsed.header.altitudeMinM,
+      parsed.header.altitudeMaxM,
+    ],
+    { padRatio: 0.08, minSpan: 5, fallbackMin: 0, fallbackMax: 100 },
+  );
+  const elevOpts = {
+    width: CHART_W,
+    height: CHART_H_ELEV,
+    padLeft: PAD_L,
+    padRight: PAD_R,
+    padTop: 12,
+    padBottom: 70,
+    durationSec: dur,
+    domain: elevDomain,
+  };
+  const elevation = buildTimeSeriesPaths(baroSeries, elevOpts);
+  const gpsElevation = gpsAltSeries.some((p) => p.value !== null)
+    ? buildTimeSeriesPaths(gpsAltSeries, elevOpts)
+    : null;
+  const elevationTicks = computeTicks(elevDomain.min, elevDomain.max, 4);
+
+  const vspeedSeries = downsampleNullableSeries(
+    motion.map((m) => ({ tSec: m.tSec, value: m.verticalSpeedMps })),
+    360,
+  );
+  const rawVspeedVals = vspeedSeries
+    .map((p) => p.value)
+    .filter((v): v is number => v !== null && Number.isFinite(v));
+  const absVspeed =
+    rawVspeedVals.length > 0
+      ? Math.max(0.2, ...rawVspeedVals.map((v) => Math.abs(v)))
+      : 1;
+  const vspeedDomain: NumericDomain = { min: -absVspeed, max: absVspeed };
+  const vspeedOpts = {
+    width: CHART_W,
+    height: CHART_H_ELEV,
+    padLeft: PAD_L,
+    padRight: PAD_R,
+    padTop: 136,
+    padBottom: PAD_B,
+    durationSec: dur,
+    domain: vspeedDomain,
+    baselineValue: 0,
+  };
+  const vspeedLine = vspeedSeries.some((p) => p.value !== null)
+    ? buildTimeSeriesPaths(vspeedSeries, vspeedOpts)
+    : null;
+  const vspeedPos = vspeedLine
+    ? buildTimeSeriesPaths(
+        vspeedSeries.map((p) => ({
+          tSec: p.tSec,
+          value: p.value !== null ? Math.max(0, p.value) : null,
+        })),
+        vspeedOpts,
+      )
+    : null;
+  const vspeedNeg = vspeedLine
+    ? buildTimeSeriesPaths(
+        vspeedSeries.map((p) => ({
+          tSec: p.tSec,
+          value: p.value !== null ? Math.min(0, p.value) : null,
+        })),
+        vspeedOpts,
+      )
+    : null;
+
+  // 2. Speed & Autolap step reference
+  const speedSeries = downsampleNullableSeries(
+    motion.map((m) => ({ tSec: m.tSec, value: m.speedKmh })),
+    420,
+  );
+  const speedDomain = computeNumericDomain(
+    [0, ...speedSeries.map((p) => p.value)],
+    { includeZero: true, padRatio: 0.08, minSpan: 5, fallbackMin: 0, fallbackMax: 30 },
+  );
+  const speed = buildTimeSeriesPaths(speedSeries, {
+    width: CHART_W,
+    height: CHART_H,
+    padLeft: PAD_L,
+    padRight: PAD_R,
+    padTop: PAD_T,
+    padBottom: PAD_B,
+    durationSec: dur,
+    domain: speedDomain,
+  });
+  const speedTicks = computeTicks(speedDomain.min, speedDomain.max, 4);
+
+  const autolapWindows = parsed.windows.filter(
+    (w) => w.type === "Autolap" && w.speed.avgKmh !== null,
+  );
+  const plotH = CHART_H - PAD_T - PAD_B;
+  const speedSpan = Math.max(1e-6, speedDomain.max - speedDomain.min);
+  const autolapStepsPath = autolapWindows
+    .map((w) => {
+      const avg = w.speed.avgKmh as number;
+      const x1 = xAtSec(w.startSec, dur);
+      const x2 = xAtSec(w.endSec, dur);
+      const y =
+        PAD_T + plotH - ((avg - speedDomain.min) / speedSpan) * plotH;
+      return `M ${x1.toFixed(2)} ${y.toFixed(2)} L ${x2.toFixed(2)} ${y.toFixed(2)}`;
+    })
+    .join(" ");
+
+  // 3. Cadence & Cumulative Distance
+  const cadSeries = downsampleNullableSeries(
+    motion.map((m) => ({ tSec: m.tSec, value: m.cadenceSpm })),
+    380,
+  );
+  const distSeries = downsampleNullableSeries(
+    motion.map((m) => ({ tSec: m.tSec, value: m.distanceKm })),
+    300,
+  );
+  const cadDomain = computeNumericDomain(
+    [0, ...cadSeries.map((p) => p.value)],
+    { includeZero: true, padRatio: 0.08, minSpan: 20, fallbackMin: 0, fallbackMax: 120 },
+  );
+  const distDomain = computeNumericDomain(
+    [0, ...distSeries.map((p) => p.value), parsed.header.distanceKm],
+    { includeZero: true, padRatio: 0.05, minSpan: 0.5, fallbackMin: 0, fallbackMax: 10 },
+  );
+  const cadenceDistance: DualAxisSeries = {
+    left: buildTimeSeriesPaths(cadSeries, {
+      width: CHART_W,
+      height: CHART_H,
+      padLeft: PAD_L,
+      padRight: PAD_R,
+      padTop: PAD_T,
+      padBottom: PAD_B,
+      durationSec: dur,
+      domain: cadDomain,
+    }),
+    right: buildTimeSeriesPaths(distSeries, {
+      width: CHART_W,
+      height: CHART_H,
+      padLeft: PAD_L,
+      padRight: PAD_R,
+      padTop: PAD_T,
+      padBottom: PAD_B,
+      durationSec: dur,
+      domain: distDomain,
+    }),
+    leftTicks: computeTicks(cadDomain.min, cadDomain.max, 4),
+    rightTicks: computeTicks(distDomain.min, distDomain.max, 4),
+  };
+
+  // 4. GNSS quality
+  let gnssErrors: PrecomputedCharts["gnssErrors"] = null;
+  if (gnss.length > 0) {
+    const ehpeS = downsampleNullableSeries(
+      gnss.map((g) => ({ tSec: g.tSec, value: g.ehpeM })),
+      340,
+    );
+    const evpeS = downsampleNullableSeries(
+      gnss.map((g) => ({ tSec: g.tSec, value: g.evpeM })),
+      340,
+    );
+    const satS = downsampleNullableSeries(
+      gnss.map((g) => ({ tSec: g.tSec, value: g.satellites })),
+      340,
+    );
+    const snrS = downsampleNullableSeries(
+      gnss.map((g) => ({ tSec: g.tSec, value: g.snr5Best })),
+      340,
+    );
+    const errDomain = computeNumericDomain(
+      [0, ...ehpeS.map((p) => p.value), ...evpeS.map((p) => p.value)],
+      { includeZero: true, padRatio: 0.08, minSpan: 5, fallbackMin: 0, fallbackMax: 30 },
+    );
+    const satDomain = computeNumericDomain(
+      [0, ...satS.map((p) => p.value), ...snrS.map((p) => p.value)],
+      { includeZero: true, padRatio: 0.08, minSpan: 10, fallbackMin: 0, fallbackMax: 40 },
+    );
+    const gnssOptsLeft = {
+      width: CHART_W,
+      height: CHART_H,
+      padLeft: PAD_L,
+      padRight: PAD_R,
+      padTop: PAD_T,
+      padBottom: PAD_B,
+      durationSec: dur,
+      domain: errDomain,
+    };
+    const gnssOptsRight = {
+      ...gnssOptsLeft,
+      domain: satDomain,
+    };
+    gnssErrors = {
+      ehpe: buildTimeSeriesPaths(ehpeS, gnssOptsLeft),
+      evpe: buildTimeSeriesPaths(evpeS, gnssOptsLeft),
+      satellites: buildTimeSeriesPaths(satS, gnssOptsRight),
+      snr: buildTimeSeriesPaths(snrS, gnssOptsRight),
+      errTicks: computeTicks(errDomain.min, errDomain.max, 4),
+      satTicks: computeTicks(satDomain.min, satDomain.max, 4),
+    };
+  }
+
+  // 5. Battery
+  let batteryCharts: PrecomputedCharts["battery"] = null;
+  if (battery.length > 0) {
+    const chargeS = downsampleNullableSeries(
+      battery.map((b) => ({ tSec: b.tSec, value: b.chargePct })),
+      300,
+    );
+    const voltS = downsampleNullableSeries(
+      battery.map((b) => ({ tSec: b.tSec, value: b.voltageV })),
+      300,
+    );
+    const currS = downsampleNullableSeries(
+      battery.map((b) => ({ tSec: b.tSec, value: b.currentMa })),
+      300,
+    );
+    const pctDomain = computeNumericDomain(
+      [...chargeS.map((p) => p.value)],
+      { padRatio: 0.15, minSpan: 4, fallbackMin: 0, fallbackMax: 100 },
+    );
+    const voltDomain = computeNumericDomain(
+      [...voltS.map((p) => p.value)],
+      { padRatio: 0.15, minSpan: 0.1, fallbackMin: 3.4, fallbackMax: 4.2 },
+    );
+    const currDomain = computeNumericDomain(
+      [...currS.map((p) => p.value)],
+      { padRatio: 0.15, minSpan: 10, fallbackMin: -80, fallbackMax: 0 },
+    );
+    batteryCharts = {
+      charge: buildTimeSeriesPaths(chargeS, {
+        width: CHART_W,
+        height: CHART_H,
+        padLeft: PAD_L,
+        padRight: PAD_R,
+        padTop: PAD_T,
+        padBottom: PAD_B,
+        durationSec: dur,
+        domain: pctDomain,
+      }),
+      voltage: buildTimeSeriesPaths(voltS, {
+        width: CHART_W,
+        height: CHART_H,
+        padLeft: PAD_L,
+        padRight: PAD_R,
+        padTop: PAD_T,
+        padBottom: PAD_B,
+        durationSec: dur,
+        domain: voltDomain,
+      }),
+      current: buildTimeSeriesPaths(currS, {
+        width: CHART_W,
+        height: CHART_H,
+        padLeft: PAD_L,
+        padRight: PAD_R,
+        padTop: PAD_T,
+        padBottom: PAD_B,
+        durationSec: dur,
+        domain: currDomain,
+      }),
+      pctTicks: computeTicks(pctDomain.min, pctDomain.max, 4),
+      voltTicks: computeTicks(voltDomain.min, voltDomain.max, 4),
+    };
+  }
+
+  // 6. Optional sensor channels
+  const av = parsed.channelAvailability;
+  const hrS = av.hasHr
+    ? downsampleNullableSeries(
+        motion.map((m) => ({ tSec: m.tSec, value: m.hrBpm })),
+        340,
+      )
+    : [];
+  const pwrS = av.hasPower
+    ? downsampleNullableSeries(
+        motion.map((m) => ({ tSec: m.tSec, value: m.powerW })),
+        340,
+      )
+    : [];
+  const tmpS = av.hasTemperature
+    ? downsampleNullableSeries(
+        motion.map((m) => ({ tSec: m.tSec, value: m.temperature })),
+        300,
+      )
+    : [];
+  const absPS = av.hasAbsPressure
+    ? downsampleNullableSeries(
+        motion.map((m) => ({ tSec: m.tSec, value: m.absPressure })),
+        300,
+      )
+    : [];
+  const seaPS = av.hasSeaLevelPressure
+    ? downsampleNullableSeries(
+        motion.map((m) => ({ tSec: m.tSec, value: m.seaLevelPressure })),
+        300,
+      )
+    : [];
+
+  const primarySensorDomain = computeNumericDomain(
+    [
+      ...hrS.map((p) => p.value),
+      ...pwrS.map((p) => p.value),
+      ...tmpS.map((p) => p.value),
+    ],
+    { padRatio: 0.1, minSpan: 10, fallbackMin: 0, fallbackMax: 200 },
+  );
+  const sensorOpts = {
+    width: CHART_W,
+    height: CHART_H,
+    padLeft: PAD_L,
+    padRight: PAD_R,
+    padTop: PAD_T,
+    padBottom: PAD_B,
+    durationSec: dur,
+    domain: primarySensorDomain,
+  };
+  const pressDomain = computeNumericDomain(
+    [...absPS.map((p) => p.value), ...seaPS.map((p) => p.value)],
+    { padRatio: 0.1, minSpan: 5, fallbackMin: 950, fallbackMax: 1030 },
+  );
+  const pressOpts = {
+    ...sensorOpts,
+    domain: pressDomain,
+  };
+
+  // 7. Map projection & 4 color modes
+  const projectedGps = projectGpsTrack(gps, MAP_W, MAP_H, MAP_PAD);
+  const gpsByColor: Record<MapColorMode, ColoredGpsResult> = {
+    speed: buildGpsColoredSegments(projectedGps, parsed, "speed"),
+    altitude: buildGpsColoredSegments(projectedGps, parsed, "altitude"),
+    verticalSpeed: buildGpsColoredSegments(
+      projectedGps,
+      parsed,
+      "verticalSpeed",
+    ),
+    lap: buildGpsColoredSegments(projectedGps, parsed, "lap"),
+  };
+
+  return {
+    elevation,
+    elevationTicks,
+    gpsElevation,
+    vspeedPos,
+    vspeedNeg,
+    vspeedLine,
+    vspeedDomain,
+    speed,
+    speedTicks,
+    autolapStepsPath,
+    cadenceDistance,
+    gnssErrors,
+    battery: batteryCharts,
+    sensors: {
+      hr: av.hasHr ? buildTimeSeriesPaths(hrS, sensorOpts) : null,
+      power: av.hasPower ? buildTimeSeriesPaths(pwrS, sensorOpts) : null,
+      temp: av.hasTemperature ? buildTimeSeriesPaths(tmpS, sensorOpts) : null,
+      absPressure: av.hasAbsPressure
+        ? buildTimeSeriesPaths(absPS, pressOpts)
+        : null,
+      seaPressure: av.hasSeaLevelPressure
+        ? buildTimeSeriesPaths(seaPS, pressOpts)
+        : null,
+      primaryTicks: computeTicks(
+        primarySensorDomain.min,
+        primarySensorDomain.max,
+        4,
+      ),
+      primaryDomain: primarySensorDomain,
+      pressTicks: computeTicks(pressDomain.min, pressDomain.max, 4),
+      pressDomain,
+    },
+    projectedGps,
+    gpsByColor,
+  };
+};
+
+@customElement("t0-athlete-watch-sheet")
+export class T0AthleteWatchSheet extends LitElement {
+  @consume({ context, subscribe: true })
+  @state()
+  accessor context!: T0AppContext;
+
+  @query("dialog")
+  accessor #dialog!: HTMLDialogElement;
+
+  @query("#t0-watch-sheet-file-input")
+  accessor #fileInput!: HTMLInputElement;
+
+  @state()
+  accessor #race: T0RaceContext | null = null;
+
+  @state()
+  accessor #athlete: Starter | null = null;
+
+  @state()
+  accessor #lang = "nb";
+
+  @state()
+  accessor #timesData: WatchSheetTimesData | null = null;
+
+  @state()
+  accessor #hideUnpairedIdeal = false;
+
+  @state()
+  accessor #record: WatchLogRecord | null = null;
+
+  @state()
+  accessor #parsed: ParsedDeviceLog | null = null;
+
+  @state()
+  accessor #charts: PrecomputedCharts | null = null;
+
+  @state()
+  accessor #alignment: WatchRaceAlignment | null = null;
+
+  @state()
+  accessor #loading = false;
+
+  @state()
+  accessor #uploading = false;
+
+  @state()
+  accessor #dragOver = false;
+
+  @state()
+  accessor #replaceOpen = false;
+
+  @state()
+  accessor #error = "";
+
+  // Playback & interaction state
+  @state()
+  accessor #currentSec = 0;
+
+  @state()
+  accessor #playing = false;
+
+  @state()
+  accessor #playbackRate: PlaybackRate = 5;
+
+  @state()
+  accessor #mapColorBy: MapColorMode = "speed";
+
+  @state()
+  accessor #mapZoom = 1;
+
+  @state()
+  accessor #mapPanX = 0;
+
+  @state()
+  accessor #mapPanY = 0;
+
+  @state()
+  accessor #mapPanning = false;
+
+  @state()
+  accessor #windowTab: WindowTab = "Autolap";
+
+  @state()
+  accessor #selectedWindowIdx: number | null = null;
+
+  @state()
+  accessor #isFullscreen = false;
+
+  #loadSeq = 0;
+  #rafId: number | null = null;
+  #lastFrameMs = 0;
+  #scrubbingChart = false;
+  #mapDragStart: {
+    clientX: number;
+    clientY: number;
+    panX: number;
+    panY: number;
+    moved: boolean;
+  } | null = null;
+
+  override createRenderRoot() {
+    return this;
+  }
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    document.addEventListener("fullscreenchange", this.#handleFullscreenChange);
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.#stopPlayback();
+    document.removeEventListener(
+      "fullscreenchange",
+      this.#handleFullscreenChange,
+    );
+    this.#exitNativeFullscreenSafely();
+  }
+
+  #handleFullscreenChange = () => {
+    const dlg = this.#dialog;
+    if (!dlg) return;
+    const active = document.fullscreenElement === dlg;
+    if (active !== this.#isFullscreen && (document.fullscreenElement !== null || !this.#isFullscreen)) {
+      this.#isFullscreen = active;
+    } else if (document.fullscreenElement === null && active === false) {
+      // Only clear if native fullscreen was exited (do not clobber CSS fallback unless native was active)
+      if (dlg.classList.contains("t0-watch-sheet-fullscreen") && this.#nativeFsActive) {
+        this.#nativeFsActive = false;
+        this.#isFullscreen = false;
+      }
+    }
+  };
+
+  #nativeFsActive = false;
+
+  async #toggleFullscreen() {
+    const dlg = this.#dialog;
+    if (!dlg) return;
+
+    if (this.#isFullscreen) {
+      if (document.fullscreenElement === dlg) {
+        await document.exitFullscreen().catch(() => {});
+      }
+      this.#nativeFsActive = false;
+      this.#isFullscreen = false;
+      return;
+    }
+
+    if (typeof dlg.requestFullscreen === "function") {
+      try {
+        await dlg.requestFullscreen();
+        this.#nativeFsActive = true;
+        this.#isFullscreen = true;
+        return;
+      } catch {
+        // Fallback to CSS fullscreen class cleanly.
+      }
+    }
+    this.#nativeFsActive = false;
+    this.#isFullscreen = true;
+  }
+
+  #exitNativeFullscreenSafely() {
+    const dlg = this.#dialog;
+    if (dlg && document.fullscreenElement === dlg) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    this.#nativeFsActive = false;
+    this.#isFullscreen = false;
+  }
+
+  async open(
+    race: T0RaceContext,
+    athlete: Starter,
+    lang = "nb",
+    timesData?: WatchSheetTimesData | null,
+    opts?: WatchSheetOpenOptions,
+  ): Promise<void> {
+    const seq = ++this.#loadSeq;
+    this.#stopPlayback();
+    this.#race = race;
+    this.#athlete = athlete;
+    this.#lang = lang;
+    this.#timesData = timesData ?? null;
+    this.#hideUnpairedIdeal = Boolean(opts?.hideUnpairedIdeal);
+    this.#record = null;
+    this.#parsed = null;
+    this.#charts = null;
+    this.#alignment = null;
+    this.#error = "";
+    this.#loading = true;
+    this.#uploading = false;
+    this.#dragOver = false;
+    this.#replaceOpen = false;
+    this.#currentSec = 0;
+    this.#selectedWindowIdx = null;
+    this.#mapZoom = 1;
+    this.#mapPanX = 0;
+    this.#mapPanY = 0;
+
+    await this.updateComplete;
+    if (this.#dialog && !this.#dialog.open) {
+      this.#dialog.showModal();
+    }
+
+    const raceId = race.id ?? "";
+    const athleteId = athlete.id ?? "";
+    if (!raceId || !athleteId) {
+      if (seq === this.#loadSeq) this.#loading = false;
+      return;
+    }
+
+    try {
+      const stored = await getWatchLog(raceId, athleteId);
+      if (seq !== this.#loadSeq) return;
+      if (stored) {
+        const parsed = parseDeviceLogJson(stored.rawText);
+        this.#applyParsed(stored, parsed);
+      }
+    } catch (err) {
+      if (seq !== this.#loadSeq) return;
+      this.#error =
+        err instanceof DeviceLogParseError
+          ? mapWatchErrorMessage(err.code, this.context?.lang || lang)
+          : t("watch.errReadFailed", this.context?.lang || lang);
+    } finally {
+      if (seq === this.#loadSeq) {
+        this.#loading = false;
+      }
+    }
+  }
+
+  #applyParsed(record: WatchLogRecord, parsed: ParsedDeviceLog) {
+    this.#record = record;
+    this.#parsed = parsed;
+    this.#charts = precomputeCharts(parsed);
+    this.#alignment = alignWatchToRace(parsed, this.#timesData, {
+      hideUnpairedIdeal: this.#hideUnpairedIdeal,
+    });
+    this.#currentSec = 0;
+    this.#selectedWindowIdx = null;
+    this.#replaceOpen = false;
+    this.#mapZoom = 1;
+    this.#mapPanX = 0;
+    this.#mapPanY = 0;
+
+    if (parsed.windows.some((w) => w.type === "Autolap")) {
+      this.#windowTab = "Autolap";
+    } else if (parsed.windows.some((w) => w.type === "Lap")) {
+      this.#windowTab = "Lap";
+    } else {
+      this.#windowTab = "Summary";
+    }
+  }
+
+  close(): void {
+    this.#stopPlayback();
+    this.#exitNativeFullscreenSafely();
+    if (this.#dialog?.open) {
+      this.#dialog.close();
+    }
+  }
+
+  #handleBackdropClick(e: MouseEvent) {
+    const rect = this.#dialog?.getBoundingClientRect();
+    if (
+      e.target === this.#dialog &&
+      rect &&
+      (e.clientX < rect.left ||
+        e.clientX > rect.right ||
+        e.clientY < rect.top ||
+        e.clientY > rect.bottom)
+    ) {
+      this.close();
+    }
+  }
+
+  async #handleFile(file: File | undefined) {
+    const raceId = this.#race?.id ?? "";
+    const athleteId = this.#athlete?.id ?? "";
+    const lang = this.context?.lang || this.#lang;
+    if (!file || !raceId || !athleteId || this.#uploading) return;
+
+    this.#uploading = true;
+    this.#error = "";
+    try {
+      if (file.size === 0) {
+        this.#error = mapWatchErrorMessage("empty", lang);
+        return;
+      }
+      if (file.size > MAX_DEVICE_LOG_BYTES) {
+        this.#error = mapWatchErrorMessage("too_large", lang);
+        return;
+      }
+      const rawText = await file.text();
+      const parsed = parseDeviceLogJson(rawText);
+      const saved = await saveWatchLog({
+        raceId,
+        athleteId,
+        fileName: file.name,
+        byteLength: file.size,
+        rawText,
+      });
+      this.#stopPlayback();
+      this.#applyParsed(saved, parsed);
+    } catch (err) {
+      if (err instanceof DeviceLogParseError) {
+        this.#error = mapWatchErrorMessage(err.code, lang);
+      } else {
+        this.#error = t("watch.errSaveFailed", lang);
+      }
+    } finally {
+      this.#uploading = false;
+      if (this.#fileInput) this.#fileInput.value = "";
+    }
+  }
+
+  async #removeLog() {
+    const raceId = this.#race?.id ?? "";
+    const athleteId = this.#athlete?.id ?? "";
+    if (!raceId || !athleteId) return;
+    this.#stopPlayback();
+    await deleteWatchLog(raceId, athleteId);
+    this.#record = null;
+    this.#parsed = null;
+    this.#charts = null;
+    this.#alignment = null;
+    this.#error = "";
+    this.#replaceOpen = false;
+  }
+
+  #startPlayback() {
+    if (!this.#parsed || this.#playing) return;
+    if (this.#currentSec >= this.#parsed.durationSec) {
+      this.#currentSec = 0;
+    }
+    this.#playing = true;
+    this.#lastFrameMs = performance.now();
+    this.#rafId = requestAnimationFrame(this.#tickPlayback);
+  }
+
+  #stopPlayback() {
+    this.#playing = false;
+    if (this.#rafId !== null) {
+      cancelAnimationFrame(this.#rafId);
+      this.#rafId = null;
+    }
+  }
+
+  #togglePlayback() {
+    if (this.#playing) {
+      this.#stopPlayback();
+    } else {
+      this.#startPlayback();
+    }
+  }
+
+  #tickPlayback = (nowMs: number) => {
+    if (!this.#playing || !this.#parsed) {
+      this.#rafId = null;
+      return;
+    }
+    const dtSec = Math.min(0.25, Math.max(0, (nowMs - this.#lastFrameMs) / 1000));
+    this.#lastFrameMs = nowMs;
+    const nextSec = this.#currentSec + dtSec * this.#playbackRate;
+    if (nextSec >= this.#parsed.durationSec) {
+      this.#currentSec = this.#parsed.durationSec;
+      this.#stopPlayback();
+      return;
+    }
+    this.#currentSec = nextSec;
+    this.#rafId = requestAnimationFrame(this.#tickPlayback);
+  };
+
+  #seekTo(sec: number) {
+    if (!this.#parsed) return;
+    this.#currentSec = Math.max(0, Math.min(this.#parsed.durationSec, sec));
+  }
+
+  #seekFromChartPointer(e: PointerEvent) {
+    if (!this.#parsed) return;
+    const svgEl = e.currentTarget as SVGSVGElement;
+    const rect = svgEl.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const svgX = ((e.clientX - rect.left) / rect.width) * CHART_W;
+    const frac = Math.max(0, Math.min(1, (svgX - PAD_L) / PLOT_W));
+    this.#seekTo(frac * this.#parsed.durationSec);
+  }
+
+  #zoomMap(factor: number) {
+    const nextZoom = Math.max(1, Math.min(12, this.#mapZoom * factor));
+    if (nextZoom === 1) {
+      this.#mapPanX = 0;
+      this.#mapPanY = 0;
+    }
+    this.#mapZoom = nextZoom;
+  }
+
+  #resetMapView() {
+    this.#mapZoom = 1;
+    this.#mapPanX = 0;
+    this.#mapPanY = 0;
+  }
+
+  #handleMapWheel(e: WheelEvent) {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.25 : 0.8;
+    this.#zoomMap(factor);
+  }
+
+  #handleMapPointerDown(e: PointerEvent) {
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture?.(e.pointerId);
+    this.#mapPanning = true;
+    this.#mapDragStart = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      panX: this.#mapPanX,
+      panY: this.#mapPanY,
+      moved: false,
+    };
+  }
+
+  #handleMapPointerMove(e: PointerEvent) {
+    const drag = this.#mapDragStart;
+    if (!drag) return;
+    const dx = e.clientX - drag.clientX;
+    const dy = e.clientY - drag.clientY;
+    if (Math.hypot(dx, dy) > 4) drag.moved = true;
+    const el = e.currentTarget as HTMLElement;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const scaleX = MAP_W / rect.width;
+      const scaleY = MAP_H / rect.height;
+      this.#mapPanX = drag.panX + (dx * scaleX) / this.#mapZoom;
+      this.#mapPanY = drag.panY + (dy * scaleY) / this.#mapZoom;
+    }
+  }
+
+  #handleMapPointerUp(e: PointerEvent) {
+    const drag = this.#mapDragStart;
+    this.#mapDragStart = null;
+    this.#mapPanning = false;
+    if (!drag || drag.moved || !this.#charts) return;
+
+    const el = e.currentTarget as HTMLElement;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const viewX = ((e.clientX - rect.left) / rect.width) * MAP_W;
+    const viewY = ((e.clientY - rect.top) / rect.height) * MAP_H;
+    // Invert transform: translate(cx, cy) scale(z) translate(-cx + panX, -cy + panY)
+    const cx = MAP_W / 2;
+    const cy = MAP_H / 2;
+    const projX = (viewX - cx) / this.#mapZoom + cx - this.#mapPanX;
+    const projY = (viewY - cy) / this.#mapZoom + cy - this.#mapPanY;
+
+    const hitT = findNearestGpsTimeAtPoint(
+      this.#charts.projectedGps,
+      projX,
+      projY,
+    );
+    if (hitT !== null) {
+      this.#seekTo(hitT);
+    }
+  }
+
+  #selectWindow(win: DeviceWindow) {
+    if (this.#selectedWindowIdx === win.index) {
+      this.#selectedWindowIdx = null;
+      return;
+    }
+    this.#selectedWindowIdx = win.index;
+    this.#seekTo(win.startSec);
+  }
+
+  #renderDropzone(lang: string) {
+    return html`
+      <div
+        class="t0-watch-dropzone"
+        data-dragover="${this.#dragOver}"
+        @dragover="${(e: DragEvent) => {
+          e.preventDefault();
+          this.#dragOver = true;
+        }}"
+        @dragleave="${() => {
+          this.#dragOver = false;
+        }}"
+        @drop="${(e: DragEvent) => {
+          e.preventDefault();
+          this.#dragOver = false;
+          void this.#handleFile(e.dataTransfer?.files?.[0]);
+        }}"
+        @click="${() => this.#fileInput?.click()}"
+      >
+        <span class="t0-watch-dropzone-icon">${t0Icon("upload")}</span>
+        <p class="t0-watch-dropzone-hint">
+          ${this.#uploading ? t("watch.uploading", lang) : t("watch.dropHint", lang)}
+        </p>
+        <button
+          type="button"
+          class="t0-btn-secondary"
+          ?disabled="${this.#uploading}"
+          @click="${(e: Event) => {
+            e.stopPropagation();
+            this.#fileInput?.click();
+          }}"
+        >
+          ${t0Icon("upload")}
+          <span>${t("watch.chooseFile", lang)}</span>
+        </button>
+        <input
+          id="t0-watch-sheet-file-input"
+          class="t0-watch-file-input"
+          type="file"
+          accept=".json,application/json"
+          @change="${(e: Event) => {
+            const input = e.currentTarget as HTMLInputElement;
+            void this.#handleFile(input.files?.[0]);
+          }}"
+        />
+      </div>
+      ${this.#error ? html`<p class="t0-watch-error" role="alert">${this.#error}</p>` : null}
+    `;
+  }
+
+  #renderChartGridAndCursor(
+    height: number,
+    yTicks: readonly number[],
+    domain: NumericDomain,
+    padTop: number,
+    padBottom: number,
+    formatLeftTick: (v: number) => string,
+    rightTicks?: readonly number[],
+    rightDomain?: NumericDomain,
+    formatRightTick?: (v: number) => string,
+    hideLeftLabels = false,
+  ): SVGTemplateResult {
+    const parsed = this.#parsed!;
+    const dur = Math.max(1e-6, parsed.durationSec);
+    const plotH = Math.max(1, height - padTop - padBottom);
+    const span = Math.max(1e-9, domain.max - domain.min);
+    const cursorX = xAtSec(this.#currentSec, dur);
+    const selectedWin =
+      this.#selectedWindowIdx !== null
+        ? parsed.windows.find((w) => w.index === this.#selectedWindowIdx) ?? null
+        : null;
+
+    const timeTicks = computeTicks(0, dur, 5);
+
+    return svg`
+      ${selectedWin
+        ? svg`<rect
+            x="${xAtSec(selectedWin.startSec, dur).toFixed(2)}"
+            y="${padTop}"
+            width="${Math.max(2, xAtSec(selectedWin.endSec, dur) - xAtSec(selectedWin.startSec, dur)).toFixed(2)}"
+            height="${plotH}"
+            fill="var(--primary)"
+            opacity="0.12"
+          />`
+        : null}
+
+      ${yTicks.map((tick) => {
+        const y = padTop + plotH - ((tick - domain.min) / span) * plotH;
+        return svg`
+          <line
+            x1="${PAD_L}"
+            y1="${y.toFixed(2)}"
+            x2="${CHART_W - PAD_R}"
+            y2="${y.toFixed(2)}"
+            stroke="var(--border)"
+            stroke-dasharray="3 3"
+          />
+          ${hideLeftLabels
+            ? null
+            : svg`<text
+                x="${PAD_L - 6}"
+                y="${(y + 3).toFixed(2)}"
+                text-anchor="end"
+                font-size="10"
+                fill="var(--muted-foreground)"
+                class="mono"
+              >${formatLeftTick(tick)}</text>`}
+        `;
+      })}
+
+      ${rightTicks && rightDomain && formatRightTick
+        ? rightTicks.map((tick) => {
+            const rSpan = Math.max(1e-9, rightDomain.max - rightDomain.min);
+            const y =
+              padTop + plotH - ((tick - rightDomain.min) / rSpan) * plotH;
+            return svg`
+              <text
+                x="${CHART_W - PAD_R + 6}"
+                y="${(y + 3).toFixed(2)}"
+                text-anchor="start"
+                font-size="10"
+                fill="var(--muted-foreground)"
+                class="mono"
+              >${formatRightTick(tick)}</text>
+            `;
+          })
+        : null}
+
+      ${timeTicks.map((tVal) => {
+        const tx = xAtSec(tVal, dur);
+        return svg`
+          <text
+            x="${tx.toFixed(2)}"
+            y="${height - 5}"
+            text-anchor="middle"
+            font-size="10"
+            fill="var(--muted-foreground)"
+            class="mono"
+          >${formatClockSec(tVal)}</text>
+        `;
+      })}
+
+      <line
+        x1="${cursorX.toFixed(2)}"
+        y1="${padTop}"
+        x2="${cursorX.toFixed(2)}"
+        y2="${padTop + plotH}"
+        stroke="var(--foreground)"
+        stroke-width="1.5"
+        opacity="0.85"
+      />
+    `;
+  }
+
+  #renderSplitOverlays(
+    markers: readonly AlignedRaceMarker[],
+    durationSec: number,
+    yTop: number,
+    yBottom: number,
+  ): SVGTemplateResult[] {
+    return markers.map((m) => {
+      const mx = xAtSec(m.tSec, durationSec);
+      return svg`
+        <g>
+          <line
+            x1="${mx.toFixed(2)}"
+            y1="${yTop}"
+            x2="${mx.toFixed(2)}"
+            y2="${yBottom}"
+            stroke="#f59e0b"
+            stroke-width="1.4"
+            stroke-dasharray="4 3"
+          />
+          <text
+            x="${(mx + 3).toFixed(2)}"
+            y="${yTop + 11}"
+            font-size="9.5"
+            font-weight="600"
+            fill="#d97706"
+          >${m.label}</text>
+        </g>
+      `;
+    });
+  }
+
+  #renderPlaybackBar(lang: string, sampled: ReturnType<typeof sampleAtTime>) {
+    const parsed = this.#parsed!;
+    const dur = Math.max(1e-6, parsed.durationSec);
+    const alignment = this.#alignment;
+    const activeLap = sampled.activeWindows.find((w) => w.type === "Autolap") ??
+      sampled.activeWindows.find((w) => w.type === "Lap") ??
+      null;
+
+    return html`
+      <section class="t0-watch-playback-bar" aria-label="${t("watch.liveReadout", lang)}">
+        <div class="t0-watch-playback-controls">
+          <button
+            type="button"
+            class="t0-watch-play-btn"
+            aria-label="${this.#playing ? t("watch.pause", lang) : t("watch.play", lang)}"
+            @click="${() => this.#togglePlayback()}"
+          >
+            ${this.#playing ? t0Icon("pause") : t0Icon("play")}
+            <span>${this.#playing ? t("watch.pause", lang) : t("watch.play", lang)}</span>
+          </button>
+
+          <div class="t0-watch-clock mono">
+            <span>${formatClockSec(this.#currentSec)}</span>
+            <span class="t0-watch-clock-total">/ ${formatClockSec(parsed.durationSec)}</span>
+          </div>
+
+          <div class="t0-watch-scrubber-wrap">
+            <input
+              type="range"
+              class="t0-watch-scrubber"
+              min="0"
+              max="${parsed.durationSec}"
+              step="0.5"
+              .value="${String(this.#currentSec)}"
+              aria-label="${t("watch.seekTimeline", lang)}"
+              @input="${(e: Event) => {
+                const val = Number((e.currentTarget as HTMLInputElement).value);
+                this.#seekTo(val);
+              }}"
+            />
+            <div class="t0-watch-scrubber-marks" aria-hidden="true">
+              ${parsed.samples.events.map((ev) => html`
+                <span
+                  class="t0-watch-scrubber-mark"
+                  data-kind="${ev.kind === "lap" ? "lap" : "event"}"
+                  style="left: ${((ev.tSec / dur) * 100).toFixed(2)}%"
+                ></span>
+              `)}
+              ${(alignment?.markers ?? []).map((m) => html`
+                <span
+                  class="t0-watch-scrubber-mark"
+                  data-kind="split"
+                  style="left: ${((m.tSec / dur) * 100).toFixed(2)}%"
+                ></span>
+              `)}
+            </div>
+          </div>
+
+          <div class="t0-watch-rate-group" role="group" aria-label="${t("watch.playbackSpeed", lang)}">
+            ${PLAYBACK_RATES.map((rate) => html`
+              <button
+                type="button"
+                class="t0-watch-rate-btn mono"
+                aria-pressed="${this.#playbackRate === rate}"
+                @click="${() => {
+                  this.#playbackRate = rate;
+                }}"
+              >
+                ${rate}×
+              </button>
+            `)}
+          </div>
+        </div>
+
+        <div class="t0-watch-live-strip">
+          <div class="t0-watch-live-cell">
+            <span class="t0-watch-live-label">${t("watch.distance", lang)}</span>
+            <span class="t0-watch-live-val mono">${sampled.motion.distanceKm !== null
+              ? `${sampled.motion.distanceKm.toFixed(2)} ${t("watch.unitKm", lang)}`
+              : "—"}</span>
+          </div>
+          <div class="t0-watch-live-cell">
+            <span class="t0-watch-live-label">${t("watch.speed", lang)}</span>
+            <span class="t0-watch-live-val mono">${sampled.motion.speedKmh !== null
+              ? `${sampled.motion.speedKmh.toFixed(1)} ${t("watch.unitKmh", lang)}`
+              : "—"}</span>
+          </div>
+          <div class="t0-watch-live-cell">
+            <span class="t0-watch-live-label">${t("watch.pace", lang)}</span>
+            <span class="t0-watch-live-val mono">${sampled.motion.paceMinPerKm !== null
+              ? `${formatPaceMinPerKm(sampled.motion.paceMinPerKm)} ${t("watch.unitPace", lang)}`
+              : "—"}</span>
+          </div>
+          <div class="t0-watch-live-cell">
+            <span class="t0-watch-live-label">${t("watch.altitude", lang)}</span>
+            <span class="t0-watch-live-val mono">${sampled.motion.altitudeM !== null
+              ? `${sampled.motion.altitudeM.toFixed(1)} ${t("watch.unitM", lang)}`
+              : "—"}</span>
+          </div>
+          <div class="t0-watch-live-cell">
+            <span class="t0-watch-live-label">${t("watch.verticalSpeed", lang)}</span>
+            <span class="t0-watch-live-val mono">${sampled.motion.verticalSpeedMps !== null
+              ? `${sampled.motion.verticalSpeedMps >= 0 ? "+" : ""}${sampled.motion.verticalSpeedMps.toFixed(2)} ${t("watch.unitMps", lang)}`
+              : "—"}</span>
+          </div>
+          <div class="t0-watch-live-cell">
+            <span class="t0-watch-live-label">${t("watch.cadence", lang)}</span>
+            <span class="t0-watch-live-val mono">${sampled.motion.cadenceSpm !== null
+              ? `${Math.round(sampled.motion.cadenceSpm)} ${t("watch.unitSpm", lang)}`
+              : "—"}</span>
+          </div>
+          <div class="t0-watch-live-cell">
+            <span class="t0-watch-live-label">${t("watch.satellites", lang)}</span>
+            <span class="t0-watch-live-val mono">${sampled.gnss.satellites !== null
+              ? `${sampled.gnss.satellites}`
+              : "—"}</span>
+          </div>
+          <div class="t0-watch-live-cell">
+            <span class="t0-watch-live-label">${t("watch.battery", lang)}</span>
+            <span class="t0-watch-live-val mono">${sampled.battery.chargePct !== null
+              ? `${Math.round(sampled.battery.chargePct)}${t("watch.unitPct", lang)}`
+              : "—"}</span>
+          </div>
+          ${parsed.channelAvailability.hasHr
+            ? html`<div class="t0-watch-live-cell">
+                <span class="t0-watch-live-label">${t("watch.hr", lang)}</span>
+                <span class="t0-watch-live-val mono">${sampled.motion.hrBpm !== null
+                  ? `${Math.round(sampled.motion.hrBpm)} ${t("watch.unitBpm", lang)}`
+                  : "—"}</span>
+              </div>`
+            : null}
+          ${activeLap
+            ? html`<div class="t0-watch-live-cell">
+                <span class="t0-watch-live-label">${t("watch.activeWindow", lang)}</span>
+                <span class="t0-watch-live-val mono">${windowTypeLabel(activeLap.type, lang)} ${activeLap.index + 1}</span>
+              </div>`
+            : null}
+        </div>
+      </section>
+    `;
+  }
+
+  #renderMapCard(lang: string, sampled: ReturnType<typeof sampleAtTime>) {
+    const parsed = this.#parsed!;
+    const charts = this.#charts!;
+    const proj = charts.projectedGps;
+    const colored = charts.gpsByColor[this.#mapColorBy];
+    const alignment = this.#alignment;
+
+    const cursorIdx = sampled.gps.sampleIndex;
+    const cursorPt =
+      cursorIdx !== null && proj.points[cursorIdx]
+        ? proj.points[cursorIdx]
+        : null;
+
+    const traversedPts =
+      cursorIdx !== null && proj.points.length > 0
+        ? proj.points
+            .slice(0, cursorIdx + 1)
+            .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
+            .join(" ")
+        : "";
+
+    const startPt = proj.points[0] ?? null;
+    const finishPt = proj.points.at(-1) ?? null;
+
+    const lapEvents = parsed.samples.events.filter(
+      (ev) => ev.kind === "lap" && (ev.lapType === "Manual" || ev.lapType === "Distance"),
+    );
+
+    const cx = MAP_W / 2;
+    const cy = MAP_H / 2;
+    const mapTransform = `translate(${cx} ${cy}) scale(${this.#mapZoom.toFixed(3)}) translate(${(-cx + this.#mapPanX).toFixed(2)} ${(-cy + this.#mapPanY).toFixed(2)})`;
+    const activeScaleBar = computeMapScaleBar(
+      proj.metersPerPx,
+      this.#mapZoom,
+      Math.min(120, Math.max(48, MAP_W * 0.18)),
+    );
+
+    const colorLegendMin = (() => {
+      if (colored.minValue === null) return "—";
+      switch (this.#mapColorBy) {
+        case "speed":
+          return `${colored.minValue.toFixed(1)} ${t("watch.unitKmh", lang)}`;
+        case "altitude":
+          return `${Math.round(colored.minValue)} ${t("watch.unitM", lang)}`;
+        case "verticalSpeed":
+          return `${colored.minValue.toFixed(2)} ${t("watch.unitMps", lang)}`;
+        case "lap":
+          return `${t("watch.mapLapMarker", lang)} 1`;
+      }
+    })();
+
+    const colorLegendMax = (() => {
+      if (colored.maxValue === null) return "—";
+      switch (this.#mapColorBy) {
+        case "speed":
+          return `${colored.maxValue.toFixed(1)} ${t("watch.unitKmh", lang)}`;
+        case "altitude":
+          return `${Math.round(colored.maxValue)} ${t("watch.unitM", lang)}`;
+        case "verticalSpeed":
+          return `+${colored.maxValue.toFixed(2)} ${t("watch.unitMps", lang)}`;
+        case "lap":
+          return `${t("watch.mapLapMarker", lang)} ${Math.round(colored.maxValue)}`;
+      }
+    })();
+
+    const colorModes: { id: MapColorMode; label: string }[] = [
+      { id: "speed", label: t("watch.mapColorSpeed", lang) },
+      { id: "altitude", label: t("watch.mapColorAltitude", lang) },
+      { id: "verticalSpeed", label: t("watch.mapColorVerticalSpeed", lang) },
+      { id: "lap", label: t("watch.mapColorLap", lang) },
+    ];
+
+    return html`
+      <article class="t0-watch-card">
+        <div class="t0-watch-card-head">
+          <div>
+            <h3>${t("watch.mapTitle", lang)}</h3>
+            <p class="t0-watch-card-sub">${t("watch.mapClickHint", lang)}</p>
+          </div>
+        </div>
+
+        <div class="t0-watch-map-controls">
+          <div class="t0-watch-seg-tabs" role="group" aria-label="${t("watch.mapColorBy", lang)}">
+            ${colorModes.map((mode) => html`
+              <button
+                type="button"
+                class="t0-watch-seg-tab"
+                aria-pressed="${this.#mapColorBy === mode.id}"
+                @click="${() => {
+                  this.#mapColorBy = mode.id;
+                }}"
+              >
+                ${mode.label}
+              </button>
+            `)}
+          </div>
+
+          <div class="t0-watch-zoom-controls">
+            <button
+              type="button"
+              class="t0-watch-zoom-btn"
+              aria-label="${t("watch.mapZoomIn", lang)}"
+              @click="${() => this.#zoomMap(1.35)}"
+            >+</button>
+            <button
+              type="button"
+              class="t0-watch-zoom-btn"
+              aria-label="${t("watch.mapZoomOut", lang)}"
+              @click="${() => this.#zoomMap(1 / 1.35)}"
+            >-</button>
+            <button
+              type="button"
+              class="t0-watch-zoom-btn"
+              aria-label="${t("watch.mapZoomReset", lang)}"
+              @click="${() => this.#resetMapView()}"
+            >1:1</button>
+          </div>
+        </div>
+
+        ${proj.points.length === 0
+          ? html`<p class="t0-watch-card-sub">${t("watch.mapEmpty", lang)}</p>`
+          : html`
+            <div
+              class="t0-watch-map-viewport"
+              data-panning="${this.#mapPanning}"
+              @wheel="${this.#handleMapWheel}"
+              @pointerdown="${this.#handleMapPointerDown}"
+              @pointermove="${this.#handleMapPointerMove}"
+              @pointerup="${this.#handleMapPointerUp}"
+              @pointercancel="${() => {
+                this.#mapDragStart = null;
+                this.#mapPanning = false;
+              }}"
+            >
+              <svg
+                class="t0-watch-map-svg"
+                viewBox="0 0 ${MAP_W} ${MAP_H}"
+                role="img"
+                aria-label="${t("watch.mapTitle", lang)}"
+              >
+                <g transform="${mapTransform}">
+                  <!-- Subtle base track casing -->
+                  <polyline
+                    points="${proj.polylinePoints}"
+                    fill="none"
+                    stroke="var(--border)"
+                    stroke-width="${(6 / this.#mapZoom).toFixed(2)}"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    opacity="0.65"
+                  />
+
+                  <!-- Color-coded GPS segments -->
+                  ${colored.segments.map(
+                    (seg) => svg`
+                      <line
+                        x1="${seg.x1.toFixed(2)}"
+                        y1="${seg.y1.toFixed(2)}"
+                        x2="${seg.x2.toFixed(2)}"
+                        y2="${seg.y2.toFixed(2)}"
+                        stroke="${seg.color}"
+                        stroke-width="${(3.2 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                        stroke-linecap="round"
+                      />
+                    `,
+                  )}
+
+                  <!-- Traversed highlight trail -->
+                  ${traversedPts
+                    ? svg`<polyline
+                        points="${traversedPts}"
+                        fill="none"
+                        stroke="var(--foreground)"
+                        stroke-width="${(1.4 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        opacity="0.7"
+                      />`
+                    : null}
+
+                  <!-- Lap / Autolap event pins -->
+                  ${lapEvents.map((ev) => {
+                    const s = sampleAtTime(parsed, ev.tSec);
+                    const pt =
+                      s.gps.sampleIndex !== null
+                        ? proj.points[s.gps.sampleIndex]
+                        : null;
+                    if (!pt) return null;
+                    const isManual = ev.lapType === "Manual";
+                    return svg`
+                      <circle
+                        cx="${pt.x.toFixed(2)}"
+                        cy="${pt.y.toFixed(2)}"
+                        r="${((isManual ? 4.8 : 3.1) / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                        fill="${isManual ? "#7c3aed" : "#0ea5e9"}"
+                        stroke="var(--card)"
+                        stroke-width="${(1.2 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                      />
+                    `;
+                  })}
+
+                  <!-- Official nanotime split markers -->
+                  ${(alignment?.markers ?? []).map((m) => {
+                    if (m.latDeg === null || m.lonDeg === null) return null;
+                    const s = sampleAtTime(parsed, m.tSec);
+                    const pt =
+                      s.gps.sampleIndex !== null
+                        ? proj.points[s.gps.sampleIndex]
+                        : null;
+                    if (!pt) return null;
+                    return svg`
+                      <g>
+                        <circle
+                          cx="${pt.x.toFixed(2)}"
+                          cy="${pt.y.toFixed(2)}"
+                          r="${(5.2 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                          fill="#f59e0b"
+                          stroke="#111827"
+                          stroke-width="${(1.2 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                        />
+                      </g>
+                    `;
+                  })}
+
+                  <!-- Start & Finish pins -->
+                  ${startPt
+                    ? svg`<circle
+                        cx="${startPt.x.toFixed(2)}"
+                        cy="${startPt.y.toFixed(2)}"
+                        r="${(5.5 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                        fill="#10b981"
+                        stroke="var(--card)"
+                        stroke-width="${(1.6 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                      />`
+                    : null}
+                  ${finishPt && proj.points.length > 1
+                    ? svg`<rect
+                        x="${(finishPt.x - 4.5 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                        y="${(finishPt.y - 4.5 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                        width="${(9 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                        height="${(9 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                        rx="2"
+                        fill="#ef4444"
+                        stroke="var(--card)"
+                        stroke-width="${(1.6 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                      />`
+                    : null}
+
+                  <!-- Synchronized live cursor -->
+                  ${cursorPt
+                    ? svg`
+                      <g>
+                        <circle
+                          cx="${cursorPt.x.toFixed(2)}"
+                          cy="${cursorPt.y.toFixed(2)}"
+                          r="${(9 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                          fill="var(--primary)"
+                          opacity="0.25"
+                        />
+                        <circle
+                          cx="${cursorPt.x.toFixed(2)}"
+                          cy="${cursorPt.y.toFixed(2)}"
+                          r="${(5 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                          fill="var(--primary)"
+                          stroke="var(--card)"
+                          stroke-width="${(2 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                        />
+                      </g>
+                    `
+                    : null}
+                </g>
+
+                <!-- North Arrow (top-right) -->
+                <g transform="translate(${MAP_W - 28} 26)">
+                  <circle cx="0" cy="0" r="14" fill="var(--card)" stroke="var(--border)" opacity="0.9" />
+                  <polygon points="0,-10 3.5,2 0,-1 -3.5,2" fill="var(--foreground)" />
+                  <text x="0" y="10" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--muted-foreground)">${t("watch.mapNorth", lang)}</text>
+                </g>
+
+                <!-- Scale Bar (bottom-left) -->
+                <g transform="translate(16 ${MAP_H - 18})">
+                  <rect x="-4" y="-14" width="${(activeScaleBar.px + 12).toFixed(1)}" height="20" rx="4" fill="var(--card)" opacity="0.86" />
+                  <line
+                    x1="0"
+                    y1="0"
+                    x2="${activeScaleBar.px.toFixed(1)}"
+                    y2="0"
+                    stroke="var(--foreground)"
+                    stroke-width="2"
+                  />
+                  <line x1="0" y1="-4" x2="0" y2="2" stroke="var(--foreground)" stroke-width="1.5" />
+                  <line
+                    x1="${activeScaleBar.px.toFixed(1)}"
+                    y1="-4"
+                    x2="${activeScaleBar.px.toFixed(1)}"
+                    y2="2"
+                    stroke="var(--foreground)"
+                    stroke-width="1.5"
+                  />
+                  <text x="2" y="-5" font-size="9.5" font-weight="600" fill="var(--foreground)" class="mono">
+                    ${activeScaleBar.label} ${activeScaleBar.unit === "km" ? t("watch.unitKm", lang) : t("watch.unitM", lang)}
+                  </text>
+                </g>
+              </svg>
+            </div>
+
+            <div class="t0-watch-map-legend">
+              <span class="mono">${colorLegendMin}</span>
+              <div class="t0-watch-ramp-bar" data-mode="${this.#mapColorBy}"></div>
+              <span class="mono">${colorLegendMax}</span>
+            </div>
+          `}
+      </article>
+    `;
+  }
+
+  #renderKpiAndTerrain(lang: string) {
+    const h = this.#parsed!.header;
+    const totalDur = Math.max(1e-6, h.durationSec);
+    const ascentPct = (h.ascentTimeSec / totalDur) * 100;
+    const descentPct = (h.descentTimeSec / totalDur) * 100;
+    const levelPct = (h.levelTimeSec / totalDur) * 100;
+    const pausePct = (h.pauseTimeSec / totalDur) * 100;
+
+    return html`
+      <div class="t0-watch-right-stack">
+        <article class="t0-watch-card">
+          <div class="t0-watch-card-head">
+            <h3>${t("watch.kpiTitle", lang)}</h3>
+          </div>
+          <div class="t0-watch-kpi-grid">
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.distance", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${h.distanceKm.toFixed(2)} ${t("watch.unitKm", lang)}</span>
+            </div>
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.duration", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${formatClockSec(h.durationSec)}</span>
+              <span class="t0-watch-kpi-label mono">${t("watch.kpiPaused", lang)} ${h.pauseDurationSec.toFixed(1)} ${t("watch.unitSec", lang)}</span>
+            </div>
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.kpiAvgSpeed", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${h.avgSpeedKmh !== null ? `${h.avgSpeedKmh.toFixed(1)} ${t("watch.unitKmh", lang)}` : "—"}</span>
+              <span class="t0-watch-kpi-label mono">${t("watch.kpiAvgPace", lang)} ${formatPaceMinPerKm(h.avgPaceMinPerKm)}</span>
+            </div>
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.kpiAscent", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${h.ascentM !== null ? `${h.ascentM.toFixed(1)} ${t("watch.unitM", lang)}` : "—"}</span>
+              <span class="t0-watch-kpi-label mono">${t("watch.kpiDescent", lang)} ${h.descentM !== null ? `${h.descentM.toFixed(1)} ${t("watch.unitM", lang)}` : "—"}</span>
+            </div>
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.kpiElevRange", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${h.altitudeMinM !== null && h.altitudeMaxM !== null
+                ? `${Math.round(h.altitudeMinM)} - ${Math.round(h.altitudeMaxM)} ${t("watch.unitM", lang)}`
+                : "—"}</span>
+              <span class="t0-watch-kpi-label mono">${t("watch.kpiAvgVspeed", lang)} ${h.verticalSpeedMps !== null ? `${h.verticalSpeedMps.toFixed(3)} ${t("watch.unitMps", lang)}` : "—"}</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="t0-watch-card">
+          <div class="t0-watch-card-head">
+            <h3>${t("watch.terrainTitle", lang)}</h3>
+          </div>
+          <div
+            class="t0-watch-stacked-bar"
+            style="grid-template-columns: ${Math.max(0.5, ascentPct).toFixed(2)}fr ${Math.max(0.5, descentPct).toFixed(2)}fr ${Math.max(0.5, levelPct).toFixed(2)}fr ${Math.max(0.1, pausePct).toFixed(2)}fr;"
+          >
+            <div style="background: #f59e0b;" title="${t("watch.terrainAscent", lang)}"></div>
+            <div style="background: #0284c7;" title="${t("watch.terrainDescent", lang)}"></div>
+            <div style="background: #10b981;" title="${t("watch.terrainLevel", lang)}"></div>
+            <div style="background: var(--muted-foreground);" title="${t("watch.terrainPaused", lang)}"></div>
+          </div>
+          <div class="t0-watch-terrain-legend">
+            <div class="t0-watch-legend-item">
+              <span class="t0-watch-swatch" style="background: #f59e0b;"></span>
+              <span>${t("watch.terrainAscent", lang)}</span>
+              <span class="mono">${formatClockSec(h.ascentTimeSec)} (${ascentPct.toFixed(0)}${t("watch.unitPct", lang)})</span>
+            </div>
+            <div class="t0-watch-legend-item">
+              <span class="t0-watch-swatch" style="background: #0284c7;"></span>
+              <span>${t("watch.terrainDescent", lang)}</span>
+              <span class="mono">${formatClockSec(h.descentTimeSec)} (${descentPct.toFixed(0)}${t("watch.unitPct", lang)})</span>
+            </div>
+            <div class="t0-watch-legend-item">
+              <span class="t0-watch-swatch" style="background: #10b981;"></span>
+              <span>${t("watch.terrainLevel", lang)}</span>
+              <span class="mono">${formatClockSec(h.levelTimeSec)} (${levelPct.toFixed(0)}${t("watch.unitPct", lang)})</span>
+            </div>
+            <div class="t0-watch-legend-item">
+              <span class="t0-watch-swatch" style="background: var(--muted-foreground);"></span>
+              <span>${t("watch.terrainPaused", lang)}</span>
+              <span class="mono">${h.pauseTimeSec.toFixed(1)} ${t("watch.unitSec", lang)}</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    `;
+  }
+
+  #renderSynchronizedCharts(lang: string) {
+    const parsed = this.#parsed!;
+    const charts = this.#charts!;
+    const alignment = this.#alignment;
+    const dur = Math.max(1e-6, parsed.durationSec);
+
+    const bindScrubEvents = (
+      e: PointerEvent,
+      kind: "down" | "move" | "up" | "cancel",
+    ) => {
+      switch (kind) {
+        case "down":
+          this.#scrubbingChart = true;
+          (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+          this.#seekFromChartPointer(e);
+          break;
+        case "move":
+          if (
+            this.#scrubbingChart ||
+            (!this.#playing && e.buttons === 0 && e.pointerType === "mouse")
+          ) {
+            this.#seekFromChartPointer(e);
+          }
+          break;
+        case "up":
+        case "cancel":
+          this.#scrubbingChart = false;
+          break;
+      }
+    };
+
+    const vsZeroY = 136 + (196 - 136 - PAD_B) / 2;
+    const av = parsed.channelAvailability;
+    const hasPrimarySensor = av.hasHr || av.hasPower || av.hasTemperature;
+    const hasPressureSensor = av.hasAbsPressure || av.hasSeaLevelPressure;
+    const hasAnyOptionalSensor = hasPrimarySensor || hasPressureSensor;
+
+    return html`
+      <section class="t0-watch-charts-stack" aria-label="${t("watch.chartsTitle", lang)}">
+        ${alignment?.hidden
+          ? html`<div class="t0-watch-pill" data-tone="muted">${t("watch.raceHiddenNotice", lang)}</div>`
+          : null}
+
+        <!-- 1. Elevation & Vertical Speed -->
+        <article class="t0-watch-chart-card">
+          <div class="t0-watch-card-head">
+            <div>
+              <h3>${t("watch.chartElevationTitle", lang)}</h3>
+              <p class="t0-watch-card-sub">${t("watch.chartElevationSub", lang)}</p>
+            </div>
+            <div class="t0-watch-chart-legend">
+              <span class="t0-watch-chart-legend-item">
+                <span class="t0-watch-swatch" style="background: #0284c7;"></span>
+                <span>${t("watch.seriesBaroAlt", lang)}</span>
+              </span>
+              ${charts.gpsElevation
+                ? html`<span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #64748b;"></span>
+                    <span>${t("watch.seriesGpsAlt", lang)}</span>
+                  </span>`
+                : null}
+              <span class="t0-watch-chart-legend-item">
+                <span class="t0-watch-swatch" style="background: #10b981;"></span>
+                <span>${t("watch.seriesVspeed", lang)}</span>
+              </span>
+              ${(alignment?.markers.length ?? 0) > 0
+                ? html`<span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #f59e0b;"></span>
+                    <span>${t("watch.officialSplit", lang)}</span>
+                  </span>`
+                : null}
+            </div>
+          </div>
+
+          <div class="t0-watch-chart-svg-wrap">
+            <svg
+              class="t0-watch-chart-svg"
+              viewBox="0 0 ${CHART_W} ${CHART_H_ELEV}"
+              @pointerdown="${(e: PointerEvent) => bindScrubEvents(e, "down")}"
+              @pointermove="${(e: PointerEvent) => bindScrubEvents(e, "move")}"
+              @pointerup="${(e: PointerEvent) => bindScrubEvents(e, "up")}"
+              @pointercancel="${(e: PointerEvent) => bindScrubEvents(e, "cancel")}"
+            >
+              ${this.#renderChartGridAndCursor(
+                CHART_H_ELEV,
+                charts.elevationTicks,
+                charts.elevation.domain,
+                12,
+                70,
+                (v) => `${Math.round(v)}${t("watch.unitM", lang)}`,
+              )}
+              ${charts.elevation.areaPath
+                ? svg`<path d="${charts.elevation.areaPath}" fill="#0284c7" opacity="0.18" />`
+                : null}
+              ${charts.elevation.linePath
+                ? svg`<path d="${charts.elevation.linePath}" fill="none" stroke="#0284c7" stroke-width="2" />`
+                : null}
+              ${charts.gpsElevation?.linePath
+                ? svg`<path d="${charts.gpsElevation.linePath}" fill="none" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 3" />`
+                : null}
+              <line x1="${PAD_L}" y1="${vsZeroY}" x2="${CHART_W - PAD_R}" y2="${vsZeroY}" stroke="var(--border)" />
+              <text x="${PAD_L - 6}" y="${vsZeroY + 3}" text-anchor="end" font-size="9" fill="var(--muted-foreground)" class="mono">0</text>
+              ${charts.vspeedPos?.areaPath
+                ? svg`<path d="${charts.vspeedPos.areaPath}" fill="#10b981" opacity="0.35" />`
+                : null}
+              ${charts.vspeedNeg?.areaPath
+                ? svg`<path d="${charts.vspeedNeg.areaPath}" fill="#3b82f6" opacity="0.35" />`
+                : null}
+              ${charts.vspeedLine?.linePath
+                ? svg`<path d="${charts.vspeedLine.linePath}" fill="none" stroke="#0f766e" stroke-width="1.2" />`
+                : null}
+              ${this.#renderSplitOverlays(alignment?.markers ?? [], dur, 12, CHART_H_ELEV - PAD_B)}
+            </svg>
+          </div>
+        </article>
+
+        <!-- 2. Speed & Autolap pace -->
+        <article class="t0-watch-chart-card">
+          <div class="t0-watch-card-head">
+            <div>
+              <h3>${t("watch.chartSpeedTitle", lang)}</h3>
+              <p class="t0-watch-card-sub">${t("watch.chartSpeedSub", lang)}</p>
+            </div>
+            <div class="t0-watch-chart-legend">
+              <span class="t0-watch-chart-legend-item">
+                <span class="t0-watch-swatch" style="background: #059669;"></span>
+                <span>${t("watch.seriesSpeed", lang)} (${t("watch.unitKmh", lang)})</span>
+              </span>
+              ${charts.autolapStepsPath
+                ? html`<span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #d97706;"></span>
+                    <span>${t("watch.seriesAutolapAvg", lang)}</span>
+                  </span>`
+                : null}
+            </div>
+          </div>
+          <div class="t0-watch-chart-svg-wrap">
+            <svg
+              class="t0-watch-chart-svg"
+              viewBox="0 0 ${CHART_W} ${CHART_H}"
+              @pointerdown="${(e: PointerEvent) => bindScrubEvents(e, "down")}"
+              @pointermove="${(e: PointerEvent) => bindScrubEvents(e, "move")}"
+              @pointerup="${(e: PointerEvent) => bindScrubEvents(e, "up")}"
+              @pointercancel="${(e: PointerEvent) => bindScrubEvents(e, "cancel")}"
+            >
+              ${this.#renderChartGridAndCursor(
+                CHART_H,
+                charts.speedTicks,
+                charts.speed.domain,
+                PAD_T,
+                PAD_B,
+                (v) => `${v.toFixed(0)}`,
+              )}
+              ${charts.speed.areaPath
+                ? svg`<path d="${charts.speed.areaPath}" fill="#059669" opacity="0.16" />`
+                : null}
+              ${charts.speed.linePath
+                ? svg`<path d="${charts.speed.linePath}" fill="none" stroke="#059669" stroke-width="1.8" />`
+                : null}
+              ${charts.autolapStepsPath
+                ? svg`<path d="${charts.autolapStepsPath}" fill="none" stroke="#d97706" stroke-width="2" />`
+                : null}
+            </svg>
+          </div>
+        </article>
+
+        <!-- 3. Cadence & Cumulative Distance -->
+        <article class="t0-watch-chart-card">
+          <div class="t0-watch-card-head">
+            <div>
+              <h3>${t("watch.chartCadenceTitle", lang)}</h3>
+              <p class="t0-watch-card-sub">${t("watch.chartCadenceSub", lang)}</p>
+            </div>
+            <div class="t0-watch-chart-legend">
+              <span class="t0-watch-chart-legend-item">
+                <span class="t0-watch-swatch" style="background: #7c3aed;"></span>
+                <span>${t("watch.seriesCadence", lang)} (${t("watch.unitSpm", lang)})</span>
+              </span>
+              <span class="t0-watch-chart-legend-item">
+                <span class="t0-watch-swatch" style="background: #64748b;"></span>
+                <span>${t("watch.seriesDistance", lang)} (${t("watch.unitKm", lang)})</span>
+              </span>
+            </div>
+          </div>
+          <div class="t0-watch-chart-svg-wrap">
+            <svg
+              class="t0-watch-chart-svg"
+              viewBox="0 0 ${CHART_W} ${CHART_H}"
+              @pointerdown="${(e: PointerEvent) => bindScrubEvents(e, "down")}"
+              @pointermove="${(e: PointerEvent) => bindScrubEvents(e, "move")}"
+              @pointerup="${(e: PointerEvent) => bindScrubEvents(e, "up")}"
+              @pointercancel="${(e: PointerEvent) => bindScrubEvents(e, "cancel")}"
+            >
+              ${this.#renderChartGridAndCursor(
+                CHART_H,
+                charts.cadenceDistance.leftTicks,
+                charts.cadenceDistance.left.domain,
+                PAD_T,
+                PAD_B,
+                (v) => `${Math.round(v)}`,
+                charts.cadenceDistance.rightTicks,
+                charts.cadenceDistance.right?.domain,
+                (v) => `${v.toFixed(1)}${t("watch.unitKm", lang)}`,
+              )}
+              ${charts.cadenceDistance.left.areaPath
+                ? svg`<path d="${charts.cadenceDistance.left.areaPath}" fill="#7c3aed" opacity="0.14" />`
+                : null}
+              ${charts.cadenceDistance.left.linePath
+                ? svg`<path d="${charts.cadenceDistance.left.linePath}" fill="none" stroke="#7c3aed" stroke-width="1.6" />`
+                : null}
+              ${charts.cadenceDistance.right?.linePath
+                ? svg`<path d="${charts.cadenceDistance.right.linePath}" fill="none" stroke="#64748b" stroke-width="1.6" stroke-dasharray="5 3" />`
+                : null}
+            </svg>
+          </div>
+        </article>
+
+        <!-- 4. GNSS Reception Quality -->
+        ${charts.gnssErrors
+          ? html`
+            <article class="t0-watch-chart-card">
+              <div class="t0-watch-card-head">
+                <div>
+                  <h3>${t("watch.chartGnssTitle", lang)}</h3>
+                  <p class="t0-watch-card-sub">${t("watch.chartGnssSub", lang)}</p>
+                </div>
+                <div class="t0-watch-chart-legend">
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #ef4444;"></span>
+                    <span>${t("watch.seriesEhpe", lang)} (${t("watch.unitM", lang)})</span>
+                  </span>
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #f97316;"></span>
+                    <span>${t("watch.seriesEvpe", lang)} (${t("watch.unitM", lang)})</span>
+                  </span>
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #0ea5e9;"></span>
+                    <span>${t("watch.seriesSatellites", lang)}</span>
+                  </span>
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #10b981;"></span>
+                    <span>${t("watch.seriesSnr", lang)} (${t("watch.unitDbHz", lang)})</span>
+                  </span>
+                </div>
+              </div>
+              <div class="t0-watch-chart-svg-wrap">
+                <svg
+                  class="t0-watch-chart-svg"
+                  viewBox="0 0 ${CHART_W} ${CHART_H}"
+                  @pointerdown="${(e: PointerEvent) => bindScrubEvents(e, "down")}"
+                  @pointermove="${(e: PointerEvent) => bindScrubEvents(e, "move")}"
+                  @pointerup="${(e: PointerEvent) => bindScrubEvents(e, "up")}"
+                  @pointercancel="${(e: PointerEvent) => bindScrubEvents(e, "cancel")}"
+                >
+                  ${this.#renderChartGridAndCursor(
+                    CHART_H,
+                    charts.gnssErrors.errTicks,
+                    charts.gnssErrors.ehpe.domain,
+                    PAD_T,
+                    PAD_B,
+                    (v) => `${Math.round(v)}${t("watch.unitM", lang)}`,
+                    charts.gnssErrors.satTicks,
+                    charts.gnssErrors.snr.domain,
+                    (v) => `${Math.round(v)}`,
+                  )}
+                  <path d="${charts.gnssErrors.ehpe.linePath}" fill="none" stroke="#ef4444" stroke-width="1.5" />
+                  <path d="${charts.gnssErrors.evpe.linePath}" fill="none" stroke="#f97316" stroke-width="1.3" stroke-dasharray="3 2" />
+                  <path d="${charts.gnssErrors.satellites.linePath}" fill="none" stroke="#0ea5e9" stroke-width="1.6" />
+                  <path d="${charts.gnssErrors.snr.linePath}" fill="none" stroke="#10b981" stroke-width="1.5" />
+                </svg>
+              </div>
+            </article>
+          `
+          : null}
+
+        <!-- 5. Battery Telemetry -->
+        ${charts.battery
+          ? html`
+            <article class="t0-watch-chart-card">
+              <div class="t0-watch-card-head">
+                <div>
+                  <h3>${t("watch.chartBatteryTitle", lang)}</h3>
+                  <p class="t0-watch-card-sub">${t("watch.chartBatterySub", lang)}</p>
+                </div>
+                <div class="t0-watch-chart-legend">
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #10b981;"></span>
+                    <span>${t("watch.seriesBatteryCharge", lang)} (${t("watch.unitPct", lang)})</span>
+                  </span>
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #3b82f6;"></span>
+                    <span>${t("watch.seriesBatteryVoltage", lang)} (${t("watch.unitV", lang)})</span>
+                  </span>
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #a855f7;"></span>
+                    <span>${t("watch.seriesBatteryCurrent", lang)} (${t("watch.unitMa", lang)})</span>
+                  </span>
+                </div>
+              </div>
+              <div class="t0-watch-chart-svg-wrap">
+                <svg
+                  class="t0-watch-chart-svg"
+                  viewBox="0 0 ${CHART_W} ${CHART_H}"
+                  @pointerdown="${(e: PointerEvent) => bindScrubEvents(e, "down")}"
+                  @pointermove="${(e: PointerEvent) => bindScrubEvents(e, "move")}"
+                  @pointerup="${(e: PointerEvent) => bindScrubEvents(e, "up")}"
+                  @pointercancel="${(e: PointerEvent) => bindScrubEvents(e, "cancel")}"
+                >
+                  ${this.#renderChartGridAndCursor(
+                    CHART_H,
+                    charts.battery.pctTicks,
+                    charts.battery.charge.domain,
+                    PAD_T,
+                    PAD_B,
+                    (v) => `${v.toFixed(0)}${t("watch.unitPct", lang)}`,
+                    charts.battery.voltTicks,
+                    charts.battery.voltage.domain,
+                    (v) => `${v.toFixed(2)}${t("watch.unitV", lang)}`,
+                  )}
+                  <path d="${charts.battery.charge.areaPath}" fill="#10b981" opacity="0.14" />
+                  <path d="${charts.battery.charge.linePath}" fill="none" stroke="#10b981" stroke-width="1.8" />
+                  <path d="${charts.battery.voltage.linePath}" fill="none" stroke="#3b82f6" stroke-width="1.5" />
+                  <path d="${charts.battery.current.linePath}" fill="none" stroke="#a855f7" stroke-width="1.2" stroke-dasharray="3 2" opacity="0.8" />
+                </svg>
+              </div>
+            </article>
+          `
+          : null}
+
+        <!-- 6. Optional Sensor Channels (HR, Power, Temp, Pressure) -->
+        <article class="t0-watch-chart-card">
+          <div class="t0-watch-card-head">
+            <div>
+              <h3>${t("watch.chartSensorsTitle", lang)}</h3>
+              <p class="t0-watch-card-sub">${t("watch.chartSensorsSub", lang)}</p>
+            </div>
+            ${hasAnyOptionalSensor
+              ? html`<div class="t0-watch-chart-legend">
+                  ${av.hasHr
+                    ? html`<span class="t0-watch-chart-legend-item">
+                        <span class="t0-watch-swatch" style="background: #ef4444;"></span>
+                        <span>${t("watch.seriesHr", lang)} (${t("watch.unitBpm", lang)})</span>
+                      </span>`
+                    : null}
+                  ${av.hasPower
+                    ? html`<span class="t0-watch-chart-legend-item">
+                        <span class="t0-watch-swatch" style="background: #f59e0b;"></span>
+                        <span>${t("watch.seriesPower", lang)} (${t("watch.unitW", lang)})</span>
+                      </span>`
+                    : null}
+                  ${av.hasTemperature
+                    ? html`<span class="t0-watch-chart-legend-item">
+                        <span class="t0-watch-swatch" style="background: #06b6d4;"></span>
+                        <span>${t("watch.seriesTemp", lang)} (${t("watch.unitC", lang)})</span>
+                      </span>`
+                    : null}
+                  ${av.hasAbsPressure
+                    ? html`<span class="t0-watch-chart-legend-item">
+                        <span class="t0-watch-swatch" style="background: #6366f1;"></span>
+                        <span>${t("watch.seriesAbsPressure", lang)} (${t("watch.unitHpa", lang)})</span>
+                      </span>`
+                    : null}
+                  ${av.hasSeaLevelPressure
+                    ? html`<span class="t0-watch-chart-legend-item">
+                        <span class="t0-watch-swatch" style="background: #8b5cf6;"></span>
+                        <span>${t("watch.seriesSeaPressure", lang)} (${t("watch.unitHpa", lang)})</span>
+                      </span>`
+                    : null}
+                </div>`
+              : null}
+          </div>
+          <div class="t0-watch-matrix-grid">
+            ${(
+              [
+                { label: t("watch.seriesHr", lang), active: av.hasHr, unit: t("watch.unitBpm", lang) },
+                { label: t("watch.seriesPower", lang), active: av.hasPower, unit: t("watch.unitW", lang) },
+                { label: t("watch.seriesTemp", lang), active: av.hasTemperature, unit: t("watch.unitC", lang) },
+                { label: t("watch.seriesAbsPressure", lang), active: av.hasAbsPressure, unit: t("watch.unitHpa", lang) },
+                { label: t("watch.seriesSeaPressure", lang), active: av.hasSeaLevelPressure, unit: t("watch.unitHpa", lang) },
+              ] as const
+            ).map(
+              (s) => html`
+                <div class="t0-watch-matrix-cell" data-state="${s.active ? "on" : "off"}">
+                  <span class="t0-watch-matrix-key">${s.label} (${s.unit})</span>
+                  <span class="t0-watch-matrix-val">${s.active ? t("watch.sensorPresent", lang) : t("watch.sensorUnavailable", lang)}</span>
+                </div>
+              `,
+            )}
+          </div>
+          ${hasAnyOptionalSensor
+            ? html`
+              <div class="t0-watch-chart-svg-wrap">
+                <svg
+                  class="t0-watch-chart-svg"
+                  viewBox="0 0 ${CHART_W} ${CHART_H}"
+                  @pointerdown="${(e: PointerEvent) => bindScrubEvents(e, "down")}"
+                  @pointermove="${(e: PointerEvent) => bindScrubEvents(e, "move")}"
+                  @pointerup="${(e: PointerEvent) => bindScrubEvents(e, "up")}"
+                  @pointercancel="${(e: PointerEvent) => bindScrubEvents(e, "cancel")}"
+                >
+                  ${this.#renderChartGridAndCursor(
+                    CHART_H,
+                    hasPrimarySensor
+                      ? charts.sensors.primaryTicks
+                      : charts.sensors.pressTicks,
+                    hasPrimarySensor
+                      ? charts.sensors.primaryDomain
+                      : charts.sensors.pressDomain,
+                    PAD_T,
+                    PAD_B,
+                    (v) => `${Math.round(v)}`,
+                    hasPressureSensor ? charts.sensors.pressTicks : undefined,
+                    hasPressureSensor ? charts.sensors.pressDomain : undefined,
+                    hasPressureSensor
+                      ? (v) => `${Math.round(v)} ${t("watch.unitHpa", lang)}`
+                      : undefined,
+                    !hasPrimarySensor,
+                  )}
+                  ${charts.sensors.hr?.linePath
+                    ? svg`<path d="${charts.sensors.hr.linePath}" fill="none" stroke="#ef4444" stroke-width="1.8" />`
+                    : null}
+                  ${charts.sensors.power?.linePath
+                    ? svg`<path d="${charts.sensors.power.linePath}" fill="none" stroke="#f59e0b" stroke-width="1.6" />`
+                    : null}
+                  ${charts.sensors.temp?.linePath
+                    ? svg`<path d="${charts.sensors.temp.linePath}" fill="none" stroke="#06b6d4" stroke-width="1.5" />`
+                    : null}
+                  ${charts.sensors.absPressure?.linePath
+                    ? svg`<path d="${charts.sensors.absPressure.linePath}" fill="none" stroke="#6366f1" stroke-width="1.4" />`
+                    : null}
+                  ${charts.sensors.seaPressure?.linePath
+                    ? svg`<path d="${charts.sensors.seaPressure.linePath}" fill="none" stroke="#8b5cf6" stroke-width="1.4" stroke-dasharray="4 3" />`
+                    : null}
+                </svg>
+              </div>
+            `
+            : null}
+        </article>
+
+        <!-- 7. Recorded Events -->
+        <article class="t0-watch-chart-card">
+          <div class="t0-watch-card-head">
+            <div>
+              <h3>${t("watch.chartEventsTitle", lang)}</h3>
+              <p class="t0-watch-card-sub">${t("watch.chartEventsSub", lang)}</p>
+            </div>
+            <span class="t0-watch-pill mono">${parsed.samples.events.length}</span>
+          </div>
+          ${parsed.samples.events.length === 0
+            ? html`<p class="t0-watch-card-sub">${t("watch.noEvents", lang)}</p>`
+            : html`
+              <div class="t0-watch-events-list">
+                ${parsed.samples.events.map((ev) => {
+                  const active = Math.abs(ev.tSec - this.#currentSec) < 2;
+                  return html`
+                    <button
+                      type="button"
+                      class="t0-watch-event-btn"
+                      data-active="${active}"
+                      @click="${() => this.#seekTo(ev.tSec)}"
+                    >
+                      <span class="mono">${formatClockSec(ev.tSec)}</span>
+                      <span>${eventLabel(ev, lang)}</span>
+                    </button>
+                  `;
+                })}
+              </div>
+            `}
+        </article>
+      </section>
+    `;
+  }
+
+  #renderWindowsCard(lang: string) {
+    const parsed = this.#parsed!;
+    const filtered = filterWindowsByTab(parsed.windows, this.#windowTab);
+    const maxSpeed = Math.max(
+      1,
+      ...filtered.map((w) => w.speed.maxKmh ?? w.speed.avgKmh ?? 0),
+    );
+    const selectedWin =
+      this.#selectedWindowIdx !== null
+        ? parsed.windows.find((w) => w.index === this.#selectedWindowIdx) ?? null
+        : null;
+
+    const tabs: { id: WindowTab; label: string }[] = [
+      { id: "Autolap", label: t("watch.tabAutolap", lang) },
+      { id: "Lap", label: t("watch.tabLap", lang) },
+      { id: "Summary", label: t("watch.tabSummary", lang) },
+    ];
+
+    return html`
+      <article class="t0-watch-card">
+        <div class="t0-watch-card-head">
+          <div>
+            <h3>${t("watch.windowsTitle", lang)}</h3>
+            <p class="t0-watch-card-sub">${t("watch.windowsSub", lang)}</p>
+          </div>
+
+          <div class="t0-watch-seg-tabs" role="tablist">
+            ${tabs.map((tab) => html`
+              <button
+                type="button"
+                role="tab"
+                class="t0-watch-seg-tab"
+                aria-selected="${this.#windowTab === tab.id}"
+                @click="${() => {
+                  this.#windowTab = tab.id;
+                }}"
+              >
+                ${tab.label}
+              </button>
+            `)}
+          </div>
+        </div>
+
+        ${filtered.length === 0
+          ? html`<p class="t0-watch-card-sub">${t("watch.noWindows", lang)}</p>`
+          : html`
+            <div class="t0-watch-windows-bars">
+              ${filtered.map((w, idx) => {
+                const avg = w.speed.avgKmh ?? 0;
+                const min = w.speed.minKmh ?? avg;
+                const max = w.speed.maxKmh ?? avg;
+                const barH = Math.max(4, (avg / maxSpeed) * 100);
+                const wBottom = (min / maxSpeed) * 100;
+                const wTop = (max / maxSpeed) * 100;
+                return html`
+                  <button
+                    type="button"
+                    class="t0-watch-win-col"
+                    aria-pressed="${this.#selectedWindowIdx === w.index}"
+                    @click="${() => this.#selectWindow(w)}"
+                  >
+                    <div class="t0-watch-win-bar-area">
+                      <div
+                        class="t0-watch-win-bar"
+                        style="height: ${barH.toFixed(1)}%;"
+                      ></div>
+                      <div
+                        class="t0-watch-win-whisker"
+                        style="bottom: ${wBottom.toFixed(1)}%; height: ${Math.max(2, wTop - wBottom).toFixed(1)}%;"
+                      ></div>
+                    </div>
+                    <span class="mono" style="font-size: 0.72rem; font-weight: 650;">
+                      ${w.speed.avgKmh !== null ? `${w.speed.avgKmh.toFixed(1)}` : "—"}
+                    </span>
+                    <span class="t0-watch-kpi-label mono">
+                      ${windowTypeLabel(w.type, lang)} ${idx + 1}
+                    </span>
+                  </button>
+                `;
+              })}
+            </div>
+          `}
+
+        ${selectedWin
+          ? (() => {
+              const hasTriple = (tr: {
+                avg: number | null;
+                min: number | null;
+                max: number | null;
+              }) => tr.avg !== null || tr.min !== null || tr.max !== null;
+              const fmtTriple = (
+                tr: { avg: number | null; min: number | null; max: number | null },
+                digits = 1,
+                unit = "",
+              ) => {
+                const suffix = unit ? ` ${unit}` : "";
+                const avgTxt =
+                  tr.avg !== null ? `${tr.avg.toFixed(digits)}${suffix}` : "—";
+                const rangeTxt =
+                  tr.min !== null || tr.max !== null
+                    ? `${tr.min !== null ? tr.min.toFixed(digits) : "—"} / ${tr.max !== null ? tr.max.toFixed(digits) : "—"}`
+                    : "—";
+                return { avgTxt, rangeTxt };
+              };
+              const vsTxt = fmtTriple(
+                selectedWin.verticalSpeed,
+                2,
+                t("watch.unitMps", lang),
+              );
+              const winSport =
+                selectedWin.activityId !== null
+                  ? `${t(`watch.activityTypes.${activityTypeKey(selectedWin.activityId)}` as MessageKey, lang)} (${selectedWin.activityId})`
+                  : null;
+              return html`
+                <div class="t0-watch-win-detail">
+                  <div class="t0-watch-kpi-box">
+                    <span class="t0-watch-kpi-label">${t("watch.winSelected", lang)}</span>
+                    <span class="t0-watch-kpi-val">${windowTypeLabel(selectedWin.type, lang)}</span>
+                    <button
+                      type="button"
+                      class="t0-watch-rate-btn"
+                      @click="${() => {
+                        this.#selectedWindowIdx = null;
+                      }}"
+                    >${t("watch.winClearSelection", lang)}</button>
+                  </div>
+                  ${winSport
+                    ? html`<div class="t0-watch-kpi-box">
+                        <span class="t0-watch-kpi-label">${t("watch.winActivityId", lang)}</span>
+                        <span class="t0-watch-kpi-val">${winSport}</span>
+                      </div>`
+                    : null}
+                  <div class="t0-watch-kpi-box">
+                    <span class="t0-watch-kpi-label">${t("watch.winDuration", lang)}</span>
+                    <span class="t0-watch-kpi-val mono">${formatClockSec(selectedWin.durationSec)}</span>
+                    ${selectedWin.ascentTimeSec !== null || selectedWin.descentTimeSec !== null
+                      ? html`<span class="t0-watch-kpi-label mono">
+                          ${t("watch.winAscentTime", lang)} ${selectedWin.ascentTimeSec !== null ? formatClockSec(selectedWin.ascentTimeSec) : "—"} / ${t("watch.winDescentTime", lang)} ${selectedWin.descentTimeSec !== null ? formatClockSec(selectedWin.descentTimeSec) : "—"}
+                        </span>`
+                      : null}
+                  </div>
+                  <div class="t0-watch-kpi-box">
+                    <span class="t0-watch-kpi-label">${t("watch.winDistance", lang)}</span>
+                    <span class="t0-watch-kpi-val mono">${selectedWin.distanceM !== null ? `${Math.round(selectedWin.distanceM)} ${t("watch.unitM", lang)}` : "—"}</span>
+                    ${selectedWin.distanceMaxM !== null
+                      ? html`<span class="t0-watch-kpi-label mono">${t("watch.winDistanceMax", lang)} ${Math.round(selectedWin.distanceMaxM)} ${t("watch.unitM", lang)}</span>`
+                      : null}
+                  </div>
+                  <div class="t0-watch-kpi-box">
+                    <span class="t0-watch-kpi-label">${t("watch.winSpeedAvg", lang)}</span>
+                    <span class="t0-watch-kpi-val mono">${selectedWin.speed.avgKmh !== null ? `${selectedWin.speed.avgKmh.toFixed(1)} ${t("watch.unitKmh", lang)}` : "—"}</span>
+                    <span class="t0-watch-kpi-label mono">${selectedWin.speed.minKmh !== null && selectedWin.speed.maxKmh !== null
+                      ? `${selectedWin.speed.minKmh.toFixed(1)} / ${selectedWin.speed.maxKmh.toFixed(1)} ${t("watch.unitKmh", lang)}`
+                      : "—"}</span>
+                  </div>
+                  <div class="t0-watch-kpi-box">
+                    <span class="t0-watch-kpi-label">${t("watch.winAltRange", lang)}</span>
+                    <span class="t0-watch-kpi-val mono">${selectedWin.altitude.avg !== null ? `${Math.round(selectedWin.altitude.avg)} ${t("watch.unitM", lang)}` : "—"}</span>
+                    <span class="t0-watch-kpi-label mono">${selectedWin.altitude.min !== null && selectedWin.altitude.max !== null
+                      ? `${Math.round(selectedWin.altitude.min)} - ${Math.round(selectedWin.altitude.max)} ${t("watch.unitM", lang)}`
+                      : "—"}</span>
+                  </div>
+                  <div class="t0-watch-kpi-box">
+                    <span class="t0-watch-kpi-label">${t("watch.winAscent", lang)} / ${t("watch.winDescent", lang)}</span>
+                    <span class="t0-watch-kpi-val mono">+${selectedWin.ascentM !== null ? selectedWin.ascentM.toFixed(1) : "0"} / -${selectedWin.descentM !== null ? selectedWin.descentM.toFixed(1) : "0"} ${t("watch.unitM", lang)}</span>
+                    ${selectedWin.descentMaxM !== null
+                      ? html`<span class="t0-watch-kpi-label mono">${t("watch.winDescentMax", lang)} ${selectedWin.descentMaxM.toFixed(1)} ${t("watch.unitM", lang)}</span>`
+                      : null}
+                  </div>
+                  ${hasTriple(selectedWin.verticalSpeed)
+                    ? html`<div class="t0-watch-kpi-box">
+                        <span class="t0-watch-kpi-label">${t("watch.winVerticalSpeed", lang)}</span>
+                        <span class="t0-watch-kpi-val mono">${vsTxt.avgTxt}</span>
+                        <span class="t0-watch-kpi-label mono">${vsTxt.rangeTxt}</span>
+                      </div>`
+                    : null}
+                  <div class="t0-watch-kpi-box">
+                    <span class="t0-watch-kpi-label">${t("watch.winCadenceAvg", lang)}</span>
+                    <span class="t0-watch-kpi-val mono">${selectedWin.cadence.avgSpm !== null ? `${Math.round(selectedWin.cadence.avgSpm)} ${t("watch.unitSpm", lang)}` : "—"}</span>
+                    ${selectedWin.cadence.minSpm !== null || selectedWin.cadence.maxSpm !== null
+                      ? html`<span class="t0-watch-kpi-label mono">${selectedWin.cadence.minSpm !== null ? Math.round(selectedWin.cadence.minSpm) : "—"} / ${selectedWin.cadence.maxSpm !== null ? Math.round(selectedWin.cadence.maxSpm) : "—"} ${t("watch.unitSpm", lang)}</span>`
+                      : null}
+                  </div>
+                  <div class="t0-watch-kpi-box">
+                    <span class="t0-watch-kpi-label">${t("watch.winEnergy", lang)} / ${t("watch.winRecovery", lang)}</span>
+                    <span class="t0-watch-kpi-val mono">${selectedWin.energyKj !== null ? `${selectedWin.energyKj.toFixed(0)} ${t("watch.unitKj", lang)}` : "—"} / ${formatRecoveryTime(selectedWin.recoveryTimeSec)}</span>
+                  </div>
+                  ${selectedWin.hr.avgBpm !== null || selectedWin.hr.minBpm !== null || selectedWin.hr.maxBpm !== null
+                    ? html`<div class="t0-watch-kpi-box">
+                        <span class="t0-watch-kpi-label">${t("watch.winHr", lang)}</span>
+                        <span class="t0-watch-kpi-val mono">${selectedWin.hr.avgBpm !== null ? `${Math.round(selectedWin.hr.avgBpm)} ${t("watch.unitBpm", lang)}` : "—"}</span>
+                        <span class="t0-watch-kpi-label mono">${selectedWin.hr.minBpm !== null ? Math.round(selectedWin.hr.minBpm) : "—"} / ${selectedWin.hr.maxBpm !== null ? Math.round(selectedWin.hr.maxBpm) : "—"}</span>
+                      </div>`
+                    : null}
+                  ${hasTriple(selectedWin.power)
+                    ? (() => {
+                        const pt = fmtTriple(selectedWin.power, 0, t("watch.unitW", lang));
+                        return html`<div class="t0-watch-kpi-box">
+                          <span class="t0-watch-kpi-label">${t("watch.winPower", lang)}</span>
+                          <span class="t0-watch-kpi-val mono">${pt.avgTxt}</span>
+                          <span class="t0-watch-kpi-label mono">${pt.rangeTxt}</span>
+                        </div>`;
+                      })()
+                    : null}
+                  ${hasTriple(selectedWin.temperature)
+                    ? (() => {
+                        const tt = fmtTriple(selectedWin.temperature, 1, t("watch.unitC", lang));
+                        return html`<div class="t0-watch-kpi-box">
+                          <span class="t0-watch-kpi-label">${t("watch.winTemperature", lang)}</span>
+                          <span class="t0-watch-kpi-val mono">${tt.avgTxt}</span>
+                          <span class="t0-watch-kpi-label mono">${tt.rangeTxt}</span>
+                        </div>`;
+                      })()
+                    : null}
+                  ${hasTriple(selectedWin.downhillGrade)
+                    ? (() => {
+                        const gt = fmtTriple(selectedWin.downhillGrade, 1, t("watch.unitPct", lang));
+                        return html`<div class="t0-watch-kpi-box">
+                          <span class="t0-watch-kpi-label">${t("watch.winDownhillGrade", lang)}</span>
+                          <span class="t0-watch-kpi-val mono">${gt.avgTxt}</span>
+                          <span class="t0-watch-kpi-label mono">${gt.rangeTxt}</span>
+                        </div>`;
+                      })()
+                    : null}
+                  ${hasTriple(selectedWin.strokeRate)
+                    ? (() => {
+                        const st = fmtTriple(selectedWin.strokeRate, 1);
+                        return html`<div class="t0-watch-kpi-box">
+                          <span class="t0-watch-kpi-label">${t("watch.winStrokeRate", lang)}</span>
+                          <span class="t0-watch-kpi-val mono">${st.avgTxt}</span>
+                          <span class="t0-watch-kpi-label mono">${st.rangeTxt}</span>
+                        </div>`;
+                      })()
+                    : null}
+                  ${hasTriple(selectedWin.strokes)
+                    ? (() => {
+                        const sk = fmtTriple(selectedWin.strokes, 0);
+                        return html`<div class="t0-watch-kpi-box">
+                          <span class="t0-watch-kpi-label">${t("watch.winStrokes", lang)}</span>
+                          <span class="t0-watch-kpi-val mono">${sk.avgTxt}</span>
+                          <span class="t0-watch-kpi-label mono">${sk.rangeTxt}</span>
+                        </div>`;
+                      })()
+                    : null}
+                  ${hasTriple(selectedWin.swolf)
+                    ? (() => {
+                        const sw = fmtTriple(selectedWin.swolf, 0);
+                        return html`<div class="t0-watch-kpi-box">
+                          <span class="t0-watch-kpi-label">${t("watch.winSwolf", lang)}</span>
+                          <span class="t0-watch-kpi-val mono">${sw.avgTxt}</span>
+                          <span class="t0-watch-kpi-label mono">${sw.rangeTxt}</span>
+                        </div>`;
+                      })()
+                    : null}
+                  ${selectedWin.swimStyle !== null
+                    ? html`<div class="t0-watch-kpi-box">
+                        <span class="t0-watch-kpi-label">${t("watch.winSwimStyle", lang)}</span>
+                        <span class="t0-watch-kpi-val mono">${selectedWin.swimStyle}</span>
+                      </div>`
+                    : null}
+                </div>
+              `;
+            })()
+          : null}
+      </article>
+    `;
+  }
+
+  #renderZonesAndSpeedHistogram(lang: string) {
+    const parsed = this.#parsed!;
+    const h = parsed.header;
+    const maxPct = Math.max(1, ...parsed.speedHistogram.map((b) => b.pct));
+    const maxHrDur = Math.max(1, ...h.hrZones.map((z) => z.durationSec));
+    const hasHrDuration = h.hrZones.some((z) => z.durationSec > 0);
+    const maxSpeedDur = Math.max(1, ...h.speedZones.map((z) => z.durationSec));
+    const hasSpeedDuration = h.speedZones.some((z) => z.durationSec > 0);
+    const maxPowerDur = Math.max(1, ...h.powerZones.map((z) => z.durationSec));
+    const hasPowerDuration = h.powerZones.some((z) => z.durationSec > 0);
+
+    return html`
+      <div class="t0-watch-analytics-grid">
+        <article class="t0-watch-card">
+          <div class="t0-watch-card-head">
+            <div>
+              <h3>${t("watch.speedHistTitle", lang)}</h3>
+              <p class="t0-watch-card-sub">${t("watch.speedHistSub", lang)}</p>
+            </div>
+          </div>
+          <div class="t0-watch-hist-rows">
+            ${parsed.speedHistogram.map((bin) => html`
+              <div class="t0-watch-hist-row">
+                <span class="mono">${speedBucketLabel(bin.key, lang)}</span>
+                <div class="t0-watch-hist-track">
+                  <div
+                    class="t0-watch-hist-fill"
+                    style="width: ${((bin.pct / maxPct) * 100).toFixed(1)}%;"
+                  ></div>
+                </div>
+                <span class="mono" style="text-align: right;">${formatClockSec(bin.durationSec)} (${bin.pct.toFixed(0)}${t("watch.unitPct", lang)})</span>
+              </div>
+            `)}
+          </div>
+        </article>
+
+        <article class="t0-watch-card">
+          <div class="t0-watch-card-head">
+            <div>
+              <h3>${t("watch.hrZonesTitle", lang)}</h3>
+              <p class="t0-watch-card-sub">${t("watch.hrZonesSub", lang)}</p>
+            </div>
+            ${!hasHrDuration
+              ? html`<span class="t0-watch-pill" data-tone="muted">${t("watch.zonesNoTimeRecorded", lang)}</span>`
+              : null}
+          </div>
+
+          <div class="t0-watch-zone-rows">
+            ${h.hrZones.map((z) => {
+              const rangeText =
+                z.lowerLimitBpm !== null && z.upperLimitBpm !== null
+                  ? `${Math.round(z.lowerLimitBpm)}-${Math.round(z.upperLimitBpm)} ${t("watch.unitBpm", lang)}`
+                  : z.lowerLimitBpm !== null
+                  ? `${Math.round(z.lowerLimitBpm)}+ ${t("watch.unitBpm", lang)}`
+                  : z.upperLimitBpm !== null
+                  ? `< ${Math.round(z.upperLimitBpm)} ${t("watch.unitBpm", lang)}`
+                  : "—";
+              return html`
+                <div class="t0-watch-zone-row">
+                  <span>${t("watch.zoneLabel", lang, { n: z.zone })}</span>
+                  <span class="mono" style="color: var(--muted-foreground);">${rangeText}</span>
+                  <div class="t0-watch-hist-track">
+                    <div
+                      class="t0-watch-hist-fill"
+                      style="width: ${(hasHrDuration ? (z.durationSec / maxHrDur) * 100 : 0).toFixed(1)}%; background: #ef4444;"
+                    ></div>
+                  </div>
+                  <span class="mono" style="text-align: right;">${formatClockSec(z.durationSec)}</span>
+                </div>
+              `;
+            })}
+          </div>
+        </article>
+
+        <article class="t0-watch-card">
+          <div class="t0-watch-card-head">
+            <h3>${t("watch.speedZonesTitle", lang)}</h3>
+            ${!hasSpeedDuration
+              ? html`<span class="t0-watch-pill" data-tone="muted">${t("watch.zonesNoTimeRecorded", lang)}</span>`
+              : null}
+          </div>
+          <div class="t0-watch-zone-rows">
+            ${h.speedZones.map((z, idx) => {
+              const upperKmh =
+                idx < h.speedZones.length - 1
+                  ? h.speedZones[idx + 1].lowerLimitKmh
+                  : null;
+              const rangeText =
+                z.lowerLimitKmh !== null && upperKmh !== null
+                  ? `${z.lowerLimitKmh.toFixed(1)}-${upperKmh.toFixed(1)} ${t("watch.unitKmh", lang)}`
+                  : z.lowerLimitKmh !== null
+                  ? `${z.lowerLimitKmh.toFixed(1)}+ ${t("watch.unitKmh", lang)}`
+                  : upperKmh !== null
+                  ? `< ${upperKmh.toFixed(1)} ${t("watch.unitKmh", lang)}`
+                  : "—";
+              return html`
+                <div class="t0-watch-zone-row">
+                  <span>${t("watch.zoneLabel", lang, { n: z.zone })}</span>
+                  <span class="mono" style="color: var(--muted-foreground);">${rangeText}</span>
+                  <div class="t0-watch-hist-track">
+                    <div
+                      class="t0-watch-hist-fill"
+                      style="width: ${(hasSpeedDuration ? (z.durationSec / maxSpeedDur) * 100 : 0).toFixed(1)}%; background: #059669;"
+                    ></div>
+                  </div>
+                  <span class="mono" style="text-align: right;">${formatClockSec(z.durationSec)}</span>
+                </div>
+              `;
+            })}
+          </div>
+        </article>
+
+        <article class="t0-watch-card">
+          <div class="t0-watch-card-head">
+            <h3>${t("watch.powerZonesTitle", lang)}</h3>
+            ${!hasPowerDuration
+              ? html`<span class="t0-watch-pill" data-tone="muted">${t("watch.zonesNoTimeRecorded", lang)}</span>`
+              : null}
+          </div>
+          <div class="t0-watch-zone-rows">
+            ${h.powerZones.map((z, idx) => {
+              const upperW =
+                idx < h.powerZones.length - 1
+                  ? h.powerZones[idx + 1].lowerLimitW
+                  : null;
+              const rangeText =
+                z.lowerLimitW !== null && upperW !== null
+                  ? `${Math.round(z.lowerLimitW)}-${Math.round(upperW)} ${t("watch.unitW", lang)}`
+                  : z.lowerLimitW !== null
+                  ? `${Math.round(z.lowerLimitW)}+ ${t("watch.unitW", lang)}`
+                  : upperW !== null
+                  ? `< ${Math.round(upperW)} ${t("watch.unitW", lang)}`
+                  : "—";
+              return html`
+                <div class="t0-watch-zone-row">
+                  <span>${t("watch.zoneLabel", lang, { n: z.zone })}</span>
+                  <span class="mono" style="color: var(--muted-foreground);">${rangeText}</span>
+                  <div class="t0-watch-hist-track">
+                    <div
+                      class="t0-watch-hist-fill"
+                      style="width: ${(hasPowerDuration ? (z.durationSec / maxPowerDur) * 100 : 0).toFixed(1)}%; background: #f59e0b;"
+                    ></div>
+                  </div>
+                  <span class="mono" style="text-align: right;">${formatClockSec(z.durationSec)}</span>
+                </div>
+              `;
+            })}
+          </div>
+        </article>
+      </div>
+    `;
+  }
+
+  #renderPhysiologyAndDevice(lang: string) {
+    const parsed = this.#parsed!;
+    const h = parsed.header;
+    const d = parsed.device;
+    const ptePct =
+      h.peakTrainingEffect !== null
+        ? Math.max(0, Math.min(100, (h.peakTrainingEffect / 5) * 100))
+        : 0;
+    const healthPct =
+      d.batteryHealthPct !== null
+        ? Math.max(0, Math.min(100, d.batteryHealthPct))
+        : 0;
+
+    return html`
+      <div class="t0-watch-analytics-grid">
+        <article class="t0-watch-card">
+          <div class="t0-watch-card-head">
+            <h3>${t("watch.physiologyTitle", lang)}</h3>
+          </div>
+          <div class="t0-watch-kpi-grid">
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.energy", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${h.energyKj !== null ? `${h.energyKj.toFixed(1)} ${t("watch.unitKj", lang)}` : "—"}</span>
+              <span class="t0-watch-kpi-label mono">${h.energyKcal !== null ? `${Math.round(h.energyKcal)} ${t("watch.unitKcal", lang)}` : "—"}</span>
+            </div>
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.trainingLoadPeak", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${h.trainingLoadPeak !== null ? h.trainingLoadPeak.toFixed(1) : "—"}</span>
+              <div class="t0-watch-bar-track">
+                <div class="t0-watch-bar-fill" style="width: ${Math.min(100, (h.trainingLoadPeak ?? 0)).toFixed(1)}%;"></div>
+              </div>
+            </div>
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.peakTrainingEffect", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${h.peakTrainingEffect !== null ? `${h.peakTrainingEffect.toFixed(1)} / 5.0` : "—"}</span>
+              <div class="t0-watch-bar-track">
+                <div class="t0-watch-bar-fill" style="width: ${ptePct.toFixed(1)}%; background: #10b981;"></div>
+              </div>
+            </div>
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.epoc", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${h.epoc !== null ? h.epoc.toFixed(1) : "—"}</span>
+            </div>
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.recoveryTime", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${formatRecoveryTime(h.recoveryTimeSec)}</span>
+            </div>
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.personalMaxHr", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${h.personalMaxHrBpm !== null ? `${Math.round(h.personalMaxHrBpm)} ${t("watch.unitBpm", lang)}` : "—"}</span>
+            </div>
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.maxVo2", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${h.maxVo2 !== null ? h.maxVo2 : t("watch.notAvailable", lang)}</span>
+            </div>
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.fitnessAge", lang)}</span>
+              <span class="t0-watch-kpi-val">${h.fitnessAge !== null ? h.fitnessAge : t("watch.notAvailable", lang)}</span>
+              <span class="t0-watch-kpi-label">${fitnessClassLabel(h.fitnessAgeClassification, lang)}</span>
+            </div>
+            <div class="t0-watch-kpi-box">
+              <span class="t0-watch-kpi-label">${t("watch.stepCount", lang)}</span>
+              <span class="t0-watch-kpi-val mono">${h.stepCount !== null ? h.stepCount : "—"}</span>
+              <span class="t0-watch-kpi-label mono">${t("watch.stepCountSupervised", lang)}: ${h.stepCountSupervised ?? "—"}</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="t0-watch-card">
+          <div class="t0-watch-card-head">
+            <h3>${t("watch.deviceTitle", lang)}</h3>
+          </div>
+          <div class="t0-watch-kpi-box">
+            <span class="t0-watch-kpi-label">${t("watch.batteryHealth", lang)}</span>
+            <span class="t0-watch-kpi-val mono">${d.batteryHealthPct !== null ? `${d.batteryHealthPct.toFixed(1)}${t("watch.unitPct", lang)}` : "—"}</span>
+            <div class="t0-watch-bar-track">
+              <div class="t0-watch-bar-fill" style="width: ${healthPct.toFixed(1)}%; background: #10b981;"></div>
+            </div>
+            <span class="t0-watch-kpi-label mono">
+              ${t("watch.batteryFullCap", lang)} ${d.batteryFullCapacity ?? "—"} / ${t("watch.batteryDesignCap", lang)} ${d.batteryDesignCapacity ?? "—"}
+            </span>
+          </div>
+          <div class="t0-watch-matrix-grid">
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.device", lang)}</span>
+              <span class="t0-watch-matrix-val">${d.name ?? "—"}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.serialNumber", lang)}</span>
+              <span class="t0-watch-matrix-val mono">${d.serialNumber ?? "—"}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.hardware", lang)}</span>
+              <span class="t0-watch-matrix-val mono">${d.hw ?? "—"}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.software", lang)}</span>
+              <span class="t0-watch-matrix-val mono">${d.sw ?? "—"}</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    `;
+  }
+
+  #renderSettingsTargetsAndAuxiliary(lang: string) {
+    const h = this.#parsed!.header;
+    const s = h.settings;
+    const tgt = h.targets;
+    const dh = h.downhill;
+    const pool = h.pool;
+    const activityName = t(
+      `watch.activityTypes.${h.activityTypeKey}` as MessageKey,
+      lang,
+    );
+
+    const dhActive =
+      (dh.count ?? 0) > 0 || (dh.distanceM ?? 0) > 0 || (dh.descentM ?? 0) > 0;
+    const poolActive = (pool.lengths ?? 0) > 0;
+
+    return html`
+      <div class="t0-watch-analytics-grid">
+        <article class="t0-watch-card">
+          <div class="t0-watch-card-head">
+            <h3>${t("watch.settingsTitle", lang)}</h3>
+          </div>
+          <div class="t0-watch-matrix-grid">
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.settingAltiBaro", lang)}</span>
+              <span class="t0-watch-matrix-val">${altiBaroProfileLabel(s.altiBaroProfile, lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.settingNavSystems", lang)}</span>
+              <span class="t0-watch-matrix-val">${navSystemsLabel(s.enabledNavigationSystems, lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell" data-state="${s.autoLap.enabled ? "on" : "off"}">
+              <span class="t0-watch-matrix-key">${t("watch.settingAutoLap", lang)}</span>
+              <span class="t0-watch-matrix-val mono">${s.autoLap.enabled
+                ? `${t("watch.enabled", lang)} (${s.autoLap.distanceM !== null ? `${s.autoLap.distanceM}${t("watch.unitM", lang)}` : s.autoLap.durationSec !== null ? `${s.autoLap.durationSec}${t("watch.unitSec", lang)}` : ""})`
+                : t("watch.disabled", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell" data-state="${s.autoPauseEnabled ? "on" : "off"}">
+              <span class="t0-watch-matrix-key">${t("watch.settingAutoPause", lang)}</span>
+              <span class="t0-watch-matrix-val">${s.autoPauseEnabled ? t("watch.enabled", lang) : t("watch.disabled", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell" data-state="${s.fusedAltiUsed ? "on" : "off"}">
+              <span class="t0-watch-matrix-key">${t("watch.settingFusedAlti", lang)}</span>
+              <span class="t0-watch-matrix-val">${s.fusedAltiUsed ? t("watch.enabled", lang) : t("watch.disabled", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell" data-state="${s.hrUsed ? "on" : "off"}">
+              <span class="t0-watch-matrix-key">${t("watch.settingHrUsed", lang)}</span>
+              <span class="t0-watch-matrix-val">${s.hrUsed ? t("watch.enabled", lang) : t("watch.disabled", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell" data-state="${s.bikePodUsed ? "on" : "off"}">
+              <span class="t0-watch-matrix-key">${t("watch.settingBikePod", lang)}</span>
+              <span class="t0-watch-matrix-val">${s.bikePodUsed ? t("watch.enabled", lang) : t("watch.disabled", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell" data-state="${s.footPodUsed ? "on" : "off"}">
+              <span class="t0-watch-matrix-key">${t("watch.settingFootPod", lang)}</span>
+              <span class="t0-watch-matrix-val">${s.footPodUsed ? t("watch.enabled", lang) : t("watch.disabled", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell" data-state="${s.footPodAutoCalib.used ? "on" : "off"}">
+              <span class="t0-watch-matrix-key">${t("watch.settingFootCalib", lang)}</span>
+              <span class="t0-watch-matrix-val mono">${s.footPodAutoCalib.used ? t("watch.enabled", lang) : t("watch.disabled", lang)} (${t("watch.coeff", lang)} ${s.footPodAutoCalib.coeff ?? "—"})</span>
+            </div>
+            <div class="t0-watch-matrix-cell" data-state="${s.powerPodUsed ? "on" : "off"}">
+              <span class="t0-watch-matrix-key">${t("watch.settingPowerPod", lang)}</span>
+              <span class="t0-watch-matrix-val">${s.powerPodUsed ? t("watch.enabled", lang) : t("watch.disabled", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.settingSgeeEpo", lang)}</span>
+              <span class="t0-watch-matrix-val mono">${formatDateTimeReadable(s.sgeeEpoTimestamp, lang)}</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="t0-watch-card">
+          <div class="t0-watch-card-head">
+            <h3>${t("watch.metadataTitle", lang)}</h3>
+          </div>
+          <div class="t0-watch-matrix-grid">
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.activityType", lang)}</span>
+              <span class="t0-watch-matrix-val">${activityName} (${h.activityType ?? "—"})</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.activityLabel", lang)}</span>
+              <span class="t0-watch-matrix-val">${h.activity ?? t("watch.none", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.moveType", lang)}</span>
+              <span class="t0-watch-matrix-val">${h.moveType ?? t("watch.none", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.supervised", lang)}</span>
+              <span class="t0-watch-matrix-val">${h.isSupervised ? t("watch.yes", lang) : t("watch.no", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.deviceLocation", lang)}</span>
+              <span class="t0-watch-matrix-val">${deviceLocationLabel(h.deviceLocation, lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.feeling", lang)}</span>
+              <span class="t0-watch-matrix-val">${h.feeling ?? t("watch.none", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.notes", lang)}</span>
+              <span class="t0-watch-matrix-val">${h.notes || t("watch.none", lang)}</span>
+            </div>
+          </div>
+
+          <div class="t0-watch-card-head" style="margin-top: 0.25rem;">
+            <h3>${t("watch.targetsTitle", lang)}</h3>
+          </div>
+          <div class="t0-watch-matrix-grid">
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.targetDistance", lang)}</span>
+              <span class="t0-watch-matrix-val mono">${tgt.distanceM !== null ? `${tgt.distanceM} ${t("watch.unitM", lang)}` : t("watch.none", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.targetDuration", lang)}</span>
+              <span class="t0-watch-matrix-val mono">${tgt.durationSec !== null ? formatClockSec(tgt.durationSec) : t("watch.none", lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.targetHrZone", lang)}</span>
+              <span class="t0-watch-matrix-val">${targetZoneLabel(tgt.heartRateZone, lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.targetPowerZone", lang)}</span>
+              <span class="t0-watch-matrix-val">${targetZoneLabel(tgt.powerZone, lang)}</span>
+            </div>
+            <div class="t0-watch-matrix-cell">
+              <span class="t0-watch-matrix-key">${t("watch.targetSpeedZone", lang)}</span>
+              <span class="t0-watch-matrix-val">${targetZoneLabel(tgt.speedZone, lang)}</span>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- Auxiliary Alpine Downhill & Pool Disciplines -->
+      <article class="t0-watch-card">
+        <div class="t0-watch-card-head">
+          <h3>${t("watch.auxiliaryTitle", lang)}</h3>
+          ${!dhActive && !poolActive
+            ? html`<span class="t0-watch-pill" data-tone="muted">${t("watch.disciplineInactive", lang)}</span>`
+            : null}
+        </div>
+        <div class="t0-watch-matrix-grid">
+          <div class="t0-watch-matrix-cell" data-state="${dhActive ? "on" : "off"}">
+            <span class="t0-watch-matrix-key">${t("watch.downhillTitle", lang)} (${t("watch.downhillCount", lang)})</span>
+            <span class="t0-watch-matrix-val mono">${dh.count ?? 0}</span>
+          </div>
+          <div class="t0-watch-matrix-cell" data-state="${dhActive ? "on" : "off"}">
+            <span class="t0-watch-matrix-key">${t("watch.downhillDescent", lang)}</span>
+            <span class="t0-watch-matrix-val mono">${dh.descentM !== null ? `${dh.descentM} ${t("watch.unitM", lang)}` : "—"}</span>
+          </div>
+          <div class="t0-watch-matrix-cell" data-state="${dhActive ? "on" : "off"}">
+            <span class="t0-watch-matrix-key">${t("watch.downhillDistance", lang)}</span>
+            <span class="t0-watch-matrix-val mono">${dh.distanceM !== null ? `${dh.distanceM} ${t("watch.unitM", lang)}` : "—"}</span>
+          </div>
+          <div class="t0-watch-matrix-cell" data-state="${dhActive ? "on" : "off"}">
+            <span class="t0-watch-matrix-key">${t("watch.downhillDuration", lang)}</span>
+            <span class="t0-watch-matrix-val mono">${dh.durationSec !== null ? formatClockSec(dh.durationSec) : "—"}</span>
+          </div>
+          <div class="t0-watch-matrix-cell" data-state="${dhActive ? "on" : "off"}">
+            <span class="t0-watch-matrix-key">${t("watch.downhillGrade", lang)}</span>
+            <span class="t0-watch-matrix-val mono">${dh.gradeAvg !== null || dh.gradeMax !== null ? `${dh.gradeAvg ?? "—"} / ${dh.gradeMax ?? "—"}` : "—"}</span>
+          </div>
+          <div class="t0-watch-matrix-cell" data-state="${dhActive ? "on" : "off"}">
+            <span class="t0-watch-matrix-key">${t("watch.downhillMaxDescent", lang)}</span>
+            <span class="t0-watch-matrix-val mono">${dh.maxDescentM !== null ? `${dh.maxDescentM} ${t("watch.unitM", lang)}` : "—"}</span>
+          </div>
+          <div class="t0-watch-matrix-cell" data-state="${dhActive ? "on" : "off"}">
+            <span class="t0-watch-matrix-key">${t("watch.downhillMaxLength", lang)}</span>
+            <span class="t0-watch-matrix-val mono">${dh.maxLengthM !== null ? `${dh.maxLengthM} ${t("watch.unitM", lang)}` : "—"}</span>
+          </div>
+          <div class="t0-watch-matrix-cell" data-state="${dhActive ? "on" : "off"}">
+            <span class="t0-watch-matrix-key">${t("watch.downhillSpeed", lang)}</span>
+            <span class="t0-watch-matrix-val mono">${dh.speedAvgKmh !== null || dh.speedMaxKmh !== null
+              ? `${dh.speedAvgKmh?.toFixed(1) ?? "—"} / ${dh.speedMaxKmh?.toFixed(1) ?? "—"} ${t("watch.unitKmh", lang)}`
+              : "—"}</span>
+          </div>
+          <div class="t0-watch-matrix-cell" data-state="${poolActive ? "on" : "off"}">
+            <span class="t0-watch-matrix-key">${t("watch.poolTitle", lang)} (${t("watch.poolLength", lang)})</span>
+            <span class="t0-watch-matrix-val mono">${pool.lengthM !== null ? `${pool.lengthM} ${t("watch.unitM", lang)}` : "—"}</span>
+          </div>
+          <div class="t0-watch-matrix-cell" data-state="${poolActive ? "on" : "off"}">
+            <span class="t0-watch-matrix-key">${t("watch.poolLengths", lang)}</span>
+            <span class="t0-watch-matrix-val mono">${pool.lengths ?? 0}</span>
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  override render() {
+    const ath = this.#athlete;
+    const lang = this.context?.lang || this.#lang;
+    const athleteName = ath ? `${ath.gn} ${ath.fn}`.trim() : "";
+    const parsed = this.#parsed;
+    const record = this.#record;
+    const sampled = parsed ? sampleAtTime(parsed, this.#currentSec) : null;
+    const activityLabel = parsed
+      ? t(`watch.activityTypes.${parsed.header.activityTypeKey}` as MessageKey, lang)
+      : "";
+
+    return html`
+      <dialog
+        class="t0-dialog t0-watch-sheet ${this.#isFullscreen ? "t0-watch-sheet-fullscreen" : ""}"
+        aria-label="${athleteName
+          ? `${athleteName} — ${t("watch.sheetTitle", lang)}`
+          : t("watch.sheetTitle", lang)}"
+        @click="${this.#handleBackdropClick}"
+        @cancel="${() => {
+          this.#stopPlayback();
+          this.#exitNativeFullscreenSafely();
+        }}"
+        @close="${() => {
+          this.#stopPlayback();
+          this.#exitNativeFullscreenSafely();
+          this.dispatchEvent(
+            new CustomEvent("t0-close-watch-sheet", {
+              bubbles: true,
+              composed: true,
+            }),
+          );
+        }}"
+      >
+        <div class="t0-watch-sheet-inner">
+          <header class="t0-watch-sheet-header">
+            <div class="t0-watch-sheet-title-wrap">
+              <div class="t0-watch-sheet-title-row">
+                <h2>
+                  ${ath
+                    ? html`${ath.gn} <span class="font-bold">${ath.fn}</span>`
+                    : t("watch.sheetTitle", lang)}
+                </h2>
+                ${ath?.bib
+                  ? html`<span class="t0-bib-badge mono">${ath.bib}</span>`
+                  : null}
+              </div>
+              <div class="t0-watch-sheet-subrow">
+                <span>${t("watch.sheetTitle", lang)}</span>
+                ${parsed
+                  ? html`
+                    <span class="t0-watch-pill" data-tone="active">${activityLabel}</span>
+                    <span class="t0-watch-pill">${parsed.device.name ?? "—"}</span>
+                    <span class="t0-watch-pill mono">${formatDateTimeReadable(parsed.header.dateTime, lang)}</span>
+                    ${record
+                      ? html`<span class="t0-watch-pill mono">${record.fileName}</span>`
+                      : null}
+                  `
+                  : null}
+              </div>
+            </div>
+
+            <div class="t0-watch-header-controls">
+              ${parsed
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-watch-icon-btn"
+                    data-active="${this.#replaceOpen}"
+                    @click="${() => {
+                      this.#replaceOpen = !this.#replaceOpen;
+                    }}"
+                  >
+                    ${t0Icon("pencil")}
+                    <span>${t("watch.replaceLog", lang)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="t0-watch-icon-btn"
+                    data-danger="true"
+                    aria-label="${t("watch.removeLog", lang)}"
+                    @click="${() => void this.#removeLog()}"
+                  >
+                    ${t0Icon("trash")}
+                  </button>
+                `
+                : null}
+              <button
+                type="button"
+                class="t0-watch-icon-btn"
+                aria-label="${this.#isFullscreen
+                  ? t("watch.fullscreenExit", lang)
+                  : t("watch.fullscreenEnter", lang)}"
+                @click="${() => void this.#toggleFullscreen()}"
+              >
+                ${this.#isFullscreen ? t0Icon("minimize") : t0Icon("maximize")}
+              </button>
+              <button
+                type="button"
+                class="t0-clear-btn"
+                aria-label="${t("watch.close", lang)}"
+                @click="${() => this.close()}"
+              >
+                ×
+              </button>
+            </div>
+          </header>
+
+          ${this.#replaceOpen && parsed
+            ? html`
+              <section class="t0-watch-replace-panel">
+                ${this.#renderDropzone(lang)}
+              </section>
+            `
+            : null}
+
+          ${this.#loading
+            ? html`<p class="text-sm text-muted-foreground">${t("watch.uploading", lang)}</p>`
+            : parsed && record && sampled && this.#charts
+            ? html`
+              ${this.#renderPlaybackBar(lang, sampled)}
+
+              <section class="t0-watch-hero-grid">
+                ${this.#renderMapCard(lang, sampled)}
+                ${this.#renderKpiAndTerrain(lang)}
+              </section>
+
+              ${this.#renderSynchronizedCharts(lang)}
+              ${this.#renderWindowsCard(lang)}
+              ${this.#renderZonesAndSpeedHistogram(lang)}
+              ${this.#renderPhysiologyAndDevice(lang)}
+              ${this.#renderSettingsTargetsAndAuxiliary(lang)}
+            `
+            : html`
+              <section class="t0-watch-empty-sheet">
+                <h3>${t("watch.emptySheetTitle", lang)}</h3>
+                <p>${t("watch.emptySheetHint", lang, { name: athleteName || "—" })}</p>
+                ${this.#renderDropzone(lang)}
+              </section>
+            `}
+        </div>
+      </dialog>
+    `;
+  }
+}
