@@ -1,0 +1,31 @@
+{
+  "specVersion": "1.0",
+  "host": {
+    "displayName": "Nanotime",
+    "identifier": "nanotime.app"
+  },
+  "entries": [
+    {
+      "identifier": "urn:air:nanotime.app:docs:llms",
+      "displayName": "Nanotime LLM Guide",
+      "type": "text/markdown",
+      "url": "https://nanotime.app/llms.txt",
+      "description": "Overview of Nanotime live timing pages, public race list, and per-race R2 snapshot endpoints.",
+      "representativeQueries": [
+        "how to fetch ski race results from Nanotime",
+        "what public timing APIs does nanotime.app expose"
+      ]
+    },
+    {
+      "identifier": "urn:air:nanotime.app:api:race-list",
+      "displayName": "Public Race List",
+      "type": "application/x-ndjson",
+      "url": "https://nanotime.app/api/race/list",
+      "description": "Newline-delimited JSON list of public live, upcoming, and completed races on Nanotime.",
+      "representativeQueries": [
+        "list live cross-country ski races on Nanotime today",
+        "find recent ski race results on nanotime.app"
+      ]
+    }
+  ]
+}
