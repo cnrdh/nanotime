@@ -3,7 +3,12 @@ import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
 import type { RaceSignalEvent } from "../timing/signal_event.ts";
 import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
+  AppNotification,
+  AthleteExternalBinding,
+  AthleteRaceLink,
   EmitIncidentRecord,
+  ExternalBindingStatus,
+  GlobalAthlete,
   PollCheckpoint,
   RaceResultRecord,
   StorageBackend,
@@ -222,6 +227,185 @@ export class DualStorage implements StorageBackend {
 
   listRaceEvents(raceId: string): Promise<RaceSignalEvent[]> {
     return this.#primary.listRaceEvents(raceId);
+  }
+
+  getGlobalAthlete(ulid: string): Promise<GlobalAthlete | null> {
+    return this.#primary.getGlobalAthlete(ulid);
+  }
+
+  async saveGlobalAthlete(athlete: GlobalAthlete): Promise<void> {
+    await Promise.all([
+      this.#primary.saveGlobalAthlete(athlete),
+      this.#secondary.saveGlobalAthlete(athlete),
+    ]);
+  }
+
+  async saveGlobalAthletes(athletes: GlobalAthlete[]): Promise<void> {
+    const saveTo = async (backend: StorageBackend) => {
+      if (backend.saveGlobalAthletes) {
+        await backend.saveGlobalAthletes(athletes);
+      } else {
+        for (const a of athletes) {
+          await backend.saveGlobalAthlete(a);
+        }
+      }
+    };
+    await Promise.all([saveTo(this.#primary), saveTo(this.#secondary)]);
+  }
+
+  listGlobalAthletes(opts?: {
+    query?: string;
+    includeMerged?: boolean;
+  }): Promise<GlobalAthlete[]> {
+    return this.#primary.listGlobalAthletes(opts);
+  }
+
+  findGlobalAthletesByNormalizedName(
+    normalizedName: string,
+  ): Promise<GlobalAthlete[]> {
+    return this.#primary.findGlobalAthletesByNormalizedName(normalizedName);
+  }
+
+  getAthleteRaceLink(
+    raceId: string,
+    localAthleteId: string,
+  ): Promise<AthleteRaceLink | null> {
+    return this.#primary.getAthleteRaceLink(raceId, localAthleteId);
+  }
+
+  async saveAthleteRaceLink(link: AthleteRaceLink): Promise<void> {
+    await Promise.all([
+      this.#primary.saveAthleteRaceLink(link),
+      this.#secondary.saveAthleteRaceLink(link),
+    ]);
+  }
+
+  async saveAthleteRaceLinks(links: AthleteRaceLink[]): Promise<void> {
+    await Promise.all([
+      this.#primary.saveAthleteRaceLinks(links),
+      this.#secondary.saveAthleteRaceLinks(links),
+    ]);
+  }
+
+  async deleteAthleteRaceLink(
+    raceId: string,
+    localAthleteId: string,
+  ): Promise<boolean> {
+    const [primaryRes] = await Promise.all([
+      this.#primary.deleteAthleteRaceLink(raceId, localAthleteId),
+      this.#secondary.deleteAthleteRaceLink(raceId, localAthleteId),
+    ]);
+    return primaryRes;
+  }
+
+  listAthleteRaceLinksByRace(raceId: string): Promise<AthleteRaceLink[]> {
+    return this.#primary.listAthleteRaceLinksByRace(raceId);
+  }
+
+  listAthleteRaceLinksByUlid(athleteUlid: string): Promise<AthleteRaceLink[]> {
+    return this.#primary.listAthleteRaceLinksByUlid(athleteUlid);
+  }
+
+  async listAthleteRaceLinksByUlids(
+    athleteUlids: string[],
+  ): Promise<AthleteRaceLink[]> {
+    if (this.#primary.listAthleteRaceLinksByUlids) {
+      return this.#primary.listAthleteRaceLinksByUlids(athleteUlids);
+    }
+    const lists = await Promise.all(
+      [...new Set(athleteUlids)].map((u) =>
+        this.#primary.listAthleteRaceLinksByUlid(u)
+      ),
+    );
+    return lists.flat();
+  }
+
+  listAthleteRaceLinksByLocalId(
+    localAthleteId: string,
+  ): Promise<AthleteRaceLink[]> {
+    return this.#primary.listAthleteRaceLinksByLocalId(localAthleteId);
+  }
+
+  async listAthleteRaceLinksByLocalIds(
+    localAthleteIds: string[],
+  ): Promise<AthleteRaceLink[]> {
+    if (this.#primary.listAthleteRaceLinksByLocalIds) {
+      return this.#primary.listAthleteRaceLinksByLocalIds(localAthleteIds);
+    }
+    const lists = await Promise.all(
+      [...new Set(localAthleteIds)].map((id) =>
+        this.#primary.listAthleteRaceLinksByLocalId(id)
+      ),
+    );
+    return lists.flat();
+  }
+
+  async reassignAthleteRaceLinks(
+    fromUlid: string,
+    toUlid: string,
+  ): Promise<number> {
+    const [primaryRes] = await Promise.all([
+      this.#primary.reassignAthleteRaceLinks(fromUlid, toUlid),
+      this.#secondary.reassignAthleteRaceLinks(fromUlid, toUlid),
+    ]);
+    return primaryRes;
+  }
+
+  getExternalBinding(id: string): Promise<AthleteExternalBinding | null> {
+    return this.#primary.getExternalBinding(id);
+  }
+
+  async saveExternalBinding(binding: AthleteExternalBinding): Promise<void> {
+    await Promise.all([
+      this.#primary.saveExternalBinding(binding),
+      this.#secondary.saveExternalBinding(binding),
+    ]);
+  }
+
+  async deleteExternalBinding(id: string): Promise<boolean> {
+    const [primaryRes] = await Promise.all([
+      this.#primary.deleteExternalBinding(id),
+      this.#secondary.deleteExternalBinding(id),
+    ]);
+    return primaryRes;
+  }
+
+  listExternalBindings(opts?: {
+    athleteUlid?: string;
+    provider?: string;
+    externalId?: string;
+    status?: ExternalBindingStatus;
+  }): Promise<AthleteExternalBinding[]> {
+    return this.#primary.listExternalBindings(opts);
+  }
+
+  async reassignExternalBindings(
+    fromUlid: string,
+    toUlid: string,
+  ): Promise<number> {
+    const [primaryRes] = await Promise.all([
+      this.#primary.reassignExternalBindings(fromUlid, toUlid),
+      this.#secondary.reassignExternalBindings(fromUlid, toUlid),
+    ]);
+    return primaryRes;
+  }
+
+  async saveNotification(notification: AppNotification): Promise<void> {
+    await Promise.all([
+      this.#primary.saveNotification(notification),
+      this.#secondary.saveNotification(notification),
+    ]);
+  }
+
+  getNotification(id: string): Promise<AppNotification | null> {
+    return this.#primary.getNotification(id);
+  }
+
+  listNotifications(opts?: {
+    audienceRole?: string;
+    limit?: number;
+  }): Promise<AppNotification[]> {
+    return this.#primary.listNotifications(opts);
   }
 
   watchRace(

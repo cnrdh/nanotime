@@ -7,6 +7,26 @@ import type { StorageBackend } from "../storage/types.ts";
 import { LiveEventBus } from "../timing/live_bus.ts";
 import { type AuthConfig, createAuthRoutes, isValidRaceId } from "./auth.ts";
 import {
+  createAddAthleteBindingHandler,
+  createApproveBindingHandler,
+  createBackfillGlobalAthletesHandler,
+  createClaimCandidatesHandler,
+  createDeleteBindingHandler,
+  createDismissNotificationHandler,
+  createGetGlobalAthleteHandler,
+  createListGlobalAthletesHandler,
+  createListMyClaimsHandler,
+  createListNotificationsHandler,
+  createMarkAllNotificationsReadHandler,
+  createMarkNotificationReadHandler,
+  createMergeGlobalAthletesHandler,
+  createPatchBindingHandler,
+  createPatchGlobalAthleteHandler,
+  createRejectBindingHandler,
+  createSplitAthleteLinkHandler,
+  createSubmitClaimHandler,
+} from "./athlete_identity_handlers.ts";
+import {
   createRaceEmitBatchesHandler,
   createRaceEmitCheckpointsHandler,
 } from "./emit_ingest.ts";
@@ -116,5 +136,23 @@ export const createNanotimeApi = (
     .get("/times/:raceid/:athleteid?", createTimesHandler(storage, authConfig))
     .get("/live/:id/sim", createLiveSimHandler(storage, authConfig))
     .get("/live/:id/snapshot", createLiveSnapshotHandler(storage, authConfig))
-    .get("/live/:id", createLiveWatchHandler(storage, bus, authConfig));
+    .get("/live/:id", createLiveWatchHandler(storage, bus, authConfig))
+    .get("/athlete-claims/candidates", createClaimCandidatesHandler(storage, authConfig))
+    .get("/athlete-claims", createListMyClaimsHandler(storage, authConfig))
+    .post("/athlete-claims", createSubmitClaimHandler(storage, authConfig))
+    .get("/global-athletes", createListGlobalAthletesHandler(storage, authConfig))
+    .post("/global-athletes/backfill", createBackfillGlobalAthletesHandler(storage, authConfig))
+    .get("/global-athletes/:ulid", createGetGlobalAthleteHandler(storage, authConfig))
+    .patch("/global-athletes/:ulid", createPatchGlobalAthleteHandler(storage, authConfig))
+    .post("/global-athletes/:ulid/merge", createMergeGlobalAthletesHandler(storage, authConfig))
+    .post("/global-athletes/:ulid/split", createSplitAthleteLinkHandler(storage, authConfig))
+    .post("/global-athletes/:ulid/bindings", createAddAthleteBindingHandler(storage, authConfig))
+    .post("/athlete-bindings/:id/approve", createApproveBindingHandler(storage, authConfig))
+    .post("/athlete-bindings/:id/reject", createRejectBindingHandler(storage, authConfig))
+    .patch("/athlete-bindings/:id", createPatchBindingHandler(storage, authConfig))
+    .delete("/athlete-bindings/:id", createDeleteBindingHandler(storage, authConfig))
+    .get("/notifications", createListNotificationsHandler(storage, authConfig))
+    .post("/notifications/read-all", createMarkAllNotificationsReadHandler(storage, authConfig))
+    .post("/notifications/:id/read", createMarkNotificationReadHandler(storage, authConfig))
+    .post("/notifications/:id/dismiss", createDismissNotificationHandler(storage, authConfig));
 };

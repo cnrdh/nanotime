@@ -232,6 +232,7 @@ export const ingestEqMetadata = async (
   const incomingRace = raceFromEqEvent(eqEvent, raceId);
   const race: Race = {
     ...incomingRace,
+    ...(existingRace?.public !== undefined ? { public: existingRace.public } : {}),
     ...(existingRace?.timing !== undefined ? { timing: existingRace.timing } : {}),
     ...(existingRace?.signalChunks !== undefined
       ? { signalChunks: existingRace.signalChunks }

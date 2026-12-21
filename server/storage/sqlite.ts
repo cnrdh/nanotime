@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { foldDiacritics } from "../helpers/athlete_similarity.ts";
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
@@ -11,9 +12,15 @@ import {
 } from "../timing/signal_event.ts";
 import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
+  AppNotification,
+  AthleteExternalBinding,
+  AthleteRaceLink,
   EmitIncidentRecord,
+  ExternalBindingStatus,
+  GlobalAthlete,
   IdealResultSummary,
   IdealRunDetail,
+  NotificationEventType,
   PollCheckpoint,
   RacePassRecord,
   RaceResultRecord,
@@ -308,6 +315,193 @@ const normalizeStarter = (raw: Starter): Starter => {
   return out;
 };
 
+interface GlobalAthleteRow {
+  ulid: string;
+  canonical_name: string;
+  gn: string;
+  fn: string;
+  normalized_name: string;
+  birth_year: bigint | number | null;
+  gender: string | null;
+  club: string | null;
+  country: string | null;
+  merged_into_ulid: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const mapGlobalAthleteRow = (r: GlobalAthleteRow): GlobalAthlete => {
+  const out: GlobalAthlete = {
+    ulid: r.ulid,
+    canonicalName: r.canonical_name,
+    gn: r.gn,
+    fn: r.fn,
+    normalizedName: r.normalized_name,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+  if (r.birth_year !== null && r.birth_year !== undefined) {
+    out.birthYear = Number(r.birth_year);
+  }
+  if (r.gender !== null && r.gender !== undefined) out.gender = r.gender;
+  if (r.club !== null && r.club !== undefined) out.club = r.club;
+  if (r.country !== null && r.country !== undefined) out.country = r.country;
+  if (r.merged_into_ulid !== null && r.merged_into_ulid !== undefined) {
+    out.mergedIntoUlid = r.merged_into_ulid;
+  }
+  return out;
+};
+
+interface AthleteRaceLinkRow {
+  race_id: string;
+  local_athlete_id: string;
+  athlete_ulid: string;
+  source: string;
+  match_confidence: string;
+  gn: string;
+  fn: string;
+  club: string | null;
+  birth_year: bigint | number | null;
+  gender: string | null;
+  country: string | null;
+  tags_json: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const mapAthleteRaceLinkRow = (r: AthleteRaceLinkRow): AthleteRaceLink => {
+  const out: AthleteRaceLink = {
+    raceId: r.race_id,
+    localAthleteId: r.local_athlete_id,
+    athleteUlid: r.athlete_ulid,
+    source: r.source,
+    matchConfidence: r.match_confidence,
+    gn: r.gn,
+    fn: r.fn,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+  if (r.club !== null && r.club !== undefined) out.club = r.club;
+  if (r.birth_year !== null && r.birth_year !== undefined) {
+    out.birthYear = Number(r.birth_year);
+  }
+  if (r.gender !== null && r.gender !== undefined) out.gender = r.gender;
+  if (r.country !== null && r.country !== undefined) out.country = r.country;
+  if (r.tags_json !== null && r.tags_json !== undefined) {
+    out.tags = (JSON.parse(r.tags_json) as unknown[]).map(String);
+  }
+  return out;
+};
+
+interface ExternalBindingRow {
+  id: string;
+  athlete_ulid: string;
+  provider: string;
+  external_id: string;
+  external_label: string | null;
+  status: string;
+  submitted_by_user_id: string | null;
+  submitted_by_email: string | null;
+  submitted_by_name: string | null;
+  note: string | null;
+  reviewed_by_email: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const mapExternalBindingRow = (
+  r: ExternalBindingRow,
+): AthleteExternalBinding => {
+  const out: AthleteExternalBinding = {
+    id: r.id,
+    athleteUlid: r.athlete_ulid,
+    provider: r.provider,
+    externalId: r.external_id,
+    status: r.status as ExternalBindingStatus,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+  if (r.external_label !== null && r.external_label !== undefined) {
+    out.externalLabel = r.external_label;
+  }
+  if (r.submitted_by_user_id !== null && r.submitted_by_user_id !== undefined) {
+    out.submittedByUserId = r.submitted_by_user_id;
+  }
+  if (r.submitted_by_email !== null && r.submitted_by_email !== undefined) {
+    out.submittedByEmail = r.submitted_by_email;
+  }
+  if (r.submitted_by_name !== null && r.submitted_by_name !== undefined) {
+    out.submittedByName = r.submitted_by_name;
+  }
+  if (r.note !== null && r.note !== undefined) out.note = r.note;
+  if (r.reviewed_by_email !== null && r.reviewed_by_email !== undefined) {
+    out.reviewedByEmail = r.reviewed_by_email;
+  }
+  if (r.reviewed_at !== null && r.reviewed_at !== undefined) {
+    out.reviewedAt = r.reviewed_at;
+  }
+  return out;
+};
+
+interface AppNotificationRow {
+  id: string;
+  audience_role: string;
+  event_type: string;
+  actor_email: string;
+  actor_name: string | null;
+  athlete_ulid: string;
+  binding_id: string | null;
+  provider: string | null;
+  external_id: string | null;
+  message_data: string;
+  read_by_json: string;
+  dismissed_by_json: string;
+  created_at: string;
+}
+
+const mapNotificationRow = (r: AppNotificationRow): AppNotification => {
+  const out: AppNotification = {
+    id: r.id,
+    audienceRole: r.audience_role,
+    eventType: r.event_type as NotificationEventType,
+    actorEmail: r.actor_email,
+    athleteUlid: r.athlete_ulid,
+    messageData: JSON.parse(r.message_data || "{}") as Record<string, unknown>,
+    readBy: (JSON.parse(r.read_by_json || "[]") as unknown[]).map(String),
+    dismissedBy: (JSON.parse(r.dismissed_by_json || "[]") as unknown[]).map(
+      String,
+    ),
+    createdAt: r.created_at,
+  };
+  if (r.actor_name !== null && r.actor_name !== undefined) {
+    out.actorName = r.actor_name;
+  }
+  if (r.binding_id !== null && r.binding_id !== undefined) {
+    out.bindingId = r.binding_id;
+  }
+  if (r.provider !== null && r.provider !== undefined) {
+    out.provider = r.provider;
+  }
+  if (r.external_id !== null && r.external_id !== undefined) {
+    out.externalId = r.external_id;
+  }
+  return out;
+};
+
+const bindingStatusRank = (status: ExternalBindingStatus): number => {
+  switch (status) {
+    case "approved":
+      return 3;
+    case "pending":
+      return 2;
+    case "rejected":
+      return 1;
+    default:
+      return 0;
+  }
+};
+
 export interface SqliteStorageOptions {
   watchIntervalMs?: number;
 }
@@ -475,6 +669,97 @@ export class SqliteStorage implements StorageBackend {
 
       CREATE INDEX IF NOT EXISTS idx_race_events_race_ns
         ON race_events (race_id, ns);
+
+      CREATE TABLE IF NOT EXISTS global_athletes (
+        ulid TEXT PRIMARY KEY,
+        canonical_name TEXT NOT NULL,
+        gn TEXT NOT NULL,
+        fn TEXT NOT NULL,
+        normalized_name TEXT NOT NULL,
+        birth_year INTEGER,
+        gender TEXT,
+        club TEXT,
+        country TEXT,
+        merged_into_ulid TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_global_athletes_norm_name
+        ON global_athletes (normalized_name);
+
+      CREATE INDEX IF NOT EXISTS idx_global_athletes_merged
+        ON global_athletes (merged_into_ulid);
+
+      CREATE TABLE IF NOT EXISTS athlete_race_links (
+        race_id TEXT NOT NULL,
+        local_athlete_id TEXT NOT NULL,
+        athlete_ulid TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'auto',
+        match_confidence TEXT NOT NULL DEFAULT 'new',
+        gn TEXT NOT NULL,
+        fn TEXT NOT NULL,
+        club TEXT,
+        birth_year INTEGER,
+        gender TEXT,
+        country TEXT,
+        tags_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (race_id, local_athlete_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_athlete_race_links_ulid
+        ON athlete_race_links (athlete_ulid);
+
+      CREATE INDEX IF NOT EXISTS idx_athlete_race_links_local
+        ON athlete_race_links (local_athlete_id);
+
+      CREATE TABLE IF NOT EXISTS athlete_external_bindings (
+        id TEXT PRIMARY KEY,
+        athlete_ulid TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        external_label TEXT,
+        status TEXT NOT NULL,
+        submitted_by_user_id TEXT,
+        submitted_by_email TEXT,
+        submitted_by_name TEXT,
+        note TEXT,
+        reviewed_by_email TEXT,
+        reviewed_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (provider, external_id, athlete_ulid)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_athlete_bindings_ulid
+        ON athlete_external_bindings (athlete_ulid);
+
+      CREATE INDEX IF NOT EXISTS idx_athlete_bindings_provider_ext
+        ON athlete_external_bindings (provider, external_id, status);
+
+      CREATE INDEX IF NOT EXISTS idx_athlete_bindings_status
+        ON athlete_external_bindings (status);
+
+      CREATE TABLE IF NOT EXISTS app_notifications (
+        id TEXT PRIMARY KEY,
+        audience_role TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        actor_email TEXT NOT NULL,
+        actor_name TEXT,
+        athlete_ulid TEXT NOT NULL,
+        binding_id TEXT,
+        provider TEXT,
+        external_id TEXT,
+        message_data TEXT NOT NULL,
+        read_by_json TEXT NOT NULL DEFAULT '[]',
+        dismissed_by_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_app_notifications_created
+        ON app_notifications (audience_role, created_at DESC);
     `);
     const incCols = this.#db.prepare("PRAGMA table_info(incidents)").all() as { name: string; pk: bigint | number }[];
     const msgTypeCol = incCols.find(c => c.name === "message_type");
@@ -659,7 +944,12 @@ export class SqliteStorage implements StorageBackend {
       .prepare("SELECT data FROM races WHERE id = ?")
       .get(raceId) as { data: string } | undefined;
     if (!existing) return Promise.resolve(null);
-    this.#db.prepare("DELETE FROM races WHERE id = ?").run(raceId);
+    this.#inTransaction(() => {
+      this.#db.prepare("DELETE FROM races WHERE id = ?").run(raceId);
+      this.#db
+        .prepare("DELETE FROM athlete_race_links WHERE race_id = ?")
+        .run(raceId);
+    });
     return Promise.resolve(normalizeRaceFromJson(existing.data));
   }
 
@@ -1308,6 +1598,538 @@ export class SqliteStorage implements StorageBackend {
     const events = rows.map((r) => parseTimeSignal(JSON.parse(r.data)));
     events.sort(compareSignalEvents);
     return Promise.resolve(events);
+  }
+
+  getGlobalAthlete(ulid: string): Promise<GlobalAthlete | null> {
+    const row = this.#db
+      .prepare(
+        `SELECT ulid, canonical_name, gn, fn, normalized_name, birth_year,
+                gender, club, country, merged_into_ulid, created_at, updated_at
+         FROM global_athletes WHERE ulid = ?`,
+      )
+      .get(ulid) as GlobalAthleteRow | undefined;
+    return Promise.resolve(row ? mapGlobalAthleteRow(row) : null);
+  }
+
+  saveGlobalAthlete(athlete: GlobalAthlete): Promise<void> {
+    return this.saveGlobalAthletes([athlete]);
+  }
+
+  saveGlobalAthletes(athletes: GlobalAthlete[]): Promise<void> {
+    if (athletes.length === 0) return Promise.resolve();
+    this.#inTransaction(() => {
+      const stmt = this.#db.prepare(
+        `INSERT INTO global_athletes (
+          ulid, canonical_name, gn, fn, normalized_name, birth_year,
+          gender, club, country, merged_into_ulid, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(ulid) DO UPDATE SET
+          canonical_name = excluded.canonical_name,
+          gn = excluded.gn,
+          fn = excluded.fn,
+          normalized_name = excluded.normalized_name,
+          birth_year = excluded.birth_year,
+          gender = excluded.gender,
+          club = excluded.club,
+          country = excluded.country,
+          merged_into_ulid = excluded.merged_into_ulid,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at`,
+      );
+      for (const a of athletes) {
+        stmt.run(
+          a.ulid,
+          a.canonicalName,
+          a.gn,
+          a.fn,
+          a.normalizedName,
+          a.birthYear ?? null,
+          a.gender ?? null,
+          a.club ?? null,
+          a.country ?? null,
+          a.mergedIntoUlid ?? null,
+          a.createdAt,
+          a.updatedAt,
+        );
+      }
+    });
+    return Promise.resolve();
+  }
+
+  listGlobalAthletes(opts?: {
+    query?: string;
+    includeMerged?: boolean;
+  }): Promise<GlobalAthlete[]> {
+    const includeMerged = opts?.includeMerged === true;
+    const rows = (
+      includeMerged
+        ? this.#db
+          .prepare(
+            `SELECT ulid, canonical_name, gn, fn, normalized_name, birth_year,
+                    gender, club, country, merged_into_ulid, created_at, updated_at
+             FROM global_athletes
+             ORDER BY canonical_name ASC, ulid ASC`,
+          )
+          .all()
+        : this.#db
+          .prepare(
+            `SELECT ulid, canonical_name, gn, fn, normalized_name, birth_year,
+                    gender, club, country, merged_into_ulid, created_at, updated_at
+             FROM global_athletes
+             WHERE merged_into_ulid IS NULL
+             ORDER BY canonical_name ASC, ulid ASC`,
+          )
+          .all()
+    ) as GlobalAthleteRow[];
+
+    const rawQ = opts?.query?.trim().toLowerCase() ?? "";
+    const foldedQ = rawQ ? foldDiacritics(rawQ) : "";
+    const out: GlobalAthlete[] = [];
+    for (const row of rows) {
+      const a = mapGlobalAthleteRow(row);
+      if (rawQ) {
+        const hay = `${a.canonicalName}\n${a.normalizedName}\n${a.ulid}\n${a.club ?? ""}\n${a.country ?? ""}`.toLowerCase();
+        const hayFolded = foldDiacritics(hay);
+        if (!hay.includes(rawQ) && !hayFolded.includes(foldedQ)) continue;
+      }
+      out.push(a);
+    }
+    return Promise.resolve(out);
+  }
+
+  findGlobalAthletesByNormalizedName(
+    normalizedName: string,
+  ): Promise<GlobalAthlete[]> {
+    const rows = this.#db
+      .prepare(
+        `SELECT ulid, canonical_name, gn, fn, normalized_name, birth_year,
+                gender, club, country, merged_into_ulid, created_at, updated_at
+         FROM global_athletes
+         WHERE normalized_name = ? AND merged_into_ulid IS NULL
+         ORDER BY ulid ASC`,
+      )
+      .all(normalizedName) as GlobalAthleteRow[];
+    return Promise.resolve(rows.map(mapGlobalAthleteRow));
+  }
+
+  getAthleteRaceLink(
+    raceId: string,
+    localAthleteId: string,
+  ): Promise<AthleteRaceLink | null> {
+    const row = this.#db
+      .prepare(
+        `SELECT race_id, local_athlete_id, athlete_ulid, source, match_confidence,
+                gn, fn, club, birth_year, gender, country, tags_json, created_at, updated_at
+         FROM athlete_race_links
+         WHERE race_id = ? AND local_athlete_id = ?`,
+      )
+      .get(raceId, localAthleteId) as AthleteRaceLinkRow | undefined;
+    return Promise.resolve(row ? mapAthleteRaceLinkRow(row) : null);
+  }
+
+  saveAthleteRaceLink(link: AthleteRaceLink): Promise<void> {
+    return this.saveAthleteRaceLinks([link]);
+  }
+
+  saveAthleteRaceLinks(links: AthleteRaceLink[]): Promise<void> {
+    if (links.length === 0) return Promise.resolve();
+    this.#inTransaction(() => {
+      const stmt = this.#db.prepare(
+        `INSERT INTO athlete_race_links (
+          race_id, local_athlete_id, athlete_ulid, source, match_confidence,
+          gn, fn, club, birth_year, gender, country, tags_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(race_id, local_athlete_id) DO UPDATE SET
+          athlete_ulid = excluded.athlete_ulid,
+          source = excluded.source,
+          match_confidence = excluded.match_confidence,
+          gn = excluded.gn,
+          fn = excluded.fn,
+          club = excluded.club,
+          birth_year = excluded.birth_year,
+          gender = excluded.gender,
+          country = excluded.country,
+          tags_json = excluded.tags_json,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at`,
+      );
+      for (const l of links) {
+        stmt.run(
+          l.raceId,
+          l.localAthleteId,
+          l.athleteUlid,
+          l.source,
+          l.matchConfidence,
+          l.gn,
+          l.fn,
+          l.club ?? null,
+          l.birthYear ?? null,
+          l.gender ?? null,
+          l.country ?? null,
+          l.tags !== undefined ? JSON.stringify(l.tags) : null,
+          l.createdAt,
+          l.updatedAt,
+        );
+      }
+    });
+    return Promise.resolve();
+  }
+
+  deleteAthleteRaceLink(
+    raceId: string,
+    localAthleteId: string,
+  ): Promise<boolean> {
+    const res = this.#db
+      .prepare(
+        "DELETE FROM athlete_race_links WHERE race_id = ? AND local_athlete_id = ?",
+      )
+      .run(raceId, localAthleteId);
+    return Promise.resolve(Number(res.changes) > 0);
+  }
+
+  listAthleteRaceLinksByRace(raceId: string): Promise<AthleteRaceLink[]> {
+    const rows = this.#db
+      .prepare(
+        `SELECT race_id, local_athlete_id, athlete_ulid, source, match_confidence,
+                gn, fn, club, birth_year, gender, country, tags_json, created_at, updated_at
+         FROM athlete_race_links
+         WHERE race_id = ?
+         ORDER BY local_athlete_id ASC`,
+      )
+      .all(raceId) as AthleteRaceLinkRow[];
+    return Promise.resolve(rows.map(mapAthleteRaceLinkRow));
+  }
+
+  listAthleteRaceLinksByUlid(athleteUlid: string): Promise<AthleteRaceLink[]> {
+    const rows = this.#db
+      .prepare(
+        `SELECT race_id, local_athlete_id, athlete_ulid, source, match_confidence,
+                gn, fn, club, birth_year, gender, country, tags_json, created_at, updated_at
+         FROM athlete_race_links
+         WHERE athlete_ulid = ?
+         ORDER BY race_id ASC, local_athlete_id ASC`,
+      )
+      .all(athleteUlid) as AthleteRaceLinkRow[];
+    return Promise.resolve(rows.map(mapAthleteRaceLinkRow));
+  }
+
+  listAthleteRaceLinksByUlids(
+    athleteUlids: string[],
+  ): Promise<AthleteRaceLink[]> {
+    if (athleteUlids.length === 0) return Promise.resolve([]);
+    const unique = [...new Set(athleteUlids)];
+    const out: AthleteRaceLink[] = [];
+    for (let i = 0; i < unique.length; i += 80) {
+      const chunk = unique.slice(i, i + 80);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = this.#db
+        .prepare(
+          `SELECT race_id, local_athlete_id, athlete_ulid, source, match_confidence,
+                  gn, fn, club, birth_year, gender, country, tags_json, created_at, updated_at
+           FROM athlete_race_links
+           WHERE athlete_ulid IN (${placeholders})`,
+        )
+        .all(...chunk) as AthleteRaceLinkRow[];
+      for (const r of rows) out.push(mapAthleteRaceLinkRow(r));
+    }
+    out.sort((a, b) =>
+      a.raceId.localeCompare(b.raceId) ||
+      a.localAthleteId.localeCompare(b.localAthleteId)
+    );
+    return Promise.resolve(out);
+  }
+
+  listAthleteRaceLinksByLocalId(
+    localAthleteId: string,
+  ): Promise<AthleteRaceLink[]> {
+    const rows = this.#db
+      .prepare(
+        `SELECT race_id, local_athlete_id, athlete_ulid, source, match_confidence,
+                gn, fn, club, birth_year, gender, country, tags_json, created_at, updated_at
+         FROM athlete_race_links
+         WHERE local_athlete_id = ?
+         ORDER BY race_id ASC, local_athlete_id ASC`,
+      )
+      .all(localAthleteId) as AthleteRaceLinkRow[];
+    return Promise.resolve(rows.map(mapAthleteRaceLinkRow));
+  }
+
+  listAthleteRaceLinksByLocalIds(
+    localAthleteIds: string[],
+  ): Promise<AthleteRaceLink[]> {
+    if (localAthleteIds.length === 0) return Promise.resolve([]);
+    const unique = [...new Set(localAthleteIds)];
+    const out: AthleteRaceLink[] = [];
+    for (let i = 0; i < unique.length; i += 80) {
+      const chunk = unique.slice(i, i + 80);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = this.#db
+        .prepare(
+          `SELECT race_id, local_athlete_id, athlete_ulid, source, match_confidence,
+                  gn, fn, club, birth_year, gender, country, tags_json, created_at, updated_at
+           FROM athlete_race_links
+           WHERE local_athlete_id IN (${placeholders})`,
+        )
+        .all(...chunk) as AthleteRaceLinkRow[];
+      for (const r of rows) out.push(mapAthleteRaceLinkRow(r));
+    }
+    out.sort((a, b) =>
+      a.raceId.localeCompare(b.raceId) ||
+      a.localAthleteId.localeCompare(b.localAthleteId)
+    );
+    return Promise.resolve(out);
+  }
+
+  reassignAthleteRaceLinks(fromUlid: string, toUlid: string): Promise<number> {
+    if (fromUlid === toUlid) return Promise.resolve(0);
+    const now = Temporal.Now.instant().toString();
+    const res = this.#db
+      .prepare(
+        `UPDATE athlete_race_links
+         SET athlete_ulid = ?, updated_at = ?
+         WHERE athlete_ulid = ?`,
+      )
+      .run(toUlid, now, fromUlid);
+    return Promise.resolve(Number(res.changes ?? 0));
+  }
+
+  getExternalBinding(id: string): Promise<AthleteExternalBinding | null> {
+    const row = this.#db
+      .prepare(
+        `SELECT id, athlete_ulid, provider, external_id, external_label, status,
+                submitted_by_user_id, submitted_by_email, submitted_by_name,
+                note, reviewed_by_email, reviewed_at, created_at, updated_at
+         FROM athlete_external_bindings
+         WHERE id = ?`,
+      )
+      .get(id) as ExternalBindingRow | undefined;
+    return Promise.resolve(row ? mapExternalBindingRow(row) : null);
+  }
+
+  saveExternalBinding(binding: AthleteExternalBinding): Promise<void> {
+    this.#db
+      .prepare(
+        `INSERT INTO athlete_external_bindings (
+          id, athlete_ulid, provider, external_id, external_label, status,
+          submitted_by_user_id, submitted_by_email, submitted_by_name,
+          note, reviewed_by_email, reviewed_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          athlete_ulid = excluded.athlete_ulid,
+          provider = excluded.provider,
+          external_id = excluded.external_id,
+          external_label = excluded.external_label,
+          status = excluded.status,
+          submitted_by_user_id = excluded.submitted_by_user_id,
+          submitted_by_email = excluded.submitted_by_email,
+          submitted_by_name = excluded.submitted_by_name,
+          note = excluded.note,
+          reviewed_by_email = excluded.reviewed_by_email,
+          reviewed_at = excluded.reviewed_at,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        binding.id,
+        binding.athleteUlid,
+        binding.provider,
+        binding.externalId,
+        binding.externalLabel ?? null,
+        binding.status,
+        binding.submittedByUserId ?? null,
+        binding.submittedByEmail ?? null,
+        binding.submittedByName ?? null,
+        binding.note ?? null,
+        binding.reviewedByEmail ?? null,
+        binding.reviewedAt ?? null,
+        binding.createdAt,
+        binding.updatedAt,
+      );
+    return Promise.resolve();
+  }
+
+  deleteExternalBinding(id: string): Promise<boolean> {
+    const res = this.#db
+      .prepare("DELETE FROM athlete_external_bindings WHERE id = ?")
+      .run(id);
+    return Promise.resolve(Number(res.changes ?? 0) > 0);
+  }
+
+  listExternalBindings(opts?: {
+    athleteUlid?: string;
+    provider?: string;
+    externalId?: string;
+    status?: ExternalBindingStatus;
+  }): Promise<AthleteExternalBinding[]> {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (opts?.athleteUlid !== undefined) {
+      clauses.push("athlete_ulid = ?");
+      params.push(opts.athleteUlid);
+    }
+    if (opts?.provider !== undefined) {
+      clauses.push("provider = ?");
+      params.push(opts.provider);
+    }
+    if (opts?.externalId !== undefined) {
+      clauses.push("external_id = ?");
+      params.push(opts.externalId);
+    }
+    if (opts?.status !== undefined) {
+      clauses.push("status = ?");
+      params.push(opts.status);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.#db
+      .prepare(
+        `SELECT id, athlete_ulid, provider, external_id, external_label, status,
+                submitted_by_user_id, submitted_by_email, submitted_by_name,
+                note, reviewed_by_email, reviewed_at, created_at, updated_at
+         FROM athlete_external_bindings
+         ${whereSql}
+         ORDER BY created_at DESC, id ASC`,
+      )
+      .all(...params) as ExternalBindingRow[];
+    return Promise.resolve(rows.map(mapExternalBindingRow));
+  }
+
+  reassignExternalBindings(fromUlid: string, toUlid: string): Promise<number> {
+    if (fromUlid === toUlid) return Promise.resolve(0);
+    const now = Temporal.Now.instant().toString();
+    const count = this.#inTransaction(() => {
+      const fromRows = (this.#db
+        .prepare(
+          `SELECT id, athlete_ulid, provider, external_id, external_label, status,
+                  submitted_by_user_id, submitted_by_email, submitted_by_name,
+                  note, reviewed_by_email, reviewed_at, created_at, updated_at
+           FROM athlete_external_bindings
+           WHERE athlete_ulid = ?`,
+        )
+        .all(fromUlid) as ExternalBindingRow[]).map(mapExternalBindingRow);
+      if (fromRows.length === 0) return 0;
+
+      const toRows = (this.#db
+        .prepare(
+          `SELECT id, athlete_ulid, provider, external_id, external_label, status,
+                  submitted_by_user_id, submitted_by_email, submitted_by_name,
+                  note, reviewed_by_email, reviewed_at, created_at, updated_at
+           FROM athlete_external_bindings
+           WHERE athlete_ulid = ?`,
+        )
+        .all(toUlid) as ExternalBindingRow[]).map(mapExternalBindingRow);
+
+      const toMap = new Map<string, AthleteExternalBinding>();
+      for (const tb of toRows) {
+        toMap.set(`${tb.provider}\0${tb.externalId}`, tb);
+      }
+
+      const delStmt = this.#db.prepare(
+        "DELETE FROM athlete_external_bindings WHERE id = ?",
+      );
+      const moveStmt = this.#db.prepare(
+        "UPDATE athlete_external_bindings SET athlete_ulid = ?, updated_at = ? WHERE id = ?",
+      );
+
+      for (const fb of fromRows) {
+        const key = `${fb.provider}\0${fb.externalId}`;
+        const tb = toMap.get(key);
+        if (!tb) {
+          moveStmt.run(toUlid, now, fb.id);
+          toMap.set(key, { ...fb, athleteUlid: toUlid, updatedAt: now });
+        } else if (
+          bindingStatusRank(fb.status) > bindingStatusRank(tb.status)
+        ) {
+          delStmt.run(tb.id);
+          moveStmt.run(toUlid, now, fb.id);
+          toMap.set(key, { ...fb, athleteUlid: toUlid, updatedAt: now });
+        } else {
+          delStmt.run(fb.id);
+        }
+      }
+      return fromRows.length;
+    });
+    return Promise.resolve(count);
+  }
+
+  saveNotification(notification: AppNotification): Promise<void> {
+    this.#db
+      .prepare(
+        `INSERT INTO app_notifications (
+          id, audience_role, event_type, actor_email, actor_name,
+          athlete_ulid, binding_id, provider, external_id,
+          message_data, read_by_json, dismissed_by_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          audience_role = excluded.audience_role,
+          event_type = excluded.event_type,
+          actor_email = excluded.actor_email,
+          actor_name = excluded.actor_name,
+          athlete_ulid = excluded.athlete_ulid,
+          binding_id = excluded.binding_id,
+          provider = excluded.provider,
+          external_id = excluded.external_id,
+          message_data = excluded.message_data,
+          read_by_json = excluded.read_by_json,
+          dismissed_by_json = excluded.dismissed_by_json,
+          created_at = excluded.created_at`,
+      )
+      .run(
+        notification.id,
+        notification.audienceRole,
+        notification.eventType,
+        notification.actorEmail,
+        notification.actorName ?? null,
+        notification.athleteUlid,
+        notification.bindingId ?? null,
+        notification.provider ?? null,
+        notification.externalId ?? null,
+        JSON.stringify(notification.messageData ?? {}),
+        JSON.stringify(notification.readBy ?? []),
+        JSON.stringify(notification.dismissedBy ?? []),
+        notification.createdAt,
+      );
+    return Promise.resolve();
+  }
+
+  getNotification(id: string): Promise<AppNotification | null> {
+    const row = this.#db
+      .prepare(
+        `SELECT id, audience_role, event_type, actor_email, actor_name,
+                athlete_ulid, binding_id, provider, external_id,
+                message_data, read_by_json, dismissed_by_json, created_at
+         FROM app_notifications WHERE id = ?`,
+      )
+      .get(id) as AppNotificationRow | undefined;
+    return Promise.resolve(row ? mapNotificationRow(row) : null);
+  }
+
+  listNotifications(opts?: {
+    audienceRole?: string;
+    limit?: number;
+  }): Promise<AppNotification[]> {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts?.audienceRole !== undefined) {
+      clauses.push("audience_role = ?");
+      params.push(opts.audienceRole);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limitSql = opts?.limit !== undefined ? "LIMIT ?" : "";
+    if (opts?.limit !== undefined) {
+      params.push(Math.max(0, opts.limit));
+    }
+    const rows = this.#db
+      .prepare(
+        `SELECT id, audience_role, event_type, actor_email, actor_name,
+                athlete_ulid, binding_id, provider, external_id,
+                message_data, read_by_json, dismissed_by_json, created_at
+         FROM app_notifications
+         ${whereSql}
+         ORDER BY created_at DESC, id DESC
+         ${limitSql}`,
+      )
+      .all(...params) as AppNotificationRow[];
+    return Promise.resolve(rows.map(mapNotificationRow));
   }
 
   async watchRace(

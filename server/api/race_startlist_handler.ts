@@ -29,6 +29,10 @@ import {
   safeNotify,
 } from "../durable_objects/nanotime_race.ts";
 import type { StorageBackend } from "../storage/types.ts";
+import {
+  syncRaceToRegistry,
+  syncStarterToRegistry,
+} from "../timing/athlete_registry.ts";
 import { getPairedIdealAthleteIds } from "../timing/ideal.ts";
 import {
   reduceRaceState,
@@ -246,6 +250,7 @@ export const createAddRaceAthletesHandler = (
 
     if (created.length > 0) {
       await storage.saveRaceAthletes(raceId, created);
+      await syncRaceToRegistry(race, created, storage);
 
       const racePublic = isRacePublic(race);
       if (r2 && racePublic) {
@@ -561,6 +566,7 @@ export const createPatchRaceAthleteHandler = (
     }
 
     await storage.saveRaceAthlete(raceId, updated);
+    await syncStarterToRegistry(storage, raceId, updated);
 
     let tagEvent: TimeSignalTag | undefined;
     let appendedTagChunk: SignalChunk | null = null;
@@ -775,6 +781,7 @@ export const createDeleteRaceAthleteHandler = (
     if (!deleted) {
       return c.json({ error: "Athlete not found" }, 404);
     }
+    await storage.deleteAthleteRaceLink(raceId, athleteId);
 
     const racePublic = isRacePublic(race);
     if (r2 && racePublic) {

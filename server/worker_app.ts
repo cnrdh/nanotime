@@ -6,6 +6,7 @@ import {
   assertSameOriginWebSocketUpgrade,
   type AuthConfig,
   canOperateRace,
+  hasApprovedAthleteAccess,
   isRacePublic,
   isValidRaceId,
   isValidRawEmitChunkName,
@@ -26,6 +27,7 @@ import {
   NANOTIME_HEADER_PREFIX,
   type RaceDoNotification,
   type RaceLiveNotifier,
+  type RaceWsRole,
 } from "./durable_objects/nanotime_race.ts";
 import { type D1DatabaseLike, D1Storage } from "./storage/d1.ts";
 import {
@@ -54,6 +56,7 @@ export interface WorkerEnv {
   NANOTIME_AUTH_SECRET?: string;
   NANOTIME_AUTH_REDIRECT_URI?: string;
   NANOTIME_ADMIN_EMAILS?: string;
+  NANOTIME_SUPERUSER_EMAILS?: string;
   NANOTIME_OPERATOR_EMAILS?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
@@ -115,6 +118,7 @@ export const handleWorkerFetch = async (
       authSecret: env.NANOTIME_AUTH_SECRET,
       redirectUri: env.NANOTIME_AUTH_REDIRECT_URI,
       adminEmails: env.NANOTIME_ADMIN_EMAILS,
+      superuserEmails: env.NANOTIME_SUPERUSER_EMAILS,
       operatorEmails: env.NANOTIME_OPERATOR_EMAILS,
       pollSecret: env.NANOTIME_POLL_SECRET,
     };
@@ -159,10 +163,13 @@ export const handleWorkerFetch = async (
         const user = await readSessionUser(c, authConfig, storage);
         const isOperator = pollOk ||
           (user ? await canOperateRace(user, race, storage) : false);
-        const role: "operator" | "public" = isOperator ? "operator" : "public";
+        let role: RaceWsRole = isOperator ? "operator" : "public";
 
         if (!isRacePublic(race) && role !== "operator") {
-          return c.json({ error: "Race not found" }, 404);
+          if (!(await hasApprovedAthleteAccess(user, race, storage))) {
+            return c.json({ error: "Race not found" }, 404);
+          }
+          role = "athlete";
         }
 
         const status = getRaceLifecycleStatus(race);
@@ -233,8 +240,10 @@ export const handleWorkerFetch = async (
           return c.json({ error: "Signal chunk not found" }, 404);
         }
         const hit = await serveR2SignalChunk(env.R2, id, name);
-        // Do not fall through to full D1 rebuild on R2 miss (prevents unauthenticated DoS)
-        return hit ?? c.json({ error: "Signal chunk not found" }, 404);
+        if (hit) return hit;
+        if (hasSessionCookie(c)) return await next();
+        // Do not fall through to full D1 rebuild on unauthenticated R2 miss (prevents DoS)
+        return c.json({ error: "Signal chunk not found" }, 404);
       });
       root.get("/api/race/:id/raw/emit/:name", async (c, next) => {
         if (isOperatorQuery(c)) {
@@ -247,7 +256,9 @@ export const handleWorkerFetch = async (
           return c.json({ error: "Raw Emit chunk not found" }, 404);
         }
         const hit = await serveR2RawEmitChunk(env.R2, id, name);
-        return hit ?? c.json({ error: "Raw Emit chunk not found" }, 404);
+        if (hit) return hit;
+        if (hasSessionCookie(c)) return await next();
+        return c.json({ error: "Raw Emit chunk not found" }, 404);
       });
       root.get("/api/race/:id", async (c, next) => {
         const id = c.req.param("id");

@@ -19,6 +19,8 @@ export interface AuthUser {
   canPoll: boolean;
   canCreateRace?: boolean;
   orgs?: AuthOrgSummary[];
+  claimedAthleteUlids?: string[];
+  unreadNotificationsCount?: number;
 }
 
 export interface AuthState {
@@ -26,6 +28,7 @@ export interface AuthState {
   authenticated: boolean;
   configured: boolean;
   user: AuthUser | null;
+  unreadNotificationsCount?: number;
 }
 
 export interface T0AppContext {

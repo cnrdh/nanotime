@@ -92,6 +92,86 @@ export interface RaceResultRecord {
   updatedAt: string;
 }
 
+export interface GlobalAthlete {
+  ulid: string;
+  canonicalName: string;
+  gn: string;
+  fn: string;
+  normalizedName: string;
+  birthYear?: number;
+  gender?: string;
+  club?: string;
+  country?: string;
+  mergedIntoUlid?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AthleteMatchConfidence =
+  | "existing"
+  | "external_id"
+  | "tag"
+  | "exact_meta"
+  | "unique_name"
+  | "new"
+  | "manual";
+
+export interface AthleteRaceLink {
+  raceId: string;
+  localAthleteId: string;
+  athleteUlid: string;
+  source: string;
+  matchConfidence: AthleteMatchConfidence | string;
+  gn: string;
+  fn: string;
+  club?: string;
+  birthYear?: number;
+  gender?: string;
+  country?: string;
+  tags?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ExternalBindingStatus = "pending" | "approved" | "rejected";
+
+export interface AthleteExternalBinding {
+  id: string;
+  athleteUlid: string;
+  provider: string;
+  externalId: string;
+  externalLabel?: string;
+  status: ExternalBindingStatus;
+  submittedByUserId?: string;
+  submittedByEmail?: string;
+  submittedByName?: string;
+  note?: string;
+  reviewedByEmail?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type NotificationEventType =
+  | "claim_submitted"
+  | "operator_approved_binding";
+
+export interface AppNotification {
+  id: string;
+  audienceRole: string;
+  eventType: NotificationEventType;
+  actorEmail: string;
+  actorName?: string;
+  athleteUlid: string;
+  bindingId?: string;
+  provider?: string;
+  externalId?: string;
+  messageData: Record<string, unknown>;
+  readBy: string[];
+  dismissedBy: string[];
+  createdAt: string;
+}
+
 export interface StorageBackend {
   /**
    * Optional isolate-scoped cache identity (e.g. underlying `D1Database` binding)
@@ -186,6 +266,36 @@ export interface StorageBackend {
   saveRaceEvent(raceId: string, event: RaceSignalEvent): Promise<{ inserted: boolean }>;
   saveRaceEvents?(raceId: string, events: RaceSignalEvent[]): Promise<{ inserted: boolean }[]>;
   listRaceEvents(raceId: string): Promise<RaceSignalEvent[]>;
+
+  // Global Athlete Identity Registry, External Bindings & Notifications
+  getGlobalAthlete(ulid: string): Promise<GlobalAthlete | null>;
+  saveGlobalAthlete(athlete: GlobalAthlete): Promise<void>;
+  saveGlobalAthletes?(athletes: GlobalAthlete[]): Promise<void>;
+  listGlobalAthletes(opts?: { query?: string; includeMerged?: boolean }): Promise<GlobalAthlete[]>;
+  findGlobalAthletesByNormalizedName(normalizedName: string): Promise<GlobalAthlete[]>;
+  getAthleteRaceLink(raceId: string, localAthleteId: string): Promise<AthleteRaceLink | null>;
+  saveAthleteRaceLink(link: AthleteRaceLink): Promise<void>;
+  saveAthleteRaceLinks(links: AthleteRaceLink[]): Promise<void>;
+  deleteAthleteRaceLink(raceId: string, localAthleteId: string): Promise<boolean>;
+  listAthleteRaceLinksByRace(raceId: string): Promise<AthleteRaceLink[]>;
+  listAthleteRaceLinksByUlid(athleteUlid: string): Promise<AthleteRaceLink[]>;
+  listAthleteRaceLinksByUlids?(athleteUlids: string[]): Promise<AthleteRaceLink[]>;
+  listAthleteRaceLinksByLocalId(localAthleteId: string): Promise<AthleteRaceLink[]>;
+  listAthleteRaceLinksByLocalIds?(localAthleteIds: string[]): Promise<AthleteRaceLink[]>;
+  reassignAthleteRaceLinks(fromUlid: string, toUlid: string): Promise<number>;
+  getExternalBinding(id: string): Promise<AthleteExternalBinding | null>;
+  saveExternalBinding(binding: AthleteExternalBinding): Promise<void>;
+  deleteExternalBinding(id: string): Promise<boolean>;
+  listExternalBindings(opts?: {
+    athleteUlid?: string;
+    provider?: string;
+    externalId?: string;
+    status?: ExternalBindingStatus;
+  }): Promise<AthleteExternalBinding[]>;
+  reassignExternalBindings(fromUlid: string, toUlid: string): Promise<number>;
+  saveNotification(notification: AppNotification): Promise<void>;
+  getNotification(id: string): Promise<AppNotification | null>;
+  listNotifications(opts?: { audienceRole?: string; limit?: number }): Promise<AppNotification[]>;
 
   // Lifecycle
   close(): Promise<void>;

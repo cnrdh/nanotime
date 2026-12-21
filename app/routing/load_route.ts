@@ -21,6 +21,12 @@ async function registerRoute(element: string): Promise<void> {
     case "t0-account":
       await import("../html/t0-account.ts");
       break;
+    case "t0-signup":
+      await import("../html/t0-signup.ts");
+      break;
+    case "t0-athletes":
+      await import("../html/t0-athletes.ts");
+      break;
     case "t0-race-new":
       await import("../html/t0-race-new.ts");
       break;

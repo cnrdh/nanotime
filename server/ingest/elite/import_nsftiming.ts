@@ -8,6 +8,7 @@ import type {
   RaceResultRecord,
   StorageBackend,
 } from "../../storage/types.ts";
+import { syncRaceToRegistry } from "../../timing/athlete_registry.ts";
 import {
   type Category,
   type Group,
@@ -567,6 +568,7 @@ export const importNsfTimingRace = async ({
 
   const race: Race = {
     id: raceId,
+    ...(existingRace?.public !== undefined ? { public: existingRace.public } : {}),
     name: rawRace.Name,
     ...(resolvedSport !== undefined ? { sport: resolvedSport } : {}),
     ...(resolvedDiscipline !== undefined ? { discipline: resolvedDiscipline } : {}),
@@ -646,6 +648,7 @@ export const importNsfTimingRace = async ({
   }
 
   await storage.saveRaceAthletes(race.id, starters);
+  await syncRaceToRegistry(race, starters, storage);
 
   // Build RaceResultRecords from GetTimes
   let savedResults = 0;

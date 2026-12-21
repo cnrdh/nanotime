@@ -153,6 +153,11 @@ export class T0TopbarActions extends LitElement {
     const auth = this.context?.auth;
     const user = auth?.user ?? null;
     const canTimeCurrentRace = Boolean(this.race?.id) && canEditRace(user, this.race);
+    const canManageAthletes = user?.role === "admin" || user?.role === "operator";
+    const unreadNotifications =
+      user?.role === "admin"
+        ? (auth?.unreadNotificationsCount ?? user.unreadNotificationsCount ?? 0)
+        : 0;
     const signInTitle = t("auth.signIn", lang);
     const signInWithGoogle = t("auth.signInWithGoogle", lang);
     const signOutLabel = t("auth.signOut", lang);
@@ -224,6 +229,29 @@ export class T0TopbarActions extends LitElement {
                     ${t0Icon("user", { style: "font-size: 0.95rem;" })}
                     <span>${t("auth.account", lang)}</span>
                   </a>
+                  <a
+                    href="/signup"
+                    class="t0-user-menu-btn"
+                    @click="${() => this.#closeUserMenu()}"
+                  >
+                    ${t0Icon("tag", { style: "font-size: 0.95rem;" })}
+                    <span>${t("auth.claimAthlete", lang)}</span>
+                  </a>
+                  ${canManageAthletes
+                    ? html`
+                      <a
+                        href="/athletes"
+                        class="t0-user-menu-btn t0-user-menu-btn-badged"
+                        @click="${() => this.#closeUserMenu()}"
+                      >
+                        ${t0Icon("users", { style: "font-size: 0.95rem;" })}
+                        <span>${t("auth.globalAthletes", lang)}</span>
+                        ${unreadNotifications > 0
+                          ? html`<span class="t0-unread-badge mono">${unreadNotifications}</span>`
+                          : null}
+                      </a>
+                    `
+                    : null}
                   ${canTimeCurrentRace
                     ? html`
                       <button
@@ -310,6 +338,14 @@ export class T0TopbarActions extends LitElement {
                 >
                   ${googleLogoSvg()}
                   <span>${signInWithGoogle}</span>
+                </a>
+                <a
+                  href="/signup"
+                  class="t0-btn-secondary t0-signin-signup-link"
+                  @click="${() => this.#closeSignIn()}"
+                >
+                  ${t0Icon("tag", { style: "font-size: 0.95rem;" })}
+                  <span>${t("auth.signUpAthlete", lang)}</span>
                 </a>
               </div>
             </div>

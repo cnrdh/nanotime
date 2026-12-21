@@ -11,6 +11,7 @@ import {
 import {
   type AuthConfig,
   canOperateRace,
+  canViewRace,
   isRacePublic,
   readSessionUser,
 } from "./auth.ts";
@@ -87,7 +88,7 @@ export const createRacelistHandler = (
     for (const race of races) {
       if (isRacePublic(race)) {
         visibleRaces.push(race);
-      } else if (viewer && (await canOperateRace(viewer, race, storage))) {
+      } else if (viewer && (await canViewRace(viewer, race, storage))) {
         visibleRaces.push(race);
       }
     }
