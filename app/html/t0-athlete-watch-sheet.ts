@@ -828,7 +828,7 @@ export class T0AthleteWatchSheet extends LitElement {
   accessor #selectedWindowIdx: number | null = null;
 
   @state()
-  accessor #isFullscreen = false;
+  accessor #isFullscreen = true;
 
   @state()
   accessor #candidateSet: WatchComparisonCandidateSet | null = null;
@@ -969,6 +969,8 @@ export class T0AthleteWatchSheet extends LitElement {
     this.#rivalDropdownOpen = false;
     this.#userPickedMapColor = false;
     this.#mapColorBy = "speed";
+    this.#isFullscreen = true;
+    this.#nativeFsActive = false;
     this.#error = "";
     this.#loading = true;
     this.#uploading = false;
