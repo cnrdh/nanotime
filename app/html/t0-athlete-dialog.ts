@@ -834,21 +834,21 @@ export class T0AthleteDialog extends LitElement {
                       heat?.plannedStart ?? (ath.startplanned || "—"),
                       true,
                     )}
-                    ${!hideUnpairedIdeal && td?.start
+                    ${!hideUnpairedIdeal && status !== "DNS" && td?.start
                       ? metaItem(
                         t("athlete.startTime", lang),
                         fmtClockFine(td.start),
                         true,
                       )
                       : null}
-                    ${!hideUnpairedIdeal && td?.finish
+                    ${!hideUnpairedIdeal && status !== "DNS" && td?.finish
                       ? metaItem(
                         t("athlete.finishTime", lang),
                         fmtClockFine(td.finish),
                         true,
                       )
                       : null}
-                    ${!hideUnpairedIdeal && !isIdeal && td?.used
+                    ${!hideUnpairedIdeal && status !== "DNS" && !isIdeal && td?.used
                       ? metaItem(t("athlete.raceTime", lang), formatDurationAtResolution(td.used, resolution), true)
                       : null}
                     ${isIdeal && ideal ? html`

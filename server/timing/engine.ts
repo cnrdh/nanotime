@@ -616,17 +616,18 @@ export const computeAthleteResult = ({
       status = "STARTED";
     }
 
+    const isDns = status === "DNS";
     const record: RaceResultRecord = {
       raceId: race.id,
       athleteId: athlete.id,
-      startNs: overallStartNs,
-      startSource: overallStartSource,
-      finishNs,
-      usedNs,
-      usedDurationIso,
+      startNs: isDns ? null : overallStartNs,
+      startSource: isDns ? "none" : overallStartSource,
+      finishNs: isDns ? null : finishNs,
+      usedNs: isDns ? null : usedNs,
+      usedDurationIso: isDns ? null : usedDurationIso,
       status,
-      passes: flattenedPasses,
-      runs: runRecords,
+      passes: isDns ? [] : flattenedPasses,
+      runs: isDns ? [] : runRecords,
       updatedAt: nowIso ?? Temporal.Now.instant().toString(),
     };
     if (athlete.bib !== undefined) {
@@ -679,16 +680,17 @@ export const computeAthleteResult = ({
     status = "STARTED";
   }
 
+  const isDns = status === "DNS";
   const record: RaceResultRecord = {
     raceId: race.id,
     athleteId: athlete.id,
-    startNs,
-    startSource,
-    finishNs,
-    usedNs,
-    usedDurationIso,
+    startNs: isDns ? null : startNs,
+    startSource: isDns ? "none" : startSource,
+    finishNs: isDns ? null : finishNs,
+    usedNs: isDns ? null : usedNs,
+    usedDurationIso: isDns ? null : usedDurationIso,
     status,
-    passes: evaluated.passes,
+    passes: isDns ? [] : evaluated.passes,
     updatedAt: nowIso ?? Temporal.Now.instant().toString(),
   };
 
