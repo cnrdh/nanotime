@@ -16,6 +16,7 @@ import {
   type DeviceWindow,
   type EventSample,
   MAX_DEVICE_LOG_BYTES,
+  msToMinPerKm,
   type ParsedDeviceLog,
   parseDeviceLogJson,
   type RaceTimesInput,
@@ -60,6 +61,16 @@ import {
   type WatchComparisonCandidateSet,
   type WatchRivalComparison,
 } from "../helpers/watch_comparison.ts";
+import {
+  computeWatchPerformance,
+  type GradeBandKey,
+  type PerformanceCurveMetric,
+  type PerformanceCurvePoint,
+  type PerformanceCurveSeries,
+  prefersPaceUnit,
+  samplePerformanceAtTime,
+  type WatchPerformanceSummary,
+} from "../helpers/watch_performance.ts";
 
 export type { T0RaceContext };
 
@@ -102,7 +113,34 @@ interface DualAxisSeries {
   rightTicks: number[];
 }
 
+interface PrecomputedGapChart {
+  actual: TimeSeriesPathResult;
+  adjusted: TimeSeriesPathResult;
+  gapTicks: number[];
+  gapDomain: NumericDomain;
+  gradePos: TimeSeriesPathResult | null;
+  gradeNeg: TimeSeriesPathResult | null;
+  gradeLine: TimeSeriesPathResult | null;
+  gradeTicks: number[];
+  gradeDomain: NumericDomain;
+}
+
+interface PrecomputedDynamicsChart {
+  cycleLength: TimeSeriesPathResult | null;
+  cycleTicks: number[];
+  vam: TimeSeriesPathResult | null;
+  vamTicks: number[];
+}
+
+interface PrecomputedAerobicChart {
+  ef: TimeSeriesPathResult;
+  hr: TimeSeriesPathResult;
+  efTicks: number[];
+  hrTicks: number[];
+}
+
 interface PrecomputedCharts {
+  performance: WatchPerformanceSummary;
   elevation: TimeSeriesPathResult;
   elevationTicks: number[];
   gpsElevation: TimeSeriesPathResult | null;
@@ -115,6 +153,10 @@ interface PrecomputedCharts {
   speedElevation: TimeSeriesPathResult;
   speedTicks: number[];
   autolapStepsPath: string;
+
+  gap: PrecomputedGapChart | null;
+  dynamics: PrecomputedDynamicsChart | null;
+  aerobic: PrecomputedAerobicChart | null;
 
   cadenceDistance: DualAxisSeries;
   gnssErrors: {
@@ -348,9 +390,114 @@ const targetZoneLabel = (
 };
 
 const xAtSec = (tSec: number, durationSec: number): number => {
-  const dur = Math.max(1e-6, durationSec);
-  const clamped = Math.max(0, Math.min(dur, tSec));
+  const dur = Math.max(1, Number.isFinite(durationSec) ? durationSec : 1);
+  const safeT = Number.isFinite(tSec) ? tSec : 0;
+  const clamped = Math.max(0, Math.min(dur, safeT));
   return PAD_L + (clamped / dur) * PLOT_W;
+};
+
+const clampNum = (value: number, min: number, max: number): number =>
+  value < min ? min : value > max ? max : value;
+
+const negatedPaceValue = (paceMinPerKm: number | null | undefined): number | null => {
+  if (
+    paceMinPerKm === null ||
+    paceMinPerKm === undefined ||
+    !Number.isFinite(paceMinPerKm) ||
+    paceMinPerKm <= 0
+  ) {
+    return null;
+  }
+  return -clampNum(paceMinPerKm, 1.5, 25.0);
+};
+
+const computeNegatedPaceDomain = (
+  negatedValues: readonly (number | null | undefined)[],
+): NumericDomain => {
+  const raw = computeNumericDomain(negatedValues, {
+    padRatio: 0.08,
+    minSpan: 0.5,
+    fallbackMin: -10,
+    fallbackMax: -3,
+  });
+  let min = clampNum(raw.min, -20.0, -1.5);
+  let max = clampNum(raw.max, -20.0, -1.5);
+  if (max - min < 0.5) {
+    if (min <= -19.5) {
+      max = min + 0.5;
+    } else if (max >= -2.0) {
+      min = max - 0.5;
+    } else {
+      min = clampNum(max - 0.5, -20.0, -1.5);
+    }
+  }
+  if (!(max > min)) {
+    return { min: -10, max: -3 };
+  }
+  return { min, max };
+};
+
+const clampSeriesToDomain = (
+  points: readonly { tSec: number; value: number | null }[],
+  domain: NumericDomain,
+): { tSec: number; value: number | null }[] =>
+  points.map((p) => ({
+    tSec: p.tSec,
+    value:
+      p.value !== null && Number.isFinite(p.value)
+        ? clampNum(p.value, domain.min, domain.max)
+        : null,
+  }));
+
+const formatCurveDuration = (windowSec: number): string => {
+  const s = Math.max(1, Math.round(windowSec));
+  if (s < 60) return `${s}s`;
+  if (s % 3600 === 0) return `${s / 3600}h`;
+  if (s < 3600 && s % 60 === 0) return `${s / 60}m`;
+  if (s >= 3600) {
+    const h = Math.floor(s / 3600);
+    const m = Math.round((s % 3600) / 60);
+    return m > 0 ? `${h}h${m}m` : `${h}h`;
+  }
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem > 0 ? `${m}m${rem}s` : `${m}m`;
+};
+
+const formatEffortValue = (
+  unitMode: "pace" | "speed",
+  speedKmh: number | null,
+  paceMinPerKm: number | null,
+  lang: string,
+  withUnit = true,
+): string => {
+  switch (unitMode) {
+    case "pace": {
+      const txt = formatPaceMinPerKm(paceMinPerKm);
+      if (txt === "—" || !withUnit) return txt;
+      return `${txt} ${t("watch.unitPace", lang)}`;
+    }
+    case "speed": {
+      if (speedKmh === null || !Number.isFinite(speedKmh)) return "—";
+      const txt = speedKmh.toFixed(1);
+      return withUnit ? `${txt} ${t("watch.unitKmh", lang)}` : txt;
+    }
+  }
+};
+
+const gradeBandLabel = (key: GradeBandKey, lang: string): string => {
+  switch (key) {
+    case "steepDescent":
+      return t("watch.gradeSteepDescent", lang);
+    case "descent":
+      return t("watch.gradeDescent", lang);
+    case "flat":
+      return t("watch.gradeFlat", lang);
+    case "climb":
+      return t("watch.gradeClimb", lang);
+    case "steepClimb":
+      return t("watch.gradeSteepClimb", lang);
+  }
 };
 
 const precomputeCharts = (parsed: ParsedDeviceLog): PrecomputedCharts => {
@@ -359,6 +506,8 @@ const precomputeCharts = (parsed: ParsedDeviceLog): PrecomputedCharts => {
   const gps = parsed.samples.gps;
   const gnss = parsed.samples.gnss;
   const battery = parsed.samples.battery;
+  const performance = computeWatchPerformance(parsed);
+  const isPace = performance.unitMode === "pace";
 
   // 1. Elevation + GPS Altitude (upper band y: 12..126) + Vertical Speed (y: 136..172)
   const baroSeries = downsampleNullableSeries(
@@ -439,14 +588,49 @@ const precomputeCharts = (parsed: ParsedDeviceLog): PrecomputedCharts => {
       )
     : null;
 
-  // 2. Speed & Autolap step reference
-  const speedSeries = downsampleNullableSeries(
-    motion.map((m) => ({ tSec: m.tSec, value: m.speedKmh })),
-    420,
+  // 2. Speed / Pace & Autolap step reference
+  const autolapWindows = parsed.windows.filter((w) =>
+    isPace
+      ? w.speed.avgPaceMinPerKm !== null || w.speed.avgKmh !== null
+      : w.speed.avgKmh !== null,
   );
-  const speedDomain = computeNumericDomain(
-    [0, ...speedSeries.map((p) => p.value)],
-    { includeZero: true, padRatio: 0.08, minSpan: 5, fallbackMin: 0, fallbackMax: 30 },
+  const rawSpeedPoints = isPace
+    ? motion.map((m) => ({
+        tSec: m.tSec,
+        value: negatedPaceValue(
+          m.paceMinPerKm ??
+            (m.speedMps !== null ? msToMinPerKm(m.speedMps) : null),
+        ),
+      }))
+    : motion.map((m) => ({ tSec: m.tSec, value: m.speedKmh }));
+
+  const autolapNegPaces = isPace
+    ? autolapWindows.map((w) =>
+        negatedPaceValue(
+          w.speed.avgPaceMinPerKm ??
+            (w.speed.avgKmh !== null && w.speed.avgKmh > 0.18
+              ? msToMinPerKm(w.speed.avgKmh / 3.6)
+              : null),
+        ),
+      )
+    : [];
+
+  const speedDomain = isPace
+    ? computeNegatedPaceDomain([
+        ...rawSpeedPoints.map((p) => p.value),
+        ...autolapNegPaces,
+      ])
+    : computeNumericDomain([0, ...rawSpeedPoints.map((p) => p.value)], {
+        includeZero: true,
+        padRatio: 0.08,
+        minSpan: 5,
+        fallbackMin: 0,
+        fallbackMax: 30,
+      });
+
+  const speedSeries = downsampleNullableSeries(
+    isPace ? clampSeriesToDomain(rawSpeedPoints, speedDomain) : rawSpeedPoints,
+    420,
   );
   const speed = buildTimeSeriesPaths(speedSeries, {
     width: CHART_W,
@@ -470,21 +654,278 @@ const precomputeCharts = (parsed: ParsedDeviceLog): PrecomputedCharts => {
   });
   const speedTicks = computeTicks(speedDomain.min, speedDomain.max, 4);
 
-  const autolapWindows = parsed.windows.filter(
-    (w) => w.type === "Autolap" && w.speed.avgKmh !== null,
-  );
   const plotH = CHART_H - PAD_T - PAD_B;
   const speedSpan = Math.max(1e-6, speedDomain.max - speedDomain.min);
   const autolapStepsPath = autolapWindows
     .map((w) => {
-      const avg = w.speed.avgKmh as number;
+      const rawVal = isPace
+        ? negatedPaceValue(
+            w.speed.avgPaceMinPerKm ??
+              (w.speed.avgKmh !== null && w.speed.avgKmh > 0.18
+                ? msToMinPerKm(w.speed.avgKmh / 3.6)
+                : null),
+          )
+        : w.speed.avgKmh;
+      if (rawVal === null || !Number.isFinite(rawVal)) return "";
+      const val = isPace
+        ? clampNum(rawVal, speedDomain.min, speedDomain.max)
+        : rawVal;
       const x1 = xAtSec(w.startSec, dur);
       const x2 = xAtSec(w.endSec, dur);
-      const y =
-        PAD_T + plotH - ((avg - speedDomain.min) / speedSpan) * plotH;
+      const y = PAD_T + plotH - ((val - speedDomain.min) / speedSpan) * plotH;
+      if (!Number.isFinite(x1) || !Number.isFinite(x2) || !Number.isFinite(y)) {
+        return "";
+      }
       return `M ${x1.toFixed(2)} ${y.toFixed(2)} L ${x2.toFixed(2)} ${y.toFixed(2)}`;
     })
+    .filter(Boolean)
     .join(" ");
+
+  // 2b. GAP & Course Gradient
+  let gapChart: PrecomputedGapChart | null = null;
+  if (performance.hasGapStream) {
+    const rawActual = isPace
+      ? performance.gapStream.map((p) => ({
+          tSec: p.tSec,
+          value: negatedPaceValue(p.actualPaceMinPerKm),
+        }))
+      : performance.gapStream.map((p) => ({
+          tSec: p.tSec,
+          value: p.actualSpeedKmh,
+        }));
+    const rawAdjusted = isPace
+      ? performance.gapStream.map((p) => ({
+          tSec: p.tSec,
+          value: negatedPaceValue(p.gapPaceMinPerKm),
+        }))
+      : performance.gapStream.map((p) => ({
+          tSec: p.tSec,
+          value: p.gapSpeedKmh,
+        }));
+    const gapDomain = isPace
+      ? computeNegatedPaceDomain([
+          ...rawActual.map((p) => p.value),
+          ...rawAdjusted.map((p) => p.value),
+        ])
+      : computeNumericDomain(
+          [
+            0,
+            ...rawActual.map((p) => p.value),
+            ...rawAdjusted.map((p) => p.value),
+          ],
+          {
+            includeZero: true,
+            padRatio: 0.08,
+            minSpan: 5,
+            fallbackMin: 0,
+            fallbackMax: 30,
+          },
+        );
+    const actualSeries = downsampleNullableSeries(
+      isPace ? clampSeriesToDomain(rawActual, gapDomain) : rawActual,
+      380,
+    );
+    const adjustedSeries = downsampleNullableSeries(
+      isPace ? clampSeriesToDomain(rawAdjusted, gapDomain) : rawAdjusted,
+      380,
+    );
+    const gapOpts = {
+      width: CHART_W,
+      height: CHART_H_ELEV,
+      padLeft: PAD_L,
+      padRight: PAD_R,
+      padTop: 12,
+      padBottom: 70,
+      durationSec: dur,
+      domain: gapDomain,
+    };
+
+    const gradeSeries = downsampleNullableSeries(
+      performance.gapStream.map((p) => ({ tSec: p.tSec, value: p.gradePct })),
+      360,
+    );
+    const finiteGrades = gradeSeries
+      .map((p) => p.value)
+      .filter((v): v is number => v !== null && Number.isFinite(v));
+    const absGrade =
+      finiteGrades.length > 0
+        ? Math.max(5, ...finiteGrades.map((v) => Math.abs(v)))
+        : 10;
+    const gradeDomain: NumericDomain = { min: -absGrade, max: absGrade };
+    const gradeOpts = {
+      width: CHART_W,
+      height: CHART_H_ELEV,
+      padLeft: PAD_L,
+      padRight: PAD_R,
+      padTop: 136,
+      padBottom: PAD_B,
+      durationSec: dur,
+      domain: gradeDomain,
+      baselineValue: 0,
+    };
+    const gradeLine =
+      finiteGrades.length > 0
+        ? buildTimeSeriesPaths(gradeSeries, gradeOpts)
+        : null;
+    const gradePos = gradeLine
+      ? buildTimeSeriesPaths(
+          gradeSeries.map((p) => ({
+            tSec: p.tSec,
+            value: p.value !== null ? Math.max(0, p.value) : null,
+          })),
+          gradeOpts,
+        )
+      : null;
+    const gradeNeg = gradeLine
+      ? buildTimeSeriesPaths(
+          gradeSeries.map((p) => ({
+            tSec: p.tSec,
+            value: p.value !== null ? Math.min(0, p.value) : null,
+          })),
+          gradeOpts,
+        )
+      : null;
+
+    gapChart = {
+      actual: buildTimeSeriesPaths(actualSeries, gapOpts),
+      adjusted: buildTimeSeriesPaths(adjustedSeries, gapOpts),
+      gapTicks: computeTicks(gapDomain.min, gapDomain.max, 4),
+      gapDomain,
+      gradePos,
+      gradeNeg,
+      gradeLine,
+      gradeTicks: computeTicks(gradeDomain.min, gradeDomain.max, 3),
+      gradeDomain,
+    };
+  }
+
+  // 2c. Cycle / Stride Length & Climb Rate (VAM)
+  let dynamicsChart: PrecomputedDynamicsChart | null = null;
+  if (performance.hasCycleLength || performance.hasVam) {
+    const cycleSeries = downsampleNullableSeries(
+      performance.gapStream.map((p) => ({
+        tSec: p.tSec,
+        value: p.cycleLengthM,
+      })),
+      360,
+    );
+    const vamSeries = downsampleNullableSeries(
+      performance.gapStream.map((p) => ({
+        tSec: p.tSec,
+        value: p.vamMph,
+      })),
+      360,
+    );
+    const cycleDomain = computeNumericDomain(
+      [0, ...cycleSeries.map((p) => p.value)],
+      {
+        includeZero: true,
+        padRatio: 0.1,
+        minSpan: 1,
+        fallbackMin: 0,
+        fallbackMax: 8,
+      },
+    );
+    const vamDomain = computeNumericDomain(
+      [0, ...vamSeries.map((p) => p.value)],
+      {
+        includeZero: true,
+        padRatio: 0.1,
+        minSpan: 100,
+        fallbackMin: 0,
+        fallbackMax: 1200,
+      },
+    );
+    dynamicsChart = {
+      cycleLength: performance.hasCycleLength
+        ? buildTimeSeriesPaths(cycleSeries, {
+            width: CHART_W,
+            height: CHART_H,
+            padLeft: PAD_L,
+            padRight: PAD_R,
+            padTop: PAD_T,
+            padBottom: PAD_B,
+            durationSec: dur,
+            domain: cycleDomain,
+          })
+        : null,
+      cycleTicks: computeTicks(cycleDomain.min, cycleDomain.max, 4),
+      vam: performance.hasVam
+        ? buildTimeSeriesPaths(vamSeries, {
+            width: CHART_W,
+            height: CHART_H,
+            padLeft: PAD_L,
+            padRight: PAD_R,
+            padTop: PAD_T,
+            padBottom: PAD_B,
+            durationSec: dur,
+            domain: vamDomain,
+          })
+        : null,
+      vamTicks: computeTicks(vamDomain.min, vamDomain.max, 4),
+    };
+  }
+
+  // 2d. Aerobic Efficiency & Cardiac Drift
+  let aerobicChart: PrecomputedAerobicChart | null = null;
+  if (performance.aerobicDecoupling.available) {
+    const efSeries = downsampleNullableSeries(
+      performance.aerobicDecoupling.points.map((p) => ({
+        tSec: p.tSec,
+        value: p.ef,
+      })),
+      360,
+    );
+    const hrAeSeries = downsampleNullableSeries(
+      performance.aerobicDecoupling.points.map((p) => ({
+        tSec: p.tSec,
+        value: p.hrBpm,
+      })),
+      360,
+    );
+    const efDomain = computeNumericDomain(
+      efSeries.map((p) => p.value),
+      {
+        padRatio: 0.12,
+        minSpan: 0.2,
+        fallbackMin: 0.5,
+        fallbackMax: 2.5,
+      },
+    );
+    const hrAeDomain = computeNumericDomain(
+      hrAeSeries.map((p) => p.value),
+      {
+        padRatio: 0.08,
+        minSpan: 20,
+        fallbackMin: 90,
+        fallbackMax: 190,
+      },
+    );
+    aerobicChart = {
+      ef: buildTimeSeriesPaths(efSeries, {
+        width: CHART_W,
+        height: CHART_H,
+        padLeft: PAD_L,
+        padRight: PAD_R,
+        padTop: PAD_T,
+        padBottom: PAD_B,
+        durationSec: dur,
+        domain: efDomain,
+      }),
+      hr: buildTimeSeriesPaths(hrAeSeries, {
+        width: CHART_W,
+        height: CHART_H,
+        padLeft: PAD_L,
+        padRight: PAD_R,
+        padTop: PAD_T,
+        padBottom: PAD_B,
+        durationSec: dur,
+        domain: hrAeDomain,
+      }),
+      efTicks: computeTicks(efDomain.min, efDomain.max, 4),
+      hrTicks: computeTicks(hrAeDomain.min, hrAeDomain.max, 4),
+    };
+  }
 
   // 3. Cadence & Cumulative Distance
   const cadSeries = downsampleNullableSeries(
@@ -716,6 +1157,7 @@ const precomputeCharts = (parsed: ParsedDeviceLog): PrecomputedCharts => {
   };
 
   return {
+    performance,
     elevation,
     elevationTicks,
     gpsElevation,
@@ -727,6 +1169,9 @@ const precomputeCharts = (parsed: ParsedDeviceLog): PrecomputedCharts => {
     speedElevation,
     speedTicks,
     autolapStepsPath,
+    gap: gapChart,
+    dynamics: dynamicsChart,
+    aerobic: aerobicChart,
     cadenceDistance,
     gnssErrors,
     battery: batteryCharts,
@@ -863,6 +1308,16 @@ export class T0AthleteWatchSheet extends LitElement {
   @state()
   accessor #rivalDropdownOpen = false;
 
+  @state()
+  accessor #perfCurveMetric: PerformanceCurveMetric = "speed";
+
+  @state()
+  accessor #selectedPerfWindow: {
+    startSec: number;
+    endSec: number;
+    windowSec: number;
+  } | null = null;
+
   #userPickedMapColor = false;
   #unsubscribeMachine: (() => void) | null = null;
   #loadSeq = 0;
@@ -990,6 +1445,8 @@ export class T0AthleteWatchSheet extends LitElement {
     this.#replaceOpen = false;
     this.#currentSec = 0;
     this.#selectedWindowIdx = null;
+    this.#perfCurveMetric = "speed";
+    this.#selectedPerfWindow = null;
     this.#mapZoom = 1;
     this.#mapPanX = 0;
     this.#mapPanY = 0;
@@ -1049,10 +1506,19 @@ export class T0AthleteWatchSheet extends LitElement {
     });
     this.#currentSec = 0;
     this.#selectedWindowIdx = null;
+    this.#selectedPerfWindow = null;
     this.#replaceOpen = false;
     this.#mapZoom = 1;
     this.#mapPanX = 0;
     this.#mapPanY = 0;
+
+    const perf = this.#charts?.performance;
+    if (
+      (this.#perfCurveMetric === "power" && !perf?.curves.power) ||
+      (this.#perfCurveMetric === "hr" && !perf?.curves.hr)
+    ) {
+      this.#perfCurveMetric = "speed";
+    }
 
     if (parsed.windows.some((w) => w.type === "Autolap")) {
       this.#windowTab = "Autolap";
@@ -1241,6 +1707,8 @@ export class T0AthleteWatchSheet extends LitElement {
     this.#comparison = null;
     this.#deltaGpsSegments = null;
     this.#selectedSegmentIdx = null;
+    this.#perfCurveMetric = "speed";
+    this.#selectedPerfWindow = null;
     this.#error = "";
     this.#replaceOpen = false;
   }
@@ -1298,9 +1766,10 @@ export class T0AthleteWatchSheet extends LitElement {
     const svgEl = e.currentTarget as SVGSVGElement;
     const rect = svgEl.getBoundingClientRect();
     if (rect.width <= 0) return;
+    const dur = Math.max(1, this.#parsed.durationSec);
     const svgX = ((e.clientX - rect.left) / rect.width) * CHART_W;
     const frac = Math.max(0, Math.min(1, (svgX - PAD_L) / PLOT_W));
-    this.#seekTo(frac * this.#parsed.durationSec);
+    this.#seekTo(Math.min(this.#parsed.durationSec, frac * dur));
   }
 
   #zoomMap(factor: number) {
@@ -1453,7 +1922,7 @@ export class T0AthleteWatchSheet extends LitElement {
     hideLeftLabels = false,
   ): SVGTemplateResult {
     const parsed = this.#parsed!;
-    const dur = Math.max(1e-6, parsed.durationSec);
+    const dur = Math.max(1, parsed.durationSec);
     const plotH = Math.max(1, height - padTop - padBottom);
     const span = Math.max(1e-9, domain.max - domain.min);
     const cursorX = xAtSec(this.#currentSec, dur);
@@ -1465,10 +1934,22 @@ export class T0AthleteWatchSheet extends LitElement {
       this.#selectedSegmentIdx !== null
         ? this.#comparison?.segments[this.#selectedSegmentIdx] ?? null
         : null;
+    const selectedPerf = this.#selectedPerfWindow;
 
     const timeTicks = computeTicks(0, dur, 5);
 
     return svg`
+      ${selectedPerf
+        ? svg`<rect
+            x="${xAtSec(selectedPerf.startSec, dur).toFixed(2)}"
+            y="${padTop}"
+            width="${Math.max(2, xAtSec(selectedPerf.endSec, dur) - xAtSec(selectedPerf.startSec, dur)).toFixed(2)}"
+            height="${plotH}"
+            fill="#f59e0b"
+            opacity="0.14"
+          />`
+        : null}
+
       ${selectedSeg
         ? svg`<rect
             x="${xAtSec(selectedSeg.startWatchSec, dur).toFixed(2)}"
@@ -1596,9 +2077,13 @@ export class T0AthleteWatchSheet extends LitElement {
     sampledRival: SampledRivalState,
   ) {
     const parsed = this.#parsed!;
-    const dur = Math.max(1e-6, parsed.durationSec);
+    const dur = Math.max(1, parsed.durationSec);
     const alignment = this.#alignment;
     const comparison = this.#comparison;
+    const perf = this.#charts?.performance ?? null;
+    const sampledPerf = perf
+      ? samplePerformanceAtTime(perf, this.#currentSec)
+      : null;
     const activeLap = sampled.activeWindows.find((w) => w.type === "Autolap") ??
       sampled.activeWindows.find((w) => w.type === "Lap") ??
       null;
@@ -1723,6 +2208,40 @@ export class T0AthleteWatchSheet extends LitElement {
                 <span class="t0-watch-live-label">${t("watch.hr", lang)}</span>
                 <span class="t0-watch-live-val mono">${sampled.motion.hrBpm !== null
                   ? `${Math.round(sampled.motion.hrBpm)} ${t("watch.unitBpm", lang)}`
+                  : "—"}</span>
+              </div>`
+            : null}
+          ${perf?.hasGapStream && sampledPerf
+            ? html`
+              <div class="t0-watch-live-cell">
+                <span class="t0-watch-live-label">${t("watch.gapLabel", lang)}</span>
+                <span class="t0-watch-live-val mono">${formatEffortValue(
+                  perf.unitMode,
+                  sampledPerf.gapSpeedKmh,
+                  sampledPerf.gapPaceMinPerKm,
+                  lang,
+                )}</span>
+              </div>
+              <div class="t0-watch-live-cell">
+                <span class="t0-watch-live-label">${t("watch.grade", lang)}</span>
+                <span class="t0-watch-live-val mono">${sampledPerf.gradePct !== null
+                  ? `${sampledPerf.gradePct >= 0 ? "+" : ""}${sampledPerf.gradePct.toFixed(1)}${t("watch.unitPct", lang)}`
+                  : "—"}</span>
+              </div>
+            `
+            : null}
+          ${perf?.hasCycleLength && sampledPerf
+            ? html`<div class="t0-watch-live-cell">
+                <span class="t0-watch-live-label">${t("watch.cycleLength", lang)}</span>
+                <span class="t0-watch-live-val mono">${sampledPerf.cycleLengthM !== null
+                  ? `${sampledPerf.cycleLengthM.toFixed(2)} ${t("watch.unitM", lang)}`
+                  : "—"}</span>
+              </div>`
+            : perf?.hasVam && sampledPerf
+            ? html`<div class="t0-watch-live-cell">
+                <span class="t0-watch-live-label">${t("watch.vam", lang)}</span>
+                <span class="t0-watch-live-val mono">${sampledPerf.vamMph !== null
+                  ? `${Math.round(sampledPerf.vamMph)} ${t("watch.unitMPerHour", lang)}`
                   : "—"}</span>
               </div>`
             : null}
@@ -2072,11 +2591,14 @@ export class T0AthleteWatchSheet extends LitElement {
       Math.min(120, Math.max(48, MAP_W * 0.18)),
     );
 
+    const isPace = prefersPaceUnit(parsed.header.activityTypeKey);
     const colorLegendMin = (() => {
       if (colored.minValue === null) return "—";
       switch (this.#mapColorBy) {
         case "speed":
-          return `${colored.minValue.toFixed(1)} ${t("watch.unitKmh", lang)}`;
+          return isPace
+            ? `${formatPaceMinPerKm(msToMinPerKm(colored.minValue / 3.6))} ${t("watch.unitPace", lang)}`
+            : `${colored.minValue.toFixed(1)} ${t("watch.unitKmh", lang)}`;
         case "altitude":
           return `${Math.round(colored.minValue)} ${t("watch.unitM", lang)}`;
         case "verticalSpeed":
@@ -2092,7 +2614,9 @@ export class T0AthleteWatchSheet extends LitElement {
       if (colored.maxValue === null) return "—";
       switch (this.#mapColorBy) {
         case "speed":
-          return `${colored.maxValue.toFixed(1)} ${t("watch.unitKmh", lang)}`;
+          return isPace
+            ? `${formatPaceMinPerKm(msToMinPerKm(colored.maxValue / 3.6))} ${t("watch.unitPace", lang)}`
+            : `${colored.maxValue.toFixed(1)} ${t("watch.unitKmh", lang)}`;
         case "altitude":
           return `${Math.round(colored.maxValue)} ${t("watch.unitM", lang)}`;
         case "verticalSpeed":
@@ -2108,7 +2632,10 @@ export class T0AthleteWatchSheet extends LitElement {
       ...(comparison && this.#deltaGpsSegments
         ? [{ id: "delta" as const, label: t("watch.mapColorDelta", lang) }]
         : []),
-      { id: "speed", label: t("watch.mapColorSpeed", lang) },
+      {
+        id: "speed",
+        label: isPace ? t("watch.mapColorPace", lang) : t("watch.mapColorSpeed", lang),
+      },
       { id: "altitude", label: t("watch.mapColorAltitude", lang) },
       { id: "verticalSpeed", label: t("watch.mapColorVerticalSpeed", lang) },
       { id: "lap", label: t("watch.mapColorLap", lang) },
@@ -2490,7 +3017,8 @@ export class T0AthleteWatchSheet extends LitElement {
     const charts = this.#charts;
     if (!comp || !parsed || !charts || comp.segments.length === 0) return null;
 
-    const dur = Math.max(1e-6, parsed.durationSec);
+    const dur = Math.max(1, parsed.durationSec);
+    const isPace = prefersPaceUnit(parsed.header.activityTypeKey);
     const padTop = 16;
     const padBottom = 24;
     const plotH = CHART_H_DELTA - padTop - padBottom;
@@ -2753,7 +3281,7 @@ export class T0AthleteWatchSheet extends LitElement {
               <span role="columnheader">${t("watch.rivalColDeltaPerKm", lang)}</span>
               <span role="columnheader">${t("watch.rivalColCumDelta", lang)}</span>
               <span role="columnheader">${t("watch.rivalColLegRank", lang)}</span>
-              <span role="columnheader">${t("watch.speed", lang)}</span>
+              <span role="columnheader">${isPace ? t("watch.pace", lang) : t("watch.speed", lang)}</span>
             </div>
             ${comp.segments.map((seg) => {
               const isActive = activeSegIdx === seg.index;
@@ -2795,7 +3323,11 @@ export class T0AthleteWatchSheet extends LitElement {
                   <span class="mono t0-watch-delta-text" data-tone="${tone}" role="cell">${seg.deltaSecPerKm !== null ? `${formatSignedDeltaSec(seg.deltaSecPerKm)}/${t("watch.unitKm", lang)}` : "—"}</span>
                   <span class="mono t0-watch-delta-text" data-tone="${cumTone}" role="cell">${formatSignedDeltaSec(seg.cumDeltaSec)}</span>
                   <span class="mono" role="cell">${seg.legRank !== null ? `#${seg.legRank}/${seg.legTotal}` : "—"}</span>
-                  <span class="mono" role="cell">${seg.avgSpeedKmh !== null ? `${seg.avgSpeedKmh.toFixed(1)}` : "—"}</span>
+                  <span class="mono" role="cell">${seg.avgSpeedKmh !== null
+                    ? isPace
+                      ? formatPaceMinPerKm(msToMinPerKm(seg.avgSpeedKmh / 3.6))
+                      : `${seg.avgSpeedKmh.toFixed(1)}`
+                    : "—"}</span>
                 </button>
               `;
             })}
@@ -2808,8 +3340,10 @@ export class T0AthleteWatchSheet extends LitElement {
   #renderSynchronizedCharts(lang: string, sampledRival: SampledRivalState) {
     const parsed = this.#parsed!;
     const charts = this.#charts!;
+    const perf = charts.performance;
+    const isPace = perf.unitMode === "pace";
     const alignment = this.#alignment;
-    const dur = Math.max(1e-6, parsed.durationSec);
+    const dur = Math.max(1, parsed.durationSec);
 
     const bindScrubEvents = (
       e: PointerEvent,
@@ -2853,12 +3387,12 @@ export class T0AthleteWatchSheet extends LitElement {
           <div class="t0-watch-card-head">
             <div>
               <h3>${t("watch.chartSpeedTitle", lang)}</h3>
-              <p class="t0-watch-card-sub">${t("watch.chartSpeedSub", lang)}</p>
+              <p class="t0-watch-card-sub">${isPace ? t("watch.chartSpeedPaceSub", lang) : t("watch.chartSpeedSub", lang)}</p>
             </div>
             <div class="t0-watch-chart-legend">
               <span class="t0-watch-chart-legend-item">
                 <span class="t0-watch-swatch" style="background: #059669;"></span>
-                <span>${t("watch.seriesSpeed", lang)} (${t("watch.unitKmh", lang)})</span>
+                <span>${isPace ? t("watch.seriesPace", lang) : t("watch.seriesSpeed", lang)} (${isPace ? t("watch.unitPace", lang) : t("watch.unitKmh", lang)})</span>
               </span>
               ${charts.autolapStepsPath
                 ? html`<span class="t0-watch-chart-legend-item">
@@ -2895,7 +3429,7 @@ export class T0AthleteWatchSheet extends LitElement {
                 charts.speed.domain,
                 PAD_T,
                 PAD_B,
-                (v) => `${v.toFixed(0)}`,
+                isPace ? (v) => formatPaceMinPerKm(-v) : (v) => `${v.toFixed(0)}`,
                 charts.speedElevation.linePath ? charts.elevationTicks : undefined,
                 charts.speedElevation.linePath ? charts.speedElevation.domain : undefined,
                 charts.speedElevation.linePath
@@ -2995,8 +3529,244 @@ export class T0AthleteWatchSheet extends LitElement {
           </div>
         </article>
 
+        <!-- 2b. Grade-Adjusted Effort (GAP) & Course Gradient -->
+        ${charts.gap
+          ? html`
+            <article class="t0-watch-chart-card">
+              <div class="t0-watch-card-head">
+                <div>
+                  <h3>${t("watch.chartGapTitle", lang)}</h3>
+                  <p class="t0-watch-card-sub">${t("watch.chartGapSub", lang)}</p>
+                </div>
+                <div class="t0-watch-chart-legend">
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #059669;"></span>
+                    <span>${isPace ? t("watch.seriesActualPace", lang) : t("watch.seriesActualSpeed", lang)} (${isPace ? t("watch.unitPace", lang) : t("watch.unitKmh", lang)})</span>
+                  </span>
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #f59e0b;"></span>
+                    <span>${isPace ? t("watch.seriesGapPace", lang) : t("watch.seriesGapSpeed", lang)}</span>
+                  </span>
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #3b82f6;"></span>
+                    <span>${t("watch.seriesGrade", lang)} (${t("watch.unitPct", lang)})</span>
+                  </span>
+                </div>
+              </div>
+              <div class="t0-watch-chart-svg-wrap">
+                <svg
+                  class="t0-watch-chart-svg"
+                  viewBox="0 0 ${CHART_W} ${CHART_H_ELEV}"
+                  @pointerdown="${(e: PointerEvent) => bindScrubEvents(e, "down")}"
+                  @pointermove="${(e: PointerEvent) => bindScrubEvents(e, "move")}"
+                  @pointerup="${(e: PointerEvent) => bindScrubEvents(e, "up")}"
+                  @pointercancel="${(e: PointerEvent) => bindScrubEvents(e, "cancel")}"
+                >
+                  ${this.#renderChartGridAndCursor(
+                    CHART_H_ELEV,
+                    charts.gap.gapTicks,
+                    charts.gap.gapDomain,
+                    12,
+                    70,
+                    isPace ? (v) => formatPaceMinPerKm(-v) : (v) => `${v.toFixed(0)}`,
+                  )}
+                  ${charts.gap.actual.linePath
+                    ? svg`<path d="${charts.gap.actual.linePath}" fill="none" stroke="#059669" stroke-width="1.4" opacity="0.7" />`
+                    : null}
+                  ${charts.gap.adjusted.linePath
+                    ? svg`<path d="${charts.gap.adjusted.linePath}" fill="none" stroke="#f59e0b" stroke-width="2" />`
+                    : null}
+                  <line x1="${PAD_L}" y1="${vsZeroY}" x2="${CHART_W - PAD_R}" y2="${vsZeroY}" stroke="var(--border)" />
+                  <text x="${PAD_L - 6}" y="${vsZeroY + 3}" text-anchor="end" font-size="9" fill="var(--muted-foreground)" class="mono">0%</text>
+                  <text x="${CHART_W - PAD_R + 6}" y="${136 + 8}" text-anchor="start" font-size="9" fill="var(--muted-foreground)" class="mono">+${Math.round(charts.gap.gradeDomain.max)}%</text>
+                  <text x="${CHART_W - PAD_R + 6}" y="${CHART_H_ELEV - PAD_B}" text-anchor="start" font-size="9" fill="var(--muted-foreground)" class="mono">${Math.round(charts.gap.gradeDomain.min)}%</text>
+                  ${charts.gap.gradePos?.areaPath
+                    ? svg`<path d="${charts.gap.gradePos.areaPath}" fill="#f59e0b" opacity="0.32" />`
+                    : null}
+                  ${charts.gap.gradeNeg?.areaPath
+                    ? svg`<path d="${charts.gap.gradeNeg.areaPath}" fill="#3b82f6" opacity="0.32" />`
+                    : null}
+                  ${charts.gap.gradeLine?.linePath
+                    ? svg`<path d="${charts.gap.gradeLine.linePath}" fill="none" stroke="#475569" stroke-width="1.1" />`
+                    : null}
+                  ${this.#renderSplitOverlays(alignment?.markers ?? [], dur, 12, CHART_H_ELEV - PAD_B)}
+                </svg>
+              </div>
+            </article>
+          `
+          : null}
+
         <!-- 3. Rival Gain / Loss per Split Segment -->
         ${this.#renderRivalDeltaCard(lang, bindScrubEvents, sampledRival)}
+
+        <!-- 3b. Cycle / Stride Length & Climb Rate (VAM) -->
+        ${charts.dynamics
+          ? (() => {
+              const dyn = charts.dynamics!;
+              const hasCycle = Boolean(dyn.cycleLength?.linePath);
+              const hasVam = Boolean(dyn.vam?.linePath);
+              const leftTicks = hasCycle ? dyn.cycleTicks : dyn.vamTicks;
+              const leftDomain = hasCycle
+                ? dyn.cycleLength!.domain
+                : dyn.vam!.domain;
+              const leftFmt = hasCycle
+                ? (v: number) => `${v.toFixed(1)}${t("watch.unitM", lang)}`
+                : (v: number) => `${Math.round(v)}`;
+              return html`
+                <article class="t0-watch-chart-card">
+                  <div class="t0-watch-card-head">
+                    <div>
+                      <h3>${t("watch.chartDynamicsTitle", lang)}</h3>
+                      <p class="t0-watch-card-sub">${t("watch.chartDynamicsSub", lang)}</p>
+                    </div>
+                    <div class="t0-watch-chart-legend">
+                      ${hasCycle
+                        ? html`<span class="t0-watch-chart-legend-item">
+                            <span class="t0-watch-swatch" style="background: #8b5cf6;"></span>
+                            <span>${t("watch.seriesCycleLength", lang)} (${t("watch.unitM", lang)})</span>
+                          </span>`
+                        : null}
+                      ${hasVam
+                        ? html`<span class="t0-watch-chart-legend-item">
+                            <span class="t0-watch-swatch" style="background: #f59e0b;"></span>
+                            <span>${t("watch.seriesVam", lang)} (${t("watch.unitMPerHour", lang)})</span>
+                          </span>`
+                        : null}
+                    </div>
+                  </div>
+                  <div class="t0-watch-chart-svg-wrap">
+                    <svg
+                      class="t0-watch-chart-svg"
+                      viewBox="0 0 ${CHART_W} ${CHART_H}"
+                      @pointerdown="${(e: PointerEvent) => bindScrubEvents(e, "down")}"
+                      @pointermove="${(e: PointerEvent) => bindScrubEvents(e, "move")}"
+                      @pointerup="${(e: PointerEvent) => bindScrubEvents(e, "up")}"
+                      @pointercancel="${(e: PointerEvent) => bindScrubEvents(e, "cancel")}"
+                    >
+                      ${this.#renderChartGridAndCursor(
+                        CHART_H,
+                        leftTicks,
+                        leftDomain,
+                        PAD_T,
+                        PAD_B,
+                        leftFmt,
+                        hasCycle && hasVam ? dyn.vamTicks : undefined,
+                        hasCycle && hasVam ? dyn.vam!.domain : undefined,
+                        hasCycle && hasVam
+                          ? (v) => `${Math.round(v)} ${t("watch.unitMPerHour", lang)}`
+                          : undefined,
+                      )}
+                      ${dyn.cycleLength?.areaPath
+                        ? svg`<path d="${dyn.cycleLength.areaPath}" fill="#8b5cf6" opacity="0.12" />`
+                        : null}
+                      ${dyn.cycleLength?.linePath
+                        ? svg`<path d="${dyn.cycleLength.linePath}" fill="none" stroke="#8b5cf6" stroke-width="1.6" />`
+                        : null}
+                      ${dyn.vam?.linePath
+                        ? svg`<path d="${dyn.vam.linePath}" fill="none" stroke="#f59e0b" stroke-width="1.5" />`
+                        : null}
+                      ${this.#renderSplitOverlays(alignment?.markers ?? [], dur, PAD_T, CHART_H - PAD_B)}
+                    </svg>
+                  </div>
+                </article>
+              `;
+            })()
+          : null}
+
+        <!-- 3c. Aerobic Efficiency & Cardiac Drift -->
+        <article class="t0-watch-chart-card">
+          <div class="t0-watch-card-head">
+            <div>
+              <h3>${t("watch.decouplingTitle", lang)}</h3>
+              <p class="t0-watch-card-sub">${t("watch.decouplingSub", lang)}</p>
+            </div>
+            ${perf.aerobicDecoupling.available && charts.aerobic
+              ? html`<div class="t0-watch-chart-legend">
+                  <span
+                    class="t0-watch-decoupling-badge mono"
+                    data-tone="${perf.aerobicDecoupling.decouplingPct !== null && Math.abs(perf.aerobicDecoupling.decouplingPct) <= 5 ? "steady" : "drift"}"
+                  >
+                    ${t("watch.decouplingIndex", lang)}:
+                    ${perf.aerobicDecoupling.decouplingPct !== null
+                      ? `${perf.aerobicDecoupling.decouplingPct >= 0 ? "+" : ""}${perf.aerobicDecoupling.decouplingPct.toFixed(1)}${t("watch.unitPct", lang)}`
+                      : "—"}
+                  </span>
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #10b981;"></span>
+                    <span>${t("watch.seriesEf", lang)} (${perf.aerobicDecoupling.unitKind === "wPerBeat" ? t("watch.unitWPerBeat", lang) : t("watch.unitMPerBeat", lang)})</span>
+                  </span>
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #ef4444;"></span>
+                    <span>${t("watch.seriesHr", lang)} (${t("watch.unitBpm", lang)})</span>
+                  </span>
+                </div>`
+              : null}
+          </div>
+          ${perf.aerobicDecoupling.available && charts.aerobic
+            ? html`
+              <div class="t0-watch-decoupling-summary">
+                <div class="t0-watch-kpi-box">
+                  <span class="t0-watch-kpi-label">${t("watch.decouplingEfFirst", lang)}</span>
+                  <span class="t0-watch-kpi-val mono">${perf.aerobicDecoupling.firstHalfEf !== null
+                    ? `${perf.aerobicDecoupling.firstHalfEf.toFixed(2)} ${perf.aerobicDecoupling.unitKind === "wPerBeat" ? t("watch.unitWPerBeat", lang) : t("watch.unitMPerBeat", lang)}`
+                    : "—"}</span>
+                </div>
+                <div class="t0-watch-kpi-box">
+                  <span class="t0-watch-kpi-label">${t("watch.decouplingEfSecond", lang)}</span>
+                  <span class="t0-watch-kpi-val mono">${perf.aerobicDecoupling.secondHalfEf !== null
+                    ? `${perf.aerobicDecoupling.secondHalfEf.toFixed(2)} ${perf.aerobicDecoupling.unitKind === "wPerBeat" ? t("watch.unitWPerBeat", lang) : t("watch.unitMPerBeat", lang)}`
+                    : "—"}</span>
+                </div>
+                <div class="t0-watch-kpi-box">
+                  <span class="t0-watch-kpi-label">${t("watch.decouplingIndex", lang)}</span>
+                  <span class="t0-watch-kpi-val mono">${perf.aerobicDecoupling.decouplingPct !== null
+                    ? `${perf.aerobicDecoupling.decouplingPct >= 0 ? "+" : ""}${perf.aerobicDecoupling.decouplingPct.toFixed(1)}${t("watch.unitPct", lang)}`
+                    : "—"}</span>
+                  <span class="t0-watch-kpi-label">${perf.aerobicDecoupling.basis === "power"
+                    ? t("watch.decouplingBasisPower", lang)
+                    : t("watch.decouplingBasisGap", lang)}</span>
+                </div>
+              </div>
+              <div class="t0-watch-chart-svg-wrap">
+                <svg
+                  class="t0-watch-chart-svg"
+                  viewBox="0 0 ${CHART_W} ${CHART_H}"
+                  @pointerdown="${(e: PointerEvent) => bindScrubEvents(e, "down")}"
+                  @pointermove="${(e: PointerEvent) => bindScrubEvents(e, "move")}"
+                  @pointerup="${(e: PointerEvent) => bindScrubEvents(e, "up")}"
+                  @pointercancel="${(e: PointerEvent) => bindScrubEvents(e, "cancel")}"
+                >
+                  ${this.#renderChartGridAndCursor(
+                    CHART_H,
+                    charts.aerobic.efTicks,
+                    charts.aerobic.ef.domain,
+                    PAD_T,
+                    PAD_B,
+                    (v) => v.toFixed(2),
+                    charts.aerobic.hrTicks,
+                    charts.aerobic.hr.domain,
+                    (v) => `${Math.round(v)}`,
+                  )}
+                  ${charts.aerobic.ef.areaPath
+                    ? svg`<path d="${charts.aerobic.ef.areaPath}" fill="#10b981" opacity="0.12" />`
+                    : null}
+                  ${charts.aerobic.ef.linePath
+                    ? svg`<path d="${charts.aerobic.ef.linePath}" fill="none" stroke="#10b981" stroke-width="1.8" />`
+                    : null}
+                  ${charts.aerobic.hr.linePath
+                    ? svg`<path d="${charts.aerobic.hr.linePath}" fill="none" stroke="#ef4444" stroke-width="1.4" opacity="0.8" />`
+                    : null}
+                  ${this.#renderSplitOverlays(alignment?.markers ?? [], dur, PAD_T, CHART_H - PAD_B)}
+                </svg>
+              </div>
+            `
+            : html`
+              <div class="t0-watch-absent-state">
+                <span>${t0Icon("activity")}</span>
+                <span>${t("watch.decouplingHrAbsent", lang)}</span>
+              </div>
+            `}
+        </article>
 
         <!-- 3. Cadence & Cumulative Distance -->
         <article class="t0-watch-chart-card">
@@ -3305,8 +4075,568 @@ export class T0AthleteWatchSheet extends LitElement {
     `;
   }
 
+  #renderPerformanceAnalysisGrid(lang: string) {
+    const parsed = this.#parsed!;
+    const charts = this.#charts!;
+    const perf = charts.performance;
+    const isPace = perf.unitMode === "pace";
+    const hasHr = parsed.channelAvailability.hasHr;
+
+    const availableMetrics: { id: PerformanceCurveMetric; label: string }[] = [
+      {
+        id: "speed",
+        label: isPace
+          ? t("watch.perfCurvePaceTab", lang)
+          : t("watch.perfCurveSpeedTab", lang),
+      },
+      ...(perf.curves.power
+        ? [{ id: "power" as const, label: t("watch.perfCurvePowerTab", lang) }]
+        : []),
+      ...(perf.curves.hr
+        ? [{ id: "hr" as const, label: t("watch.perfCurveHrTab", lang) }]
+        : []),
+    ];
+
+    const activeMetric: PerformanceCurveMetric = perf.curves[this.#perfCurveMetric]
+      ? this.#perfCurveMetric
+      : "speed";
+    const curve: PerformanceCurveSeries | null = perf.curves[activeMetric];
+
+    const formatCurvePointValue = (
+      metric: PerformanceCurveMetric,
+      pt: PerformanceCurvePoint,
+      withUnit = true,
+    ): string => {
+      switch (metric) {
+        case "speed":
+          return formatEffortValue(
+            perf.unitMode,
+            pt.value,
+            pt.paceMinPerKm,
+            lang,
+            withUnit,
+          );
+        case "power":
+          return withUnit
+            ? `${Math.round(pt.value)} ${t("watch.unitW", lang)}`
+            : `${Math.round(pt.value)}`;
+        case "hr":
+          return withUnit
+            ? `${Math.round(pt.value)} ${t("watch.unitBpm", lang)}`
+            : `${Math.round(pt.value)}`;
+      }
+    };
+
+    const renderCurveSvg = (series: PerformanceCurveSeries) => {
+      const w = CHART_W;
+      const h = 192;
+      const padL = 56;
+      const padR = 24;
+      const padT = 16;
+      const padB = 26;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+
+      const pts = series.points;
+      const minW = Math.max(1, pts[0].windowSec);
+      const maxW = Math.max(minW + 1, pts[pts.length - 1].windowSec);
+      const logMin = Math.log(minW);
+      const logMax = Math.log(maxW);
+      const logSpan = Math.max(1e-6, logMax - logMin);
+
+      const xForW = (sec: number) => {
+        const x = padL + ((Math.log(Math.max(1, sec)) - logMin) / logSpan) * plotW;
+        return Number.isFinite(x) ? x : padL;
+      };
+
+      const usePaceAxis = series.metric === "speed" && isPace;
+      const rawYVals = pts.map((p) =>
+        usePaceAxis ? negatedPaceValue(p.paceMinPerKm) : p.value,
+      );
+      const yDomain = usePaceAxis
+        ? computeNegatedPaceDomain(rawYVals)
+        : computeNumericDomain(rawYVals, {
+            padRatio: 0.12,
+            minSpan: series.metric === "power" ? 20 : 5,
+            fallbackMin: 0,
+            fallbackMax: 100,
+          });
+      const ySpan = Math.max(1e-6, yDomain.max - yDomain.min);
+      const yForVal = (rawVal: number | null) => {
+        const safe =
+          rawVal !== null && Number.isFinite(rawVal)
+            ? clampNum(rawVal, yDomain.min, yDomain.max)
+            : yDomain.min;
+        const y = padT + plotH - ((safe - yDomain.min) / ySpan) * plotH;
+        return Number.isFinite(y) ? y : padT + plotH;
+      };
+
+      const plotted = pts.map((pt, idx) => ({
+        pt,
+        x: xForW(pt.windowSec),
+        y: yForVal(rawYVals[idx]),
+      }));
+
+      const linePath = plotted
+        .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
+        .join(" ");
+      const baseY = (padT + plotH).toFixed(2);
+      const areaPath =
+        plotted.length >= 2
+          ? `M ${plotted[0].x.toFixed(2)} ${baseY} ` +
+            plotted.map((p) => `L ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(" ") +
+            ` L ${plotted[plotted.length - 1].x.toFixed(2)} ${baseY} Z`
+          : "";
+
+      const yTicks = computeTicks(yDomain.min, yDomain.max, 4);
+      const formatYTick = (tick: number): string => {
+        if (usePaceAxis) return formatPaceMinPerKm(-tick);
+        switch (series.metric) {
+          case "speed":
+            return tick.toFixed(1);
+          case "power":
+          case "hr":
+            return String(Math.round(tick));
+        }
+      };
+
+      const xLabels: { x: number; label: string }[] = [];
+      let lastLabelX = -Infinity;
+      for (const p of plotted) {
+        if (p.x - lastLabelX >= 46 || p === plotted[plotted.length - 1]) {
+          if (p === plotted[plotted.length - 1] && p.x - lastLabelX < 34 && xLabels.length > 0) {
+            xLabels.pop();
+          }
+          xLabels.push({ x: p.x, label: formatCurveDuration(p.pt.windowSec) });
+          lastLabelX = p.x;
+        }
+      }
+
+      const strokeColor = (() => {
+        switch (series.metric) {
+          case "speed":
+            return "#059669";
+          case "power":
+            return "#f59e0b";
+          case "hr":
+            return "#ef4444";
+        }
+      })();
+
+      return svg`
+        <svg
+          class="t0-watch-curve-svg"
+          viewBox="0 0 ${w} ${h}"
+          role="img"
+          aria-label="${t("watch.perfCurveTitle", lang)}"
+        >
+          ${yTicks.map((tick) => {
+            const y = yForVal(tick);
+            return svg`
+              <line
+                x1="${padL}"
+                y1="${y.toFixed(2)}"
+                x2="${w - padR}"
+                y2="${y.toFixed(2)}"
+                stroke="var(--border)"
+                stroke-dasharray="3 3"
+              />
+              <text
+                x="${padL - 8}"
+                y="${(y + 3).toFixed(2)}"
+                text-anchor="end"
+                font-size="10"
+                fill="var(--muted-foreground)"
+                class="mono"
+              >${formatYTick(tick)}</text>
+            `;
+          })}
+
+          ${xLabels.map(
+            (xl) => svg`
+              <line
+                x1="${xl.x.toFixed(2)}"
+                y1="${padT}"
+                x2="${xl.x.toFixed(2)}"
+                y2="${padT + plotH}"
+                stroke="var(--border)"
+                opacity="0.45"
+              />
+              <text
+                x="${xl.x.toFixed(2)}"
+                y="${h - 6}"
+                text-anchor="middle"
+                font-size="10"
+                fill="var(--muted-foreground)"
+                class="mono"
+              >${xl.label}</text>
+            `,
+          )}
+
+          ${areaPath
+            ? svg`<path d="${areaPath}" fill="${strokeColor}" opacity="0.14" />`
+            : null}
+          ${linePath
+            ? svg`<path d="${linePath}" fill="none" stroke="${strokeColor}" stroke-width="2" />`
+            : null}
+
+          ${plotted.map(({ pt, x, y }) => {
+            const isSelected =
+              this.#selectedPerfWindow?.windowSec === pt.windowSec;
+            return svg`
+              <circle
+                class="t0-watch-curve-node"
+                cx="${x.toFixed(2)}"
+                cy="${y.toFixed(2)}"
+                r="${isSelected ? "6" : "4.3"}"
+                fill="${isSelected ? "#f59e0b" : strokeColor}"
+                stroke="var(--card)"
+                stroke-width="${isSelected ? "2" : "1.5"}"
+                data-active="${isSelected}"
+                aria-pressed="${isSelected}"
+                @click="${() => {
+                  if (this.#selectedPerfWindow?.windowSec === pt.windowSec) {
+                    this.#selectedPerfWindow = null;
+                    return;
+                  }
+                  this.#selectedPerfWindow = {
+                    startSec: pt.startSec,
+                    endSec: pt.endSec,
+                    windowSec: pt.windowSec,
+                  };
+                  this.#seekTo(pt.startSec);
+                }}"
+              >
+                <title>${formatCurveDuration(pt.windowSec)}: ${formatCurvePointValue(series.metric, pt)} (${formatClockSec(pt.startSec)} - ${formatClockSec(pt.endSec)})</title>
+              </circle>
+            `;
+          })}
+        </svg>
+      `;
+    };
+
+    const maxLapBarSpeed = Math.max(
+      1,
+      ...perf.lapEfficiency.map((b) =>
+        Math.max(b.avgSpeedKmh ?? 0, b.avgGapSpeedKmh ?? 0),
+      ),
+    );
+
+    const split = perf.halfSplit;
+    const splitChangePct = split?.speedChangePct ?? null;
+    const splitTone =
+      splitChangePct === null
+        ? "even"
+        : splitChangePct > 0.5
+          ? "negative"
+          : splitChangePct < -0.5
+            ? "positive"
+            : "even";
+    const splitLabel =
+      splitTone === "negative"
+        ? t("watch.pacingNegativeSplit", lang)
+        : splitTone === "positive"
+          ? t("watch.pacingPositiveSplit", lang)
+          : t("watch.pacingEvenSplit", lang);
+
+    return html`
+      <section class="t0-watch-perf-grid" aria-label="${t("watch.perfCurveTitle", lang)}">
+        <!-- Card 1: Single-Activity Performance Curve -->
+        <article class="t0-watch-card t0-watch-perf-card-wide">
+          <div class="t0-watch-card-head">
+            <div>
+              <h3>${t("watch.perfCurveTitle", lang)}</h3>
+              <p class="t0-watch-card-sub">${t("watch.perfCurveSub", lang)}</p>
+            </div>
+            <div class="t0-watch-seg-tabs" role="tablist">
+              ${availableMetrics.map((m) => html`
+                <button
+                  type="button"
+                  role="tab"
+                  class="t0-watch-seg-tab"
+                  aria-selected="${activeMetric === m.id}"
+                  @click="${() => {
+                    this.#perfCurveMetric = m.id;
+                  }}"
+                >
+                  ${m.label}
+                </button>
+              `)}
+            </div>
+          </div>
+
+          ${!curve || curve.points.length < 2
+            ? html`<div class="t0-watch-absent-state">
+                <span>${t0Icon("activity")}</span>
+                <span>${t("watch.perfCurveNoData", lang)}</span>
+              </div>`
+            : html`
+              <div class="t0-watch-curve-meta">
+                <div class="t0-watch-kpi-box">
+                  <span class="t0-watch-kpi-label">${t("watch.perfCurvePeakShort", lang)}</span>
+                  <span class="t0-watch-kpi-val mono">${curve.peakShort
+                    ? formatCurvePointValue(curve.metric, curve.peakShort)
+                    : "—"}</span>
+                  <span class="t0-watch-kpi-label mono">${curve.peakShort
+                    ? formatCurveDuration(curve.peakShort.windowSec)
+                    : "—"}</span>
+                </div>
+                <div class="t0-watch-kpi-box">
+                  <span class="t0-watch-kpi-label">${t("watch.perfCurvePeakLong", lang)}</span>
+                  <span class="t0-watch-kpi-val mono">${curve.peakEndurance
+                    ? formatCurvePointValue(curve.metric, curve.peakEndurance)
+                    : "—"}</span>
+                  <span class="t0-watch-kpi-label mono">${curve.peakEndurance
+                    ? formatCurveDuration(curve.peakEndurance.windowSec)
+                    : "—"}</span>
+                </div>
+                ${perf.hasCycleLength && perf.avgCycleLengthM !== null
+                  ? html`<div class="t0-watch-kpi-box">
+                      <span class="t0-watch-kpi-label">${t("watch.dynamicsAvgCycle", lang)}</span>
+                      <span class="t0-watch-kpi-val mono">${perf.avgCycleLengthM.toFixed(2)} ${t("watch.unitM", lang)}</span>
+                    </div>`
+                  : null}
+                ${perf.peakVamMph !== null
+                  ? html`<div class="t0-watch-kpi-box">
+                      <span class="t0-watch-kpi-label">${t("watch.dynamicsPeakVam", lang)}</span>
+                      <span class="t0-watch-kpi-val mono">${Math.round(perf.peakVamMph)} ${t("watch.unitMPerHour", lang)}</span>
+                    </div>`
+                  : null}
+              </div>
+
+              ${this.#selectedPerfWindow
+                ? html`<div class="t0-watch-curve-selected">
+                    <span class="mono">
+                      ${t("watch.perfCurveSelectedSpan", lang)} (${formatCurveDuration(this.#selectedPerfWindow.windowSec)}):
+                      ${formatClockSec(this.#selectedPerfWindow.startSec)} - ${formatClockSec(this.#selectedPerfWindow.endSec)}
+                    </span>
+                    <button
+                      type="button"
+                      class="t0-watch-rate-btn"
+                      @click="${() => {
+                        this.#selectedPerfWindow = null;
+                      }}"
+                    >${t("watch.perfCurveClear", lang)}</button>
+                  </div>`
+                : null}
+
+              <div class="t0-watch-curve-svg-wrap">
+                ${renderCurveSvg(curve)}
+              </div>
+            `}
+        </article>
+
+        <!-- Card 2: Terrain Gradient Distribution -->
+        <article class="t0-watch-card">
+          <div class="t0-watch-card-head">
+            <div>
+              <h3>${t("watch.gradeDistTitle", lang)}</h3>
+              <p class="t0-watch-card-sub">${t("watch.gradeDistSub", lang)}</p>
+            </div>
+          </div>
+
+          ${!perf.hasGapStream
+            ? html`<div class="t0-watch-absent-state">
+                <span>${t0Icon("activity")}</span>
+                <span>${t("watch.gradeNoData", lang)}</span>
+              </div>`
+            : html`
+              <div class="t0-watch-grade-kpis">
+                <div class="t0-watch-kpi-box">
+                  <span class="t0-watch-kpi-label">${t("watch.gradeMaxClimb", lang)}</span>
+                  <span class="t0-watch-kpi-val mono">${perf.maxGradePct !== null ? `+${perf.maxGradePct.toFixed(1)}${t("watch.unitPct", lang)}` : "—"}</span>
+                </div>
+                <div class="t0-watch-kpi-box">
+                  <span class="t0-watch-kpi-label">${t("watch.gradeMaxDescent", lang)}</span>
+                  <span class="t0-watch-kpi-val mono">${perf.minGradePct !== null ? `${perf.minGradePct.toFixed(1)}${t("watch.unitPct", lang)}` : "—"}</span>
+                </div>
+                <div class="t0-watch-kpi-box">
+                  <span class="t0-watch-kpi-label">${t("watch.gradeAvgVamClimb", lang)}</span>
+                  <span class="t0-watch-kpi-val mono">${perf.avgVamClimbingMph !== null ? `${Math.round(perf.avgVamClimbingMph)} ${t("watch.unitMPerHour", lang)}` : "—"}</span>
+                </div>
+              </div>
+
+              <div class="t0-watch-grade-table-wrap">
+                <div class="t0-watch-grade-rows" role="table" aria-label="${t("watch.gradeDistTitle", lang)}">
+                  <div class="t0-watch-grade-head" data-has-hr="${hasHr}" role="row">
+                    <span role="columnheader">${t("watch.gradeColBand", lang)}</span>
+                    <span role="columnheader">${t("watch.gradeColTime", lang)}</span>
+                    <span role="columnheader">${t("watch.gradeColDist", lang)}</span>
+                    <span role="columnheader">${t("watch.gradeColActual", lang)}</span>
+                    <span role="columnheader">${t("watch.gradeColGap", lang)}</span>
+                    <span role="columnheader">${t("watch.gradeColCadence", lang)}</span>
+                    ${hasHr ? html`<span role="columnheader">${t("watch.gradeColHr", lang)}</span>` : null}
+                  </div>
+                  ${perf.gradeDistribution.map((bin) => html`
+                    <div class="t0-watch-grade-row" data-has-hr="${hasHr}" role="row">
+                      <span class="t0-watch-grade-band-cell" role="cell">
+                        <span>${gradeBandLabel(bin.key, lang)}</span>
+                      </span>
+                      <span role="cell">
+                        <div class="t0-watch-grade-bar-track" title="${formatClockSec(bin.durationSec)} (${bin.pctTime.toFixed(0)}${t("watch.unitPct", lang)})">
+                          <div
+                            class="t0-watch-grade-bar-fill"
+                            data-band="${bin.key}"
+                            style="width: ${Math.max(bin.durationSec > 0 ? 2 : 0, Math.min(100, bin.pctTime)).toFixed(1)}%;"
+                          ></div>
+                        </div>
+                      </span>
+                      <span class="mono" role="cell">${(bin.distanceM / 1000).toFixed(2)} ${t("watch.unitKm", lang)}</span>
+                      <span class="mono" role="cell">${formatEffortValue(perf.unitMode, bin.avgSpeedKmh, bin.avgPaceMinPerKm, lang, false)}</span>
+                      <span class="mono" role="cell">${formatEffortValue(perf.unitMode, bin.avgGapSpeedKmh, bin.avgGapPaceMinPerKm, lang, false)}</span>
+                      <span class="mono" role="cell">${bin.avgCadenceSpm !== null ? `${Math.round(bin.avgCadenceSpm)}` : "—"}</span>
+                      ${hasHr
+                        ? html`<span class="mono" role="cell">${bin.avgHrBpm !== null ? `${Math.round(bin.avgHrBpm)}` : "—"}</span>`
+                        : null}
+                    </div>
+                  `)}
+                </div>
+              </div>
+            `}
+        </article>
+
+        <!-- Card 3: Pacing Split & Lap Efficiency -->
+        <article class="t0-watch-card">
+          <div class="t0-watch-card-head">
+            <div>
+              <h3>${t("watch.pacingTitle", lang)}</h3>
+              <p class="t0-watch-card-sub">${t("watch.pacingSub", lang)}</p>
+            </div>
+            ${perf.lapEfficiency.length > 0
+              ? html`<div class="t0-watch-chart-legend">
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #059669;"></span>
+                    <span>${t("watch.pacingLapActual", lang)}</span>
+                  </span>
+                  <span class="t0-watch-chart-legend-item">
+                    <span class="t0-watch-swatch" style="background: #f59e0b;"></span>
+                    <span>${t("watch.pacingLapGap", lang)}</span>
+                  </span>
+                </div>`
+              : null}
+          </div>
+
+          ${!split && perf.lapEfficiency.length === 0
+            ? html`<div class="t0-watch-absent-state">
+                <span>${t0Icon("activity")}</span>
+                <span>${t("watch.pacingNoData", lang)}</span>
+              </div>`
+            : html`
+              ${split
+                ? html`
+                  <div class="t0-watch-split-compare">
+                    <div class="t0-watch-split-half">
+                      <span class="t0-watch-kpi-label">${t("watch.pacingFirstHalf", lang)}</span>
+                      <span class="t0-watch-kpi-val mono">${formatEffortValue(
+                        perf.unitMode,
+                        split.firstHalfSpeedKmh,
+                        split.firstHalfPaceMinPerKm,
+                        lang,
+                      )}</span>
+                      <span class="t0-watch-kpi-label mono">
+                        ${t("watch.gapLabel", lang)}: ${formatEffortValue(
+                          perf.unitMode,
+                          split.firstHalfGapSpeedKmh,
+                          split.firstHalfGapPaceMinPerKm,
+                          lang,
+                        )}
+                      </span>
+                    </div>
+
+                    <div class="t0-watch-split-half">
+                      <span class="t0-watch-kpi-label">${t("watch.pacingSecondHalf", lang)}</span>
+                      <span class="t0-watch-kpi-val mono">${formatEffortValue(
+                        perf.unitMode,
+                        split.secondHalfSpeedKmh,
+                        split.secondHalfPaceMinPerKm,
+                        lang,
+                      )}</span>
+                      <span class="t0-watch-kpi-label mono">
+                        ${t("watch.gapLabel", lang)}: ${formatEffortValue(
+                          perf.unitMode,
+                          split.secondHalfGapSpeedKmh,
+                          split.secondHalfGapPaceMinPerKm,
+                          lang,
+                        )}
+                      </span>
+                    </div>
+
+                    <div class="t0-watch-split-half">
+                      <span class="t0-watch-kpi-label">${t("watch.pacingSplitChange", lang)}</span>
+                      <span class="t0-watch-split-delta-badge" data-tone="${splitTone}">
+                        ${splitLabel}
+                      </span>
+                      <span class="t0-watch-kpi-label mono">
+                        ${splitChangePct !== null
+                          ? `${splitChangePct >= 0 ? "+" : ""}${splitChangePct.toFixed(1)}${t("watch.unitPct", lang)}`
+                          : "—"}
+                        ${split.gapChangePct !== null
+                          ? ` (${t("watch.gapLabel", lang)} ${split.gapChangePct >= 0 ? "+" : ""}${split.gapChangePct.toFixed(1)}${t("watch.unitPct", lang)})`
+                          : ""}
+                      </span>
+                    </div>
+                  </div>
+                `
+                : null}
+
+              ${perf.lapEfficiency.length > 0
+                ? html`
+                  <div class="t0-watch-lap-eff-bars" role="group" aria-label="${t("watch.pacingLapComparisonTitle", lang)}">
+                    ${perf.lapEfficiency.map((bar) => {
+                      const actH = bar.avgSpeedKmh !== null
+                        ? Math.max(4, (bar.avgSpeedKmh / maxLapBarSpeed) * 100)
+                        : 0;
+                      const gapH = bar.avgGapSpeedKmh !== null
+                        ? Math.max(4, (bar.avgGapSpeedKmh / maxLapBarSpeed) * 100)
+                        : 0;
+                      const isActive = this.#selectedWindowIdx === bar.windowIndex;
+                      return html`
+                        <button
+                          type="button"
+                          class="t0-watch-lap-eff-col"
+                          aria-pressed="${isActive}"
+                          data-active="${isActive}"
+                          @click="${() => {
+                            if (this.#selectedWindowIdx === bar.windowIndex) {
+                              this.#selectedWindowIdx = null;
+                              return;
+                            }
+                            this.#selectedWindowIdx = bar.windowIndex;
+                            this.#seekTo(bar.startSec);
+                          }}"
+                        >
+                          <div class="t0-watch-lap-eff-pair">
+                            <div
+                              class="t0-watch-lap-eff-bar"
+                              data-kind="actual"
+                              style="height: ${actH.toFixed(1)}%;"
+                            ></div>
+                            <div
+                              class="t0-watch-lap-eff-bar"
+                              data-kind="gap"
+                              style="height: ${gapH.toFixed(1)}%;"
+                            ></div>
+                          </div>
+                          <div class="t0-watch-lap-eff-meta mono">
+                            <span>${formatEffortValue(perf.unitMode, bar.avgSpeedKmh, bar.avgPaceMinPerKm, lang, false)}</span>
+                            <span style="color: #d97706;">${formatEffortValue(perf.unitMode, bar.avgGapSpeedKmh, bar.avgGapPaceMinPerKm, lang, false)}</span>
+                            <span class="t0-watch-kpi-label">#${bar.labelIndex}</span>
+                          </div>
+                        </button>
+                      `;
+                    })}
+                  </div>
+                `
+                : null}
+            `}
+        </article>
+      </section>
+    `;
+  }
+
   #renderWindowsCard(lang: string) {
     const parsed = this.#parsed!;
+    const isPace = prefersPaceUnit(parsed.header.activityTypeKey);
     const filtered = filterWindowsByTab(parsed.windows, this.#windowTab);
     const maxSpeed = Math.max(
       1,
@@ -3377,7 +4707,16 @@ export class T0AthleteWatchSheet extends LitElement {
                       ></div>
                     </div>
                     <span class="mono" style="font-size: 0.72rem; font-weight: 650;">
-                      ${w.speed.avgKmh !== null ? `${w.speed.avgKmh.toFixed(1)}` : "—"}
+                      ${isPace
+                        ? formatPaceMinPerKm(
+                            w.speed.avgPaceMinPerKm ??
+                              (w.speed.avgKmh !== null && w.speed.avgKmh > 0.18
+                                ? msToMinPerKm(w.speed.avgKmh / 3.6)
+                                : null),
+                          )
+                        : w.speed.avgKmh !== null
+                          ? `${w.speed.avgKmh.toFixed(1)}`
+                          : "—"}
                     </span>
                     <span class="t0-watch-kpi-label mono">
                       ${windowTypeLabel(w.type, lang)} ${idx + 1}
@@ -3454,11 +4793,24 @@ export class T0AthleteWatchSheet extends LitElement {
                       : null}
                   </div>
                   <div class="t0-watch-kpi-box">
-                    <span class="t0-watch-kpi-label">${t("watch.winSpeedAvg", lang)}</span>
-                    <span class="t0-watch-kpi-val mono">${selectedWin.speed.avgKmh !== null ? `${selectedWin.speed.avgKmh.toFixed(1)} ${t("watch.unitKmh", lang)}` : "—"}</span>
-                    <span class="t0-watch-kpi-label mono">${selectedWin.speed.minKmh !== null && selectedWin.speed.maxKmh !== null
-                      ? `${selectedWin.speed.minKmh.toFixed(1)} / ${selectedWin.speed.maxKmh.toFixed(1)} ${t("watch.unitKmh", lang)}`
-                      : "—"}</span>
+                    <span class="t0-watch-kpi-label">${isPace ? t("watch.pace", lang) : t("watch.winSpeedAvg", lang)}</span>
+                    <span class="t0-watch-kpi-val mono">${isPace
+                      ? `${formatPaceMinPerKm(
+                          selectedWin.speed.avgPaceMinPerKm ??
+                            (selectedWin.speed.avgKmh !== null && selectedWin.speed.avgKmh > 0.18
+                              ? msToMinPerKm(selectedWin.speed.avgKmh / 3.6)
+                              : null),
+                        )} ${t("watch.unitPace", lang)}`
+                      : selectedWin.speed.avgKmh !== null
+                        ? `${selectedWin.speed.avgKmh.toFixed(1)} ${t("watch.unitKmh", lang)}`
+                        : "—"}</span>
+                    <span class="t0-watch-kpi-label mono">${isPace
+                      ? selectedWin.speed.maxKmh !== null && selectedWin.speed.minKmh !== null
+                        ? `${formatPaceMinPerKm(msToMinPerKm(selectedWin.speed.maxKmh / 3.6))} / ${formatPaceMinPerKm(msToMinPerKm(selectedWin.speed.minKmh / 3.6))} ${t("watch.unitPace", lang)}`
+                        : "—"
+                      : selectedWin.speed.minKmh !== null && selectedWin.speed.maxKmh !== null
+                        ? `${selectedWin.speed.minKmh.toFixed(1)} / ${selectedWin.speed.maxKmh.toFixed(1)} ${t("watch.unitKmh", lang)}`
+                        : "—"}</span>
                   </div>
                   <div class="t0-watch-kpi-box">
                     <span class="t0-watch-kpi-label">${t("watch.winAltRange", lang)}</span>
@@ -3577,8 +4929,20 @@ export class T0AthleteWatchSheet extends LitElement {
     const parsed = this.#parsed!;
     const h = parsed.header;
     const maxPct = Math.max(1, ...parsed.speedHistogram.map((b) => b.pct));
-    const maxHrDur = Math.max(1, ...h.hrZones.map((z) => z.durationSec));
     const hasHrDuration = h.hrZones.some((z) => z.durationSec > 0);
+    const derivedHrZones = this.#charts?.performance.derivedHrZones ?? [];
+    const usingDerivedHrZones =
+      !hasHrDuration && derivedHrZones.some((z) => z.durationSec > 0);
+    const hrZoneRows = usingDerivedHrZones
+      ? derivedHrZones.map((dz) => ({
+          zone: dz.zone,
+          lowerLimitBpm: dz.lowerBpm,
+          upperLimitBpm: dz.upperBpm,
+          durationSec: dz.durationSec,
+        }))
+      : h.hrZones;
+    const effectiveHasHrDuration = hasHrDuration || usingDerivedHrZones;
+    const maxHrDur = Math.max(1, ...hrZoneRows.map((z) => z.durationSec));
     const maxSpeedDur = Math.max(1, ...h.speedZones.map((z) => z.durationSec));
     const hasSpeedDuration = h.speedZones.some((z) => z.durationSec > 0);
     const maxPowerDur = Math.max(1, ...h.powerZones.map((z) => z.durationSec));
@@ -3615,13 +4979,15 @@ export class T0AthleteWatchSheet extends LitElement {
               <h3>${t("watch.hrZonesTitle", lang)}</h3>
               <p class="t0-watch-card-sub">${t("watch.hrZonesSub", lang)}</p>
             </div>
-            ${!hasHrDuration
-              ? html`<span class="t0-watch-pill" data-tone="muted">${t("watch.zonesNoTimeRecorded", lang)}</span>`
-              : null}
+            ${usingDerivedHrZones
+              ? html`<span class="t0-watch-pill" data-tone="info">${t("watch.zonesComputedFromSamples", lang)}</span>`
+              : !hasHrDuration
+                ? html`<span class="t0-watch-pill" data-tone="muted">${t("watch.zonesNoTimeRecorded", lang)}</span>`
+                : null}
           </div>
 
           <div class="t0-watch-zone-rows">
-            ${h.hrZones.map((z) => {
+            ${hrZoneRows.map((z) => {
               const rangeText =
                 z.lowerLimitBpm !== null && z.upperLimitBpm !== null
                   ? `${Math.round(z.lowerLimitBpm)}-${Math.round(z.upperLimitBpm)} ${t("watch.unitBpm", lang)}`
@@ -3637,7 +5003,7 @@ export class T0AthleteWatchSheet extends LitElement {
                   <div class="t0-watch-hist-track">
                     <div
                       class="t0-watch-hist-fill"
-                      style="width: ${(hasHrDuration ? (z.durationSec / maxHrDur) * 100 : 0).toFixed(1)}%; background: #ef4444;"
+                      style="width: ${(effectiveHasHrDuration ? (z.durationSec / maxHrDur) * 100 : 0).toFixed(1)}%; background: #ef4444;"
                     ></div>
                   </div>
                   <span class="mono" style="text-align: right;">${formatClockSec(z.durationSec)}</span>
@@ -4157,6 +5523,7 @@ export class T0AthleteWatchSheet extends LitElement {
               </section>
 
               ${this.#renderSynchronizedCharts(lang, sampledRival)}
+              ${this.#renderPerformanceAnalysisGrid(lang)}
               ${this.#renderWindowsCard(lang)}
               ${this.#renderZonesAndSpeedHistogram(lang)}
               ${this.#renderPhysiologyAndDevice(lang)}
