@@ -1,3 +1,4 @@
+import { foldDiacritics } from "../helpers/athlete_similarity.ts";
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
@@ -10,7 +11,12 @@ import {
 } from "../timing/signal_event.ts";
 import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
+  AppNotification,
+  AthleteExternalBinding,
+  AthleteRaceLink,
   EmitIncidentRecord,
+  ExternalBindingStatus,
+  GlobalAthlete,
   PollCheckpoint,
   RaceResultRecord,
   StorageBackend,
@@ -238,6 +244,136 @@ const normalizeGateSignal = (
   return out;
 };
 
+const normalizeGlobalAthlete = (raw: GlobalAthlete): GlobalAthlete => {
+  const out: GlobalAthlete = {
+    ulid: String(raw.ulid),
+    canonicalName: String(raw.canonicalName),
+    gn: String(raw.gn),
+    fn: String(raw.fn),
+    normalizedName: String(raw.normalizedName),
+    createdAt: String(raw.createdAt),
+    updatedAt: String(raw.updatedAt),
+  };
+  if (raw.birthYear !== undefined && raw.birthYear !== null) {
+    out.birthYear = Number(raw.birthYear);
+  }
+  if (raw.gender !== undefined && raw.gender !== null) {
+    out.gender = String(raw.gender);
+  }
+  if (raw.club !== undefined && raw.club !== null) {
+    out.club = String(raw.club);
+  }
+  if (raw.country !== undefined && raw.country !== null) {
+    out.country = String(raw.country);
+  }
+  if (raw.mergedIntoUlid !== undefined && raw.mergedIntoUlid !== null) {
+    out.mergedIntoUlid = String(raw.mergedIntoUlid);
+  }
+  return out;
+};
+
+const normalizeAthleteRaceLink = (raw: AthleteRaceLink): AthleteRaceLink => {
+  const out: AthleteRaceLink = {
+    raceId: String(raw.raceId),
+    localAthleteId: String(raw.localAthleteId),
+    athleteUlid: String(raw.athleteUlid),
+    source: String(raw.source),
+    matchConfidence: String(raw.matchConfidence),
+    gn: String(raw.gn),
+    fn: String(raw.fn),
+    createdAt: String(raw.createdAt),
+    updatedAt: String(raw.updatedAt),
+  };
+  if (raw.club !== undefined && raw.club !== null) out.club = String(raw.club);
+  if (raw.birthYear !== undefined && raw.birthYear !== null) {
+    out.birthYear = Number(raw.birthYear);
+  }
+  if (raw.gender !== undefined && raw.gender !== null) {
+    out.gender = String(raw.gender);
+  }
+  if (raw.country !== undefined && raw.country !== null) {
+    out.country = String(raw.country);
+  }
+  if (Array.isArray(raw.tags)) out.tags = raw.tags.map(String);
+  return out;
+};
+
+const normalizeExternalBinding = (
+  raw: AthleteExternalBinding,
+): AthleteExternalBinding => {
+  const out: AthleteExternalBinding = {
+    id: String(raw.id),
+    athleteUlid: String(raw.athleteUlid),
+    provider: String(raw.provider),
+    externalId: String(raw.externalId),
+    status: raw.status,
+    createdAt: String(raw.createdAt),
+    updatedAt: String(raw.updatedAt),
+  };
+  if (raw.externalLabel !== undefined && raw.externalLabel !== null) {
+    out.externalLabel = String(raw.externalLabel);
+  }
+  if (raw.submittedByUserId !== undefined && raw.submittedByUserId !== null) {
+    out.submittedByUserId = String(raw.submittedByUserId);
+  }
+  if (raw.submittedByEmail !== undefined && raw.submittedByEmail !== null) {
+    out.submittedByEmail = String(raw.submittedByEmail);
+  }
+  if (raw.submittedByName !== undefined && raw.submittedByName !== null) {
+    out.submittedByName = String(raw.submittedByName);
+  }
+  if (raw.note !== undefined && raw.note !== null) out.note = String(raw.note);
+  if (raw.reviewedByEmail !== undefined && raw.reviewedByEmail !== null) {
+    out.reviewedByEmail = String(raw.reviewedByEmail);
+  }
+  if (raw.reviewedAt !== undefined && raw.reviewedAt !== null) {
+    out.reviewedAt = String(raw.reviewedAt);
+  }
+  return out;
+};
+
+const normalizeNotification = (raw: AppNotification): AppNotification => {
+  const out: AppNotification = {
+    id: String(raw.id),
+    audienceRole: String(raw.audienceRole),
+    eventType: raw.eventType,
+    actorEmail: String(raw.actorEmail),
+    athleteUlid: String(raw.athleteUlid),
+    messageData: cloneWithBigInt(raw.messageData ?? {}),
+    readBy: Array.isArray(raw.readBy) ? raw.readBy.map(String) : [],
+    dismissedBy: Array.isArray(raw.dismissedBy)
+      ? raw.dismissedBy.map(String)
+      : [],
+    createdAt: String(raw.createdAt),
+  };
+  if (raw.actorName !== undefined && raw.actorName !== null) {
+    out.actorName = String(raw.actorName);
+  }
+  if (raw.bindingId !== undefined && raw.bindingId !== null) {
+    out.bindingId = String(raw.bindingId);
+  }
+  if (raw.provider !== undefined && raw.provider !== null) {
+    out.provider = String(raw.provider);
+  }
+  if (raw.externalId !== undefined && raw.externalId !== null) {
+    out.externalId = String(raw.externalId);
+  }
+  return out;
+};
+
+const bindingStatusRank = (status: ExternalBindingStatus): number => {
+  switch (status) {
+    case "approved":
+      return 3;
+    case "pending":
+      return 2;
+    case "rejected":
+      return 1;
+    default:
+      return 0;
+  }
+};
+
 export class InMemoryStorage implements StorageBackend {
   #orgs = new Map<string, Org>();
   #races = new Map<string, Record<string, unknown>>();
@@ -250,6 +386,10 @@ export class InMemoryStorage implements StorageBackend {
   #cursors = new Map<string, number>();
   #signalChunks = new Map<string, SignalChunk[]>();
   #events = new Map<string, Map<string, TimeSignalJson>>();
+  #globalAthletes = new Map<string, GlobalAthlete>();
+  #athleteRaceLinks = new Map<string, Map<string, AthleteRaceLink>>();
+  #externalBindings = new Map<string, AthleteExternalBinding>();
+  #notifications = new Map<string, AppNotification>();
   #watchers = new Map<string, Set<() => void>>();
   #closeListeners = new Set<() => void>();
 
@@ -305,6 +445,7 @@ export class InMemoryStorage implements StorageBackend {
     const raw = this.#races.get(raceId);
     if (!raw) return Promise.resolve(null);
     this.#races.delete(raceId);
+    this.#athleteRaceLinks.delete(raceId);
     return Promise.resolve(normalizeRace(raw));
   }
 
@@ -585,6 +726,312 @@ export class InMemoryStorage implements StorageBackend {
     const events = [...raceMap.values()].map((e) => parseTimeSignal(e));
     events.sort(compareSignalEvents);
     return Promise.resolve(events);
+  }
+
+  getGlobalAthlete(ulid: string): Promise<GlobalAthlete | null> {
+    const row = this.#globalAthletes.get(ulid);
+    return Promise.resolve(row ? normalizeGlobalAthlete(row) : null);
+  }
+
+  saveGlobalAthlete(athlete: GlobalAthlete): Promise<void> {
+    this.#globalAthletes.set(athlete.ulid, normalizeGlobalAthlete(athlete));
+    return Promise.resolve();
+  }
+
+  saveGlobalAthletes(athletes: GlobalAthlete[]): Promise<void> {
+    for (const athlete of athletes) {
+      this.#globalAthletes.set(athlete.ulid, normalizeGlobalAthlete(athlete));
+    }
+    return Promise.resolve();
+  }
+
+  listGlobalAthletes(opts?: {
+    query?: string;
+    includeMerged?: boolean;
+  }): Promise<GlobalAthlete[]> {
+    const includeMerged = opts?.includeMerged === true;
+    const rawQ = opts?.query?.trim().toLowerCase() ?? "";
+    const foldedQ = rawQ ? foldDiacritics(rawQ) : "";
+    const out: GlobalAthlete[] = [];
+    for (const athlete of this.#globalAthletes.values()) {
+      if (!includeMerged && athlete.mergedIntoUlid) continue;
+      if (rawQ) {
+        const hay = `${athlete.canonicalName}\n${athlete.normalizedName}\n${athlete.ulid}\n${athlete.club ?? ""}\n${athlete.country ?? ""}`.toLowerCase();
+        const hayFolded = foldDiacritics(hay);
+        if (!hay.includes(rawQ) && !hayFolded.includes(foldedQ)) continue;
+      }
+      out.push(normalizeGlobalAthlete(athlete));
+    }
+    out.sort((a, b) =>
+      a.canonicalName.localeCompare(b.canonicalName) ||
+      a.ulid.localeCompare(b.ulid)
+    );
+    return Promise.resolve(out);
+  }
+
+  findGlobalAthletesByNormalizedName(
+    normalizedName: string,
+  ): Promise<GlobalAthlete[]> {
+    const out: GlobalAthlete[] = [];
+    for (const athlete of this.#globalAthletes.values()) {
+      if (athlete.mergedIntoUlid) continue;
+      if (athlete.normalizedName === normalizedName) {
+        out.push(normalizeGlobalAthlete(athlete));
+      }
+    }
+    out.sort((a, b) => a.ulid.localeCompare(b.ulid));
+    return Promise.resolve(out);
+  }
+
+  getAthleteRaceLink(
+    raceId: string,
+    localAthleteId: string,
+  ): Promise<AthleteRaceLink | null> {
+    const link = this.#athleteRaceLinks.get(raceId)?.get(localAthleteId);
+    return Promise.resolve(link ? normalizeAthleteRaceLink(link) : null);
+  }
+
+  saveAthleteRaceLink(link: AthleteRaceLink): Promise<void> {
+    let raceMap = this.#athleteRaceLinks.get(link.raceId);
+    if (!raceMap) {
+      raceMap = new Map();
+      this.#athleteRaceLinks.set(link.raceId, raceMap);
+    }
+    raceMap.set(link.localAthleteId, normalizeAthleteRaceLink(link));
+    return Promise.resolve();
+  }
+
+  saveAthleteRaceLinks(links: AthleteRaceLink[]): Promise<void> {
+    for (const link of links) {
+      let raceMap = this.#athleteRaceLinks.get(link.raceId);
+      if (!raceMap) {
+        raceMap = new Map();
+        this.#athleteRaceLinks.set(link.raceId, raceMap);
+      }
+      raceMap.set(link.localAthleteId, normalizeAthleteRaceLink(link));
+    }
+    return Promise.resolve();
+  }
+
+  deleteAthleteRaceLink(
+    raceId: string,
+    localAthleteId: string,
+  ): Promise<boolean> {
+    const raceMap = this.#athleteRaceLinks.get(raceId);
+    if (!raceMap) return Promise.resolve(false);
+    return Promise.resolve(raceMap.delete(localAthleteId));
+  }
+
+  listAthleteRaceLinksByRace(raceId: string): Promise<AthleteRaceLink[]> {
+    const raceMap = this.#athleteRaceLinks.get(raceId);
+    if (!raceMap) return Promise.resolve([]);
+    return Promise.resolve(
+      [...raceMap.values()]
+        .map(normalizeAthleteRaceLink)
+        .sort((a, b) => a.localAthleteId.localeCompare(b.localAthleteId)),
+    );
+  }
+
+  listAthleteRaceLinksByUlid(athleteUlid: string): Promise<AthleteRaceLink[]> {
+    const out: AthleteRaceLink[] = [];
+    for (const raceMap of this.#athleteRaceLinks.values()) {
+      for (const link of raceMap.values()) {
+        if (link.athleteUlid === athleteUlid) {
+          out.push(normalizeAthleteRaceLink(link));
+        }
+      }
+    }
+    out.sort((a, b) =>
+      a.raceId.localeCompare(b.raceId) ||
+      a.localAthleteId.localeCompare(b.localAthleteId)
+    );
+    return Promise.resolve(out);
+  }
+
+  listAthleteRaceLinksByUlids(
+    athleteUlids: string[],
+  ): Promise<AthleteRaceLink[]> {
+    if (athleteUlids.length === 0) return Promise.resolve([]);
+    const set = new Set(athleteUlids);
+    const out: AthleteRaceLink[] = [];
+    for (const raceMap of this.#athleteRaceLinks.values()) {
+      for (const link of raceMap.values()) {
+        if (set.has(link.athleteUlid)) {
+          out.push(normalizeAthleteRaceLink(link));
+        }
+      }
+    }
+    out.sort((a, b) =>
+      a.raceId.localeCompare(b.raceId) ||
+      a.localAthleteId.localeCompare(b.localAthleteId)
+    );
+    return Promise.resolve(out);
+  }
+
+  listAthleteRaceLinksByLocalId(
+    localAthleteId: string,
+  ): Promise<AthleteRaceLink[]> {
+    const out: AthleteRaceLink[] = [];
+    for (const raceMap of this.#athleteRaceLinks.values()) {
+      const link = raceMap.get(localAthleteId);
+      if (link) out.push(normalizeAthleteRaceLink(link));
+    }
+    out.sort((a, b) =>
+      a.raceId.localeCompare(b.raceId) ||
+      a.localAthleteId.localeCompare(b.localAthleteId)
+    );
+    return Promise.resolve(out);
+  }
+
+  listAthleteRaceLinksByLocalIds(
+    localAthleteIds: string[],
+  ): Promise<AthleteRaceLink[]> {
+    if (localAthleteIds.length === 0) return Promise.resolve([]);
+    const set = new Set(localAthleteIds);
+    const out: AthleteRaceLink[] = [];
+    for (const raceMap of this.#athleteRaceLinks.values()) {
+      for (const id of set) {
+        const link = raceMap.get(id);
+        if (link) out.push(normalizeAthleteRaceLink(link));
+      }
+    }
+    out.sort((a, b) =>
+      a.raceId.localeCompare(b.raceId) ||
+      a.localAthleteId.localeCompare(b.localAthleteId)
+    );
+    return Promise.resolve(out);
+  }
+
+  reassignAthleteRaceLinks(fromUlid: string, toUlid: string): Promise<number> {
+    if (fromUlid === toUlid) return Promise.resolve(0);
+    let count = 0;
+    const now = Temporal.Now.instant().toString();
+    for (const raceMap of this.#athleteRaceLinks.values()) {
+      for (const [localId, link] of raceMap.entries()) {
+        if (link.athleteUlid === fromUlid) {
+          raceMap.set(localId, { ...link, athleteUlid: toUlid, updatedAt: now });
+          count++;
+        }
+      }
+    }
+    return Promise.resolve(count);
+  }
+
+  getExternalBinding(id: string): Promise<AthleteExternalBinding | null> {
+    const b = this.#externalBindings.get(id);
+    return Promise.resolve(b ? normalizeExternalBinding(b) : null);
+  }
+
+  saveExternalBinding(binding: AthleteExternalBinding): Promise<void> {
+    for (const [existingId, existing] of this.#externalBindings.entries()) {
+      if (
+        existingId !== binding.id &&
+        existing.provider === binding.provider &&
+        existing.externalId === binding.externalId &&
+        existing.athleteUlid === binding.athleteUlid
+      ) {
+        throw new Error(
+          `UNIQUE constraint failed: athlete_external_bindings (${binding.provider}, ${binding.externalId}, ${binding.athleteUlid})`,
+        );
+      }
+    }
+    this.#externalBindings.set(binding.id, normalizeExternalBinding(binding));
+    return Promise.resolve();
+  }
+
+  deleteExternalBinding(id: string): Promise<boolean> {
+    return Promise.resolve(this.#externalBindings.delete(id));
+  }
+
+  listExternalBindings(opts?: {
+    athleteUlid?: string;
+    provider?: string;
+    externalId?: string;
+    status?: ExternalBindingStatus;
+  }): Promise<AthleteExternalBinding[]> {
+    const out: AthleteExternalBinding[] = [];
+    for (const b of this.#externalBindings.values()) {
+      if (opts?.athleteUlid !== undefined && b.athleteUlid !== opts.athleteUlid) {
+        continue;
+      }
+      if (opts?.provider !== undefined && b.provider !== opts.provider) continue;
+      if (opts?.externalId !== undefined && b.externalId !== opts.externalId) {
+        continue;
+      }
+      if (opts?.status !== undefined && b.status !== opts.status) continue;
+      out.push(normalizeExternalBinding(b));
+    }
+    out.sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)
+    );
+    return Promise.resolve(out);
+  }
+
+  reassignExternalBindings(fromUlid: string, toUlid: string): Promise<number> {
+    if (fromUlid === toUlid) return Promise.resolve(0);
+    const toMap = new Map<string, AthleteExternalBinding>();
+    const fromList: AthleteExternalBinding[] = [];
+    for (const b of this.#externalBindings.values()) {
+      if (b.athleteUlid === toUlid) {
+        toMap.set(`${b.provider}\0${b.externalId}`, b);
+      } else if (b.athleteUlid === fromUlid) {
+        fromList.push(b);
+      }
+    }
+    const now = Temporal.Now.instant().toString();
+    for (const fb of fromList) {
+      const key = `${fb.provider}\0${fb.externalId}`;
+      const tb = toMap.get(key);
+      if (!tb) {
+        const updated = { ...fb, athleteUlid: toUlid, updatedAt: now };
+        this.#externalBindings.set(fb.id, updated);
+        toMap.set(key, updated);
+      } else if (bindingStatusRank(fb.status) > bindingStatusRank(tb.status)) {
+        this.#externalBindings.delete(tb.id);
+        const updated = { ...fb, athleteUlid: toUlid, updatedAt: now };
+        this.#externalBindings.set(fb.id, updated);
+        toMap.set(key, updated);
+      } else {
+        this.#externalBindings.delete(fb.id);
+      }
+    }
+    return Promise.resolve(fromList.length);
+  }
+
+  saveNotification(notification: AppNotification): Promise<void> {
+    this.#notifications.set(
+      notification.id,
+      normalizeNotification(notification),
+    );
+    return Promise.resolve();
+  }
+
+  getNotification(id: string): Promise<AppNotification | null> {
+    const n = this.#notifications.get(id);
+    return Promise.resolve(n ? normalizeNotification(n) : null);
+  }
+
+  listNotifications(opts?: {
+    audienceRole?: string;
+    limit?: number;
+  }): Promise<AppNotification[]> {
+    const out: AppNotification[] = [];
+    for (const n of this.#notifications.values()) {
+      if (
+        opts?.audienceRole !== undefined &&
+        n.audienceRole !== opts.audienceRole
+      ) {
+        continue;
+      }
+      out.push(normalizeNotification(n));
+    }
+    out.sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
+    );
+    if (opts?.limit !== undefined) {
+      return Promise.resolve(out.slice(0, Math.max(0, opts.limit)));
+    }
+    return Promise.resolve(out);
   }
 
   watchRace(

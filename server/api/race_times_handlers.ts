@@ -2,6 +2,10 @@ import type { Context } from "hono";
 import { streamText } from "hono/streaming";
 import { formatZdtIsoNs } from "../helpers/fast_time.ts";
 import { stringify } from "../helpers/json.ts";
+import {
+  type R2BucketLike,
+  serveR2Snapshot,
+} from "../storage/r2_snapshots.ts";
 import type {
   RacePassRecord,
   RaceResultRecord,
@@ -17,12 +21,14 @@ import {
   assertCanViewRace,
   type AuthConfig,
   canOperateRace,
+  isRacePublic,
   readSessionUser,
 } from "./auth.ts";
 
 export const createTimesHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const raceid = c.req.param("raceid");
@@ -36,7 +42,19 @@ export const createTimesHandler = (
 
     const user = await readSessionUser(c, authConfig, storage);
     const isOperator = await canOperateRace(user, race, storage);
-    if (isOperator) {
+    if (
+      !isRacePublic(race) &&
+      !athleteid &&
+      r2Private &&
+      (race.competition !== "ideal" || isOperator)
+    ) {
+      const hit = await serveR2Snapshot(c, r2Private, raceid, "times", {
+        private: true,
+      });
+      if (hit) return hit;
+    }
+
+    if (isOperator || !isRacePublic(race)) {
       c.header("Cache-Control", "private, no-store");
       c.header("Vary", "Cookie");
     }

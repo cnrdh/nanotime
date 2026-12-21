@@ -135,11 +135,16 @@ const hasDebugMessages = (race: T0RaceContext | null | undefined): boolean =>
   (race?.machine?.events.length ?? 0) > 0 ||
   Boolean(race?.signalChunks?.some((c) => c.lines > 0));
 
+const isRacePublic = (race: T0RaceContext | null | undefined): boolean =>
+  race?.public !== false;
+
 const canShowDebugTab = (
   race: T0RaceContext | null | undefined,
   isLoggedIn: boolean,
+  canEdit = false,
 ): boolean =>
   isLoggedIn &&
+  (canEdit || (isRacePublic(race) && race?.competition !== "ideal")) &&
   hasAthletes(race) &&
   hasTimerStations(race) &&
   hasDebugMessages(race);
@@ -158,7 +163,10 @@ const resolveVisibleTab = (
   }
   const beforeStart = hideTimingTabs(race, Boolean(opts.canEdit));
   const defaultTab: RaceTab = beforeStart ? "startlist" : "results";
-  if (requested === "debug" && !canShowDebugTab(race, opts.isLoggedIn)) {
+  if (
+    requested === "debug" &&
+    !canShowDebugTab(race, opts.isLoggedIn, Boolean(opts.canEdit))
+  ) {
     return defaultTab;
   }
   if (beforeStart && (requested === "results" || requested === "live")) {
@@ -272,7 +280,7 @@ export class T0Race extends LitElement {
   #returnToAthleteOnWatchClose = false;
   #watchSheetLoadPromise: Promise<void> | null = null;
   #setupImportStarted = false;
-  #chunkFetchMode: "public" | "operator-fresh" | "operator-private" = "public";
+  #chunkFetchMode: "public" | "operator-fresh" | "operator-private" | "private-viewer" = "public";
   #retriedAuthNotFound = false;
 
   #filters: RaceFilterState = {
@@ -606,13 +614,12 @@ export class T0Race extends LitElement {
 
   #desiredChunkMode(
     race: Race | undefined,
-  ): "public" | "operator-fresh" | "operator-private" {
+  ): "public" | "operator-fresh" | "operator-private" | "private-viewer" {
     if (!race) return "public";
-    // Private races are never published to public R2; if /api/race/:id returned
-    // this race, the browser already holds a valid operator session cookie, so
-    // start in operator-private immediately instead of burning 404s waiting for auth.
     if (race.public === false) {
-      return "operator-private";
+      return canEditRace(this.context?.auth?.user, race)
+        ? "operator-private"
+        : "private-viewer";
     }
     if (!this.context?.auth?.loaded) return "public";
     if (!canEditRace(this.context.auth.user, race)) return "public";
@@ -626,9 +633,12 @@ export class T0Race extends LitElement {
   }
 
   #buildMachineFetchers(
-    mode: "public" | "operator-fresh" | "operator-private",
+    mode: "public" | "operator-fresh" | "operator-private" | "private-viewer",
   ): RaceMachineFetchers {
-    const isAuthenticated = mode === "operator-private" || mode === "operator-fresh";
+    const isAuthenticated =
+      mode === "operator-private" ||
+      mode === "operator-fresh" ||
+      mode === "private-viewer";
     const metaStartlistFetchers: Pick<
       RaceMachineFetchers,
       "fetchRaceMeta" | "fetchStartlist"
@@ -659,73 +669,113 @@ export class T0Race extends LitElement {
       },
     };
 
-    if (mode === "operator-private") {
-      return {
-        preferFreshManifest: true,
-        ...metaStartlistFetchers,
-        fetchChunkManifest: async (raceId, afterSeq, signal) => {
-          const res = await fetch(
-            apiUrl(`/race/${raceId}/chunks?after=${afterSeq}&operator=1`),
-            { signal, credentials: "same-origin" },
-          );
-          if (!res.ok) return null;
-          return (await res.json()) as ChunkManifestResponse;
-        },
-        fetchSignalChunk: async (raceId, name, signal) => {
-          const res = await fetch(
-            apiUrl(`/race/${raceId}/signal/${name}?operator=1`),
-            { signal, credentials: "same-origin" },
-          );
-          return await readSignalChunkResponse(name, res);
-        },
-        fetchLegacyLiveSnapshot: async (raceId, signal) => {
-          const res = await fetch(
-            apiUrl(`/live/${raceId}/snapshot?operator=1`),
-            { signal, credentials: "same-origin" },
-          );
-          if (!res.ok) return null;
-          return await res.text();
-        },
-        fetchLegacyTimesSnapshot: async (raceId, signal) => {
-          const res = await fetch(
-            apiUrl(`/times/${raceId}`),
-            { signal, credentials: "same-origin" },
-          );
-          if (!res.ok) return null;
-          return await res.text();
-        },
-      };
+    switch (mode) {
+      case "operator-private":
+        return {
+          preferFreshManifest: true,
+          ...metaStartlistFetchers,
+          fetchChunkManifest: async (raceId, afterSeq, signal) => {
+            const res = await fetch(
+              apiUrl(`/race/${raceId}/chunks?after=${afterSeq}&operator=1`),
+              { signal, credentials: "same-origin" },
+            );
+            if (!res.ok) return null;
+            return (await res.json()) as ChunkManifestResponse;
+          },
+          fetchSignalChunk: async (raceId, name, signal) => {
+            const res = await fetch(
+              apiUrl(`/race/${raceId}/signal/${name}?operator=1`),
+              { signal, credentials: "same-origin" },
+            );
+            return await readSignalChunkResponse(name, res);
+          },
+          fetchLegacyLiveSnapshot: async (raceId, signal) => {
+            const res = await fetch(
+              apiUrl(`/live/${raceId}/snapshot?operator=1`),
+              { signal, credentials: "same-origin" },
+            );
+            if (!res.ok) return null;
+            return await res.text();
+          },
+          fetchLegacyTimesSnapshot: async (raceId, signal) => {
+            const res = await fetch(
+              apiUrl(`/times/${raceId}`),
+              { signal, credentials: "same-origin" },
+            );
+            if (!res.ok) return null;
+            return await res.text();
+          },
+        };
+      case "private-viewer":
+        return {
+          preferFreshManifest: true,
+          ...metaStartlistFetchers,
+          fetchChunkManifest: async (raceId, afterSeq, signal) => {
+            const res = await fetch(
+              apiUrl(`/race/${raceId}/chunks?after=${afterSeq}`),
+              { signal, credentials: "same-origin" },
+            );
+            if (!res.ok) return null;
+            return (await res.json()) as ChunkManifestResponse;
+          },
+          fetchSignalChunk: async (raceId, name, signal) => {
+            const res = await fetch(
+              apiUrl(`/race/${raceId}/signal/${name}`),
+              { signal, credentials: "same-origin" },
+            );
+            return await readSignalChunkResponse(name, res);
+          },
+          fetchLegacyLiveSnapshot: async (raceId, signal) => {
+            const res = await fetch(
+              apiUrl(`/live/${raceId}/snapshot`),
+              { signal, credentials: "same-origin" },
+            );
+            if (!res.ok) return null;
+            return await res.text();
+          },
+          fetchLegacyTimesSnapshot: async (raceId, signal) => {
+            const res = await fetch(
+              apiUrl(`/times/${raceId}`),
+              { signal, credentials: "same-origin" },
+            );
+            if (!res.ok) return null;
+            return await res.text();
+          },
+        };
+      case "operator-fresh":
+      case "public":
+      default:
+        return {
+          ...(mode === "operator-fresh" ? { preferFreshManifest: true } : {}),
+          ...metaStartlistFetchers,
+          fetchChunkManifest: async (raceId, afterSeq, signal) => {
+            const res = await fetch(
+              apiUrl(`/race/${raceId}/chunks?after=${afterSeq}`),
+              { signal },
+            );
+            if (!res.ok) return null;
+            return (await res.json()) as ChunkManifestResponse;
+          },
+          fetchSignalChunk: async (raceId, name, signal) => {
+            const prefetched = consumePrefetchedSignalChunk(raceId, name);
+            if (prefetched) return await prefetched;
+            const res = await fetchT0(`/race/${raceId}/signal/${name}`, {
+              signal,
+            });
+            return await readSignalChunkResponse(name, res);
+          },
+          fetchLegacyLiveSnapshot: async (raceId, signal) => {
+            const res = await fetchT0(`/live/${raceId}/snapshot`, { signal });
+            if (!res.ok) return null;
+            return await res.text();
+          },
+          fetchLegacyTimesSnapshot: async (raceId, signal) => {
+            const res = await fetchT0(`/times/${raceId}`, { signal });
+            if (!res.ok) return null;
+            return await res.text();
+          },
+        };
     }
-    return {
-      ...(mode === "operator-fresh" ? { preferFreshManifest: true } : {}),
-      ...metaStartlistFetchers,
-      fetchChunkManifest: async (raceId, afterSeq, signal) => {
-        const res = await fetch(
-          apiUrl(`/race/${raceId}/chunks?after=${afterSeq}`),
-          { signal },
-        );
-        if (!res.ok) return null;
-        return (await res.json()) as ChunkManifestResponse;
-      },
-      fetchSignalChunk: async (raceId, name, signal) => {
-        const prefetched = consumePrefetchedSignalChunk(raceId, name);
-        if (prefetched) return await prefetched;
-        const res = await fetchT0(`/race/${raceId}/signal/${name}`, {
-          signal,
-        });
-        return await readSignalChunkResponse(name, res);
-      },
-      fetchLegacyLiveSnapshot: async (raceId, signal) => {
-        const res = await fetchT0(`/live/${raceId}/snapshot`, { signal });
-        if (!res.ok) return null;
-        return await res.text();
-      },
-      fetchLegacyTimesSnapshot: async (raceId, signal) => {
-        const res = await fetchT0(`/times/${raceId}`, { signal });
-        if (!res.ok) return null;
-        return await res.text();
-      },
-    };
   }
 
   #syncOperatorChunkMode() {
@@ -735,7 +785,12 @@ export class T0Race extends LitElement {
     const prevMode = this.#chunkFetchMode;
     this.#chunkFetchMode = wantMode;
     const fetchers = this.#buildMachineFetchers(wantMode);
-    if (wantMode === "operator-private" || prevMode === "operator-private") {
+    if (
+      wantMode === "operator-private" ||
+      prevMode === "operator-private" ||
+      wantMode === "private-viewer" ||
+      prevMode === "private-viewer"
+    ) {
       void this.#machine.resetAndRefresh(fetchers);
     } else {
       void this.#machine.refreshFromServer({ reset: false, fetchers });
@@ -1144,7 +1199,7 @@ export class T0Race extends LitElement {
       isLoggedIn,
       canEdit,
     });
-    const showDebug = this.#debugEnabled && canShowDebugTab(race, isLoggedIn);
+    const showDebug = this.#debugEnabled && canShowDebugTab(race, isLoggedIn, canEdit);
     const publicTabs = nav(lang, { hasAthletes: athletesPresent, beforeStart: startlistOnly });
     // Keep the access/sign-in message for direct setup/timing links; never render Debug without access.
     const sheetTab: RaceSheetTab = this.#sheetTab === "debug" && !showDebug ? "timing" : this.#sheetTab;

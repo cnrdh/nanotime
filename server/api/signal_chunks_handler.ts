@@ -6,6 +6,7 @@ import { genId } from "../helpers/id.ts";
 import {
   publishRaceSnapshots,
   type R2BucketLike,
+  raceSnapshotKey,
   serveR2RawEmitChunk,
   serveR2SignalChunk,
 } from "../storage/r2_snapshots.ts";
@@ -206,6 +207,7 @@ export const getCachedRaceDualChunks = async (
 export const createSignalChunksHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
@@ -230,16 +232,47 @@ export const createSignalChunksHandler = (
       : 0;
 
     const status = getRaceLifecycleStatus(race);
+    const racePublic = isRacePublic(race);
+    const isOperator = isOperatorQuery ||
+      (!racePublic && race.competition === "ideal"
+        ? await canOperateRace(
+          await readSessionUser(c, authConfig, storage),
+          race,
+          storage,
+        )
+        : false);
     const visibility: "public" | "operator" =
-      isOperatorQuery && race.competition === "ideal" ? "operator" : "public";
+      (isOperatorQuery || (!racePublic && isOperator)) &&
+        race.competition === "ideal"
+        ? "operator"
+        : "public";
+    const canUsePrivateR2 = !racePublic && Boolean(r2Private) &&
+      (race.competition !== "ideal" || isOperator);
 
     let chunks;
-    if (visibility === "operator") {
+    if (racePublic && visibility === "operator") {
       const built = await getCachedRaceDualChunks(
         race,
         storage,
         "nte0",
         "operator",
+      );
+      chunks = built
+        .filter((b) => b.seq > afterSeq)
+        .map((b) => ({
+          seq: b.seq,
+          name: b.signalName,
+          lines: b.lines,
+          ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+          ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+          ...(b.rawName ? { raw: b.rawName } : {}),
+        }));
+    } else if (!racePublic && race.competition === "ideal" && !isOperator) {
+      const built = await getCachedRaceDualChunks(
+        race,
+        storage,
+        "nte0",
+        "public",
       );
       chunks = built
         .filter((b) => b.seq > afterSeq)
@@ -263,30 +296,52 @@ export const createSignalChunksHandler = (
           ? chunks
           : await storage.listRaceSignalChunks(raceId, 0);
         if (allStored.length === 0) {
-          const built = await getCachedRaceDualChunks(
-            race,
-            storage,
-            "nte0",
-            "public",
-          );
-          chunks = built.map((b) => ({
-            seq: b.seq,
-            name: b.signalName,
-            lines: b.lines,
-            ...(b.fromNs ? { fromNs: b.fromNs } : {}),
-            ...(b.untilNs ? { untilNs: b.untilNs } : {}),
-            ...(b.rawName ? { raw: b.rawName } : {}),
-          }));
+          let resolvedFromR2Meta = false;
+          if (canUsePrivateR2 && r2Private) {
+            try {
+              const metaObj = await r2Private.get(
+                raceSnapshotKey(raceId, "meta"),
+              );
+              if (metaObj) {
+                const parsed = JSON.parse(await metaObj.text()) as {
+                  race?: { signalChunks?: SignalChunk[] };
+                };
+                const metaChunks = Array.isArray(parsed?.race?.signalChunks)
+                  ? parsed.race.signalChunks
+                  : [];
+                chunks = metaChunks.filter((ch) => ch.seq > afterSeq);
+                resolvedFromR2Meta = true;
+              }
+            } catch {
+              // Fall back to D1 if R2 meta.json cannot be read
+            }
+          }
+          if (!resolvedFromR2Meta) {
+            const built = await getCachedRaceDualChunks(
+              race,
+              storage,
+              "nte0",
+              visibility,
+            );
+            chunks = built.map((b) => ({
+              seq: b.seq,
+              name: b.signalName,
+              lines: b.lines,
+              ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+              ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+              ...(b.rawName ? { raw: b.rawName } : {}),
+            }));
+          }
         }
       }
     }
 
-    if (isOperatorQuery) {
+    if (isOperatorQuery || !racePublic) {
       c.header("Vary", "Cookie");
     }
     c.header(
       "Cache-Control",
-      isOperatorQuery || !isRacePublic(race)
+      isOperatorQuery || !racePublic
         ? "private, no-store"
         : status !== "completed"
         ? "no-store"
@@ -316,6 +371,7 @@ export const createSignalChunkNdjsonHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
@@ -330,14 +386,31 @@ export const createSignalChunkNdjsonHandler = (
       storage,
     );
 
+    const racePublic = isRacePublic(race);
     const isOperatorQuery = isOperatorQueryRequested(c);
     if (isOperatorQuery) {
       await requireOperatorAccess(c, race, authConfig, storage);
     }
 
+    const isOperator = isOperatorQuery ||
+      (!racePublic && race.competition === "ideal"
+        ? await canOperateRace(
+          await readSessionUser(c, authConfig, storage),
+          race,
+          storage,
+        )
+        : false);
     const visibility: "public" | "operator" =
-      isOperatorQuery && race.competition === "ideal" ? "operator" : "public";
-    if (visibility === "public" && isRacePublic(race) && r2) {
+      (isOperatorQuery || (!racePublic && isOperator)) &&
+        race.competition === "ideal"
+        ? "operator"
+        : "public";
+    if (!racePublic && r2Private && (race.competition !== "ideal" || isOperator)) {
+      const r2Hit = await serveR2SignalChunk(r2Private, raceId, name, {
+        private: true,
+      });
+      if (r2Hit) return r2Hit;
+    } else if (visibility === "public" && racePublic && r2) {
       const r2Hit = await serveR2SignalChunk(r2, raceId, name);
       if (r2Hit) {
         if (!isOperatorQuery) return r2Hit;
@@ -347,12 +420,16 @@ export const createSignalChunkNdjsonHandler = (
         return new Response(r2Hit.body, { status: r2Hit.status, headers });
       }
     }
-    const storedChunks = visibility === "public"
+    const shouldCheckStored =
+      racePublic
+        ? visibility === "public"
+        : race.competition !== "ideal" || isOperator;
+    const storedChunks = shouldCheckStored
       ? await storage.listRaceSignalChunks(raceId, 0)
       : [];
     const storedMatch = storedChunks.find((ch) => ch.name === name);
-    // Reject unknown chunk names immediately on seeded public races (prevents full rebuild DoS on 404s)
-    if (visibility === "public" && storedChunks.length > 0 && !storedMatch) {
+    // Reject unknown chunk names immediately on seeded races (prevents full rebuild DoS on 404s)
+    if (shouldCheckStored && storedChunks.length > 0 && !storedMatch) {
       throw new HTTPException(404, { message: "Signal chunk not found" });
     }
 
@@ -366,11 +443,11 @@ export const createSignalChunkNdjsonHandler = (
       visibility,
     );
     const match = built.find((chunk) => chunk.signalName === name) ??
-      (visibility === "public" && storedMatch
+      (shouldCheckStored && storedMatch
         ? built.find((chunk) => chunk.seq === storedMatch.seq)
         : undefined);
     if (!match) {
-      if (isOperatorQuery && visibility === "operator" && isRacePublic(race) && r2) {
+      if (isOperatorQuery && visibility === "operator" && racePublic && r2) {
         const r2Hit = await serveR2SignalChunk(r2, raceId, name);
         if (r2Hit) {
           const headers = new Headers(r2Hit.headers);
@@ -389,8 +466,8 @@ export const createSignalChunkNdjsonHandler = (
       status: 200,
       headers: {
         "content-type": match.signalContentType,
-        ...(isOperatorQuery ? { vary: "Cookie" } : {}),
-        "cache-control": isOperatorQuery || !isRacePublic(race)
+        ...(isOperatorQuery || !racePublic ? { vary: "Cookie" } : {}),
+        "cache-control": isOperatorQuery || !racePublic
           ? "private, no-store"
           : match.signalName === name
           ? "public, max-age=31536000, immutable"
@@ -408,6 +485,7 @@ export const createRawEmitChunkTextHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
@@ -422,14 +500,31 @@ export const createRawEmitChunkTextHandler = (
       storage,
     );
 
+    const racePublic = isRacePublic(race);
     const isOperatorQuery = isOperatorQueryRequested(c);
     if (isOperatorQuery) {
       await requireOperatorAccess(c, race, authConfig, storage);
     }
 
+    const isOperator = isOperatorQuery ||
+      (!racePublic && race.competition === "ideal"
+        ? await canOperateRace(
+          await readSessionUser(c, authConfig, storage),
+          race,
+          storage,
+        )
+        : false);
     const visibility: "public" | "operator" =
-      isOperatorQuery && race.competition === "ideal" ? "operator" : "public";
-    if (visibility === "public" && isRacePublic(race) && r2) {
+      (isOperatorQuery || (!racePublic && isOperator)) &&
+        race.competition === "ideal"
+        ? "operator"
+        : "public";
+    if (!racePublic && r2Private && (race.competition !== "ideal" || isOperator)) {
+      const r2Hit = await serveR2RawEmitChunk(r2Private, raceId, name, {
+        private: true,
+      });
+      if (r2Hit) return r2Hit;
+    } else if (visibility === "public" && racePublic && r2) {
       const r2Hit = await serveR2RawEmitChunk(r2, raceId, name);
       if (r2Hit) {
         if (!isOperatorQuery) return r2Hit;
@@ -439,11 +534,15 @@ export const createRawEmitChunkTextHandler = (
         return new Response(r2Hit.body, { status: r2Hit.status, headers });
       }
     }
-    const storedChunks = visibility === "public"
+    const shouldCheckStored =
+      racePublic
+        ? visibility === "public"
+        : race.competition !== "ideal" || isOperator;
+    const storedChunks = shouldCheckStored
       ? await storage.listRaceSignalChunks(raceId, 0)
       : [];
     const storedMatch = storedChunks.find((ch) => ch.raw === name);
-    if (visibility === "public" && storedChunks.length > 0 && !storedMatch) {
+    if (shouldCheckStored && storedChunks.length > 0 && !storedMatch) {
       throw new HTTPException(404, { message: "Raw Emit chunk not found" });
     }
 
@@ -454,7 +553,7 @@ export const createRawEmitChunkTextHandler = (
       visibility,
     );
     const match = built.find((chunk) => chunk.rawName === name) ??
-      (visibility === "public" && storedMatch
+      (shouldCheckStored && storedMatch
         ? built.find((chunk) => chunk.seq === storedMatch.seq)
         : undefined);
     if (!match?.rawBody) {
@@ -462,12 +561,12 @@ export const createRawEmitChunkTextHandler = (
     }
 
     c.header("Content-Type", "text/plain; charset=utf-8");
-    if (isOperatorQuery) {
+    if (isOperatorQuery || !racePublic) {
       c.header("Vary", "Cookie");
     }
     c.header(
       "Cache-Control",
-      isOperatorQuery || !isRacePublic(race)
+      isOperatorQuery || !racePublic
         ? "private, no-store"
         : match.rawName === name
         ? "public, max-age=31536000, immutable"
@@ -550,6 +649,7 @@ export const createAppendSignalEventHandler = (
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
   notifier?: RaceLiveNotifier,
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     assertSameOriginMutation(c, { requireJson: true });
@@ -798,9 +898,11 @@ export const createAppendSignalEventHandler = (
         });
     }
 
+    const racePublic = isRacePublic(race);
+    const targetBucket = racePublic ? r2 : r2Private;
     let reducedBefore: ReducedRaceState | null = null;
     let pairedBefore: Set<string> | null = null;
-    if ((r2 || notifier) && isRacePublic(race) && race.competition === "ideal") {
+    if ((targetBucket || notifier) && racePublic && race.competition === "ideal") {
       reducedBefore = await reduceRaceStateFromStorage(race, storage, {
         includeGates: true,
         includeFinishPhotocells: true,
@@ -816,10 +918,26 @@ export const createAppendSignalEventHandler = (
     let chunk: SignalChunk | null = null;
     let publicChunksToNotify: SignalChunk[] = [];
     let idealPublicAffected = false;
-    const racePublic = isRacePublic(race);
 
-    if (inserted && (r2 || notifier) && racePublic) {
-      if (race.competition !== "ideal") {
+    if (inserted && (targetBucket || notifier)) {
+      if (!racePublic) {
+        if (r2Private) {
+          chunk = await appendLiveSignalChunk(
+            race,
+            { events: [event] },
+            storage,
+            r2Private,
+            { private: true },
+          );
+          if (chunk) publicChunksToNotify = [chunk];
+          await publishRaceSnapshots(race, storage, r2Private, {
+            only: ["meta", "times", "live"],
+            persistManifest: false,
+            visibility: "operator",
+            private: true,
+          });
+        }
+      } else if (race.competition !== "ideal") {
         if (r2) {
           chunk = await appendLiveSignalChunk(
             race,
@@ -1051,21 +1169,24 @@ export const createAppendSignalEventHandler = (
         }
       } else {
         const visibility = race.competition === "ideal" ? "operator" : "public";
-        const builtOp = await buildRaceDualChunks(
-          race,
-          storage,
-          undefined,
-          "nte0",
-          visibility,
-        );
-        const opChunks: SignalChunk[] = builtOp.map((b) => ({
-          seq: b.seq,
-          name: b.signalName,
-          lines: b.lines,
-          ...(b.fromNs ? { fromNs: b.fromNs } : {}),
-          ...(b.untilNs ? { untilNs: b.untilNs } : {}),
-          ...(b.rawName ? { raw: b.rawName } : {}),
-        }));
+        const opChunks: SignalChunk[] = publicChunksToNotify.length > 0
+          ? publicChunksToNotify
+          : !r2Private
+          ? (await buildRaceDualChunks(
+            race,
+            storage,
+            undefined,
+            "nte0",
+            visibility,
+          )).map((b) => ({
+            seq: b.seq,
+            name: b.signalName,
+            lines: b.lines,
+            ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+            ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+            ...(b.rawName ? { raw: b.rawName } : {}),
+          }))
+          : [];
         if (opChunks.length > 0) {
           await safeNotify(notifier, {
             type: "chunks",

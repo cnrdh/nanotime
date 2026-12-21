@@ -14,10 +14,16 @@ import {
   type D1Result,
   D1Storage,
 } from "./d1.ts";
+import { DualStorage } from "./dual.ts";
 import { createStorage } from "./factory.ts";
+import { InMemoryStorage } from "./memory.ts";
 import { SqliteStorage } from "./sqlite.ts";
 import type {
+  AppNotification,
+  AthleteExternalBinding,
+  AthleteRaceLink,
   EmitIncidentRecord,
+  GlobalAthlete,
   PollCheckpoint,
   RaceResultRecord,
   StorageBackend,
@@ -191,6 +197,16 @@ const backends: BackendFactory[] = [
         },
       };
     },
+  },
+  {
+    name: "DualStorage (InMemoryStorage + SqliteStorage :memory:)",
+    create: async () => ({
+      storage: new DualStorage(
+        new InMemoryStorage(),
+        new SqliteStorage(":memory:", { watchIntervalMs: 25 }),
+      ),
+      cleanup: async () => {},
+    }),
   },
 ];
 
@@ -561,6 +577,384 @@ async function runConformance(factory: BackendFactory) {
     const results = await storage.listRaceResults("race_a");
     assertEquals(results, [result]);
     assertEquals(typeof results[0].passes[0].ns, "bigint");
+
+    // 8. Global Athletes (global_athletes)
+    assertEquals(await storage.getGlobalAthlete("01missing000000000000000000"), null);
+    const ga1: GlobalAthlete = {
+      ulid: "01j00000000000000000000001",
+      canonicalName: "Birk Helgeland",
+      gn: "Birk",
+      fn: "Helgeland",
+      normalizedName: "birk helgeland",
+      birthYear: 2008,
+      gender: "m",
+      club: "Kvaløysletta Skilag",
+      country: "NOR",
+      createdAt: "2026-12-21T10:00:00Z",
+      updatedAt: "2026-12-21T10:00:00Z",
+    };
+    const ga2: GlobalAthlete = {
+      ulid: "01j00000000000000000000002",
+      canonicalName: "Ada Lovelace",
+      gn: "Ada",
+      fn: "Lovelace",
+      normalizedName: "ada lovelace",
+      gender: "f",
+      club: "Tromsø Skiklubb",
+      createdAt: "2026-12-21T10:01:00Z",
+      updatedAt: "2026-12-21T10:01:00Z",
+    };
+    const ga3Merged: GlobalAthlete = {
+      ulid: "01j00000000000000000000003",
+      canonicalName: "Birk Helgeland",
+      gn: "Birk",
+      fn: "Helgeland",
+      normalizedName: "birk helgeland",
+      mergedIntoUlid: ga1.ulid,
+      createdAt: "2026-12-21T10:02:00Z",
+      updatedAt: "2026-12-21T10:02:00Z",
+    };
+    await storage.saveGlobalAthlete(ga1);
+    assertEquals(await storage.getGlobalAthlete(ga1.ulid), ga1);
+
+    if (storage.saveGlobalAthletes) {
+      await storage.saveGlobalAthletes([ga2, ga3Merged]);
+    } else {
+      await storage.saveGlobalAthlete(ga2);
+      await storage.saveGlobalAthlete(ga3Merged);
+    }
+    assertEquals(await storage.getGlobalAthlete(ga2.ulid), ga2);
+    assertEquals(await storage.getGlobalAthlete(ga3Merged.ulid), ga3Merged);
+
+    assertEquals(
+      await storage.findGlobalAthletesByNormalizedName("birk helgeland"),
+      [ga1],
+    );
+    assertEquals(
+      await storage.findGlobalAthletesByNormalizedName("nobody here"),
+      [],
+    );
+
+    const activeGlobal = await storage.listGlobalAthletes();
+    assertEquals(activeGlobal, [ga2, ga1]);
+    const allGlobal = await storage.listGlobalAthletes({ includeMerged: true });
+    assertEquals(allGlobal.map((a) => a.ulid).sort(), [
+      ga1.ulid,
+      ga2.ulid,
+      ga3Merged.ulid,
+    ]);
+    assertEquals(
+      await storage.listGlobalAthletes({ query: "kvaloysletta" }),
+      [ga1],
+    );
+    assertEquals(
+      await storage.listGlobalAthletes({ query: ga2.ulid }),
+      [ga2],
+    );
+
+    // 9. Athlete Race Links (athlete_race_links) & deleteRace cleanup
+    assertEquals(await storage.getAthleteRaceLink("race_a", "missing"), null);
+    const link1: AthleteRaceLink = {
+      raceId: "race_a",
+      localAthleteId: "688005",
+      athleteUlid: ga1.ulid,
+      source: "eq",
+      matchConfidence: "new",
+      gn: "Birk",
+      fn: "Helgeland",
+      club: "Kvaløysletta Skilag",
+      birthYear: 2008,
+      gender: "m",
+      country: "NOR",
+      tags: ["4348504"],
+      createdAt: "2026-12-21T10:05:00Z",
+      updatedAt: "2026-12-21T10:05:00Z",
+    };
+    const link2: AthleteRaceLink = {
+      raceId: "race_a",
+      localAthleteId: "ath_1",
+      athleteUlid: ga2.ulid,
+      source: "auto",
+      matchConfidence: "exact_meta",
+      gn: "Ada",
+      fn: "Lovelace",
+      club: "Tromsø Skiklubb",
+      gender: "f",
+      tags: ["4343596"],
+      createdAt: "2026-12-21T10:05:00Z",
+      updatedAt: "2026-12-21T10:05:00Z",
+    };
+    const raceDel = makeSampleRace("race_link_del");
+    await storage.saveRace(raceDel);
+    const linkDel1: AthleteRaceLink = {
+      raceId: raceDel.id,
+      localAthleteId: "8466964",
+      athleteUlid: ga3Merged.ulid,
+      source: "nsf",
+      matchConfidence: "new",
+      gn: "Birk",
+      fn: "Helgeland",
+      club: "Kvaløysletta skilag",
+      tags: ["4348504"],
+      createdAt: "2026-12-21T10:06:00Z",
+      updatedAt: "2026-12-21T10:06:00Z",
+    };
+    const linkDel2: AthleteRaceLink = {
+      raceId: raceDel.id,
+      localAthleteId: "688005",
+      athleteUlid: ga1.ulid,
+      source: "eq",
+      matchConfidence: "external_id",
+      gn: "Birk",
+      fn: "Helgeland",
+      createdAt: "2026-12-21T10:06:00Z",
+      updatedAt: "2026-12-21T10:06:00Z",
+    };
+    const linkTemp: AthleteRaceLink = {
+      raceId: "race_a",
+      localAthleteId: "temp_del",
+      athleteUlid: ga2.ulid,
+      source: "manual",
+      matchConfidence: "manual",
+      gn: "Temp",
+      fn: "Delete",
+      createdAt: "2026-12-21T10:06:00Z",
+      updatedAt: "2026-12-21T10:06:00Z",
+    };
+
+    await storage.saveAthleteRaceLink(link1);
+    assertEquals(await storage.getAthleteRaceLink("race_a", "688005"), link1);
+    await storage.saveAthleteRaceLinks([link2, linkDel1, linkDel2, linkTemp]);
+
+    assertEquals(
+      (await storage.listAthleteRaceLinksByRace("race_a")).map((l) => l.localAthleteId),
+      ["688005", "ath_1", "temp_del"],
+    );
+    assertEquals(await storage.deleteAthleteRaceLink("race_a", "temp_del"), true);
+    assertEquals(await storage.deleteAthleteRaceLink("race_a", "temp_del"), false);
+    assertEquals(await storage.getAthleteRaceLink("race_a", "temp_del"), null);
+
+    assertEquals(
+      (await storage.listAthleteRaceLinksByUlid(ga1.ulid)).map((l) => [l.raceId, l.localAthleteId]),
+      [
+        ["race_a", "688005"],
+        [raceDel.id, "688005"],
+      ],
+    );
+    if (storage.listAthleteRaceLinksByUlids) {
+      assertEquals(
+        (await storage.listAthleteRaceLinksByUlids([ga1.ulid, ga2.ulid])).length,
+        3,
+      );
+    }
+    assertEquals(
+      (await storage.listAthleteRaceLinksByLocalId("688005")).map((l) => l.raceId),
+      ["race_a", raceDel.id],
+    );
+    if (storage.listAthleteRaceLinksByLocalIds) {
+      assertEquals(
+        (await storage.listAthleteRaceLinksByLocalIds(["688005", "8466964"])).length,
+        3,
+      );
+    }
+
+    assertEquals(await storage.reassignAthleteRaceLinks(ga1.ulid, ga1.ulid), 0);
+    assertEquals(await storage.reassignAthleteRaceLinks(ga3Merged.ulid, ga1.ulid), 1);
+    assertEquals(await storage.listAthleteRaceLinksByUlid(ga3Merged.ulid), []);
+    assertEquals(
+      (await storage.listAthleteRaceLinksByUlid(ga1.ulid)).map((l) => [l.raceId, l.localAthleteId]),
+      [
+        ["race_a", "688005"],
+        [raceDel.id, "688005"],
+        [raceDel.id, "8466964"],
+      ],
+    );
+
+    assertNotEquals(await storage.deleteRace(raceDel.id), null);
+    assertEquals(await storage.listAthleteRaceLinksByRace(raceDel.id), []);
+    assertEquals(await storage.getAthleteRaceLink(raceDel.id, "8466964"), null);
+    assertEquals(
+      (await storage.listAthleteRaceLinksByUlid(ga1.ulid)).map((l) => [l.raceId, l.localAthleteId]),
+      [["race_a", "688005"]],
+    );
+
+    // 10. External Bindings (athlete_external_bindings)
+    assertEquals(await storage.getExternalBinding("missing_binding"), null);
+    const b1: AthleteExternalBinding = {
+      id: "bind_1",
+      athleteUlid: ga1.ulid,
+      provider: "google",
+      externalId: "sub-birk",
+      externalLabel: "birk@example.com",
+      status: "pending",
+      submittedByUserId: "sub-birk",
+      submittedByEmail: "birk@example.com",
+      submittedByName: "Birk Helgeland",
+      note: "My profile",
+      createdAt: "2026-12-21T10:10:00Z",
+      updatedAt: "2026-12-21T10:10:00Z",
+    };
+    const b2: AthleteExternalBinding = {
+      id: "bind_2",
+      athleteUlid: ga3Merged.ulid,
+      provider: "google",
+      externalId: "sub-birk",
+      externalLabel: "birk@example.com",
+      status: "approved",
+      reviewedByEmail: "admin@nanotime.app",
+      reviewedAt: "2026-12-21T10:11:00Z",
+      createdAt: "2026-12-21T10:09:00Z",
+      updatedAt: "2026-12-21T10:11:00Z",
+    };
+    const b3: AthleteExternalBinding = {
+      id: "bind_3",
+      athleteUlid: ga1.ulid,
+      provider: "fis",
+      externalId: "3420001",
+      status: "pending",
+      createdAt: "2026-12-21T10:12:00Z",
+      updatedAt: "2026-12-21T10:12:00Z",
+    };
+    const b4: AthleteExternalBinding = {
+      id: "bind_4",
+      athleteUlid: ga3Merged.ulid,
+      provider: "fis",
+      externalId: "3420001",
+      status: "rejected",
+      createdAt: "2026-12-21T10:08:00Z",
+      updatedAt: "2026-12-21T10:08:00Z",
+    };
+    const b5: AthleteExternalBinding = {
+      id: "bind_5",
+      athleteUlid: ga3Merged.ulid,
+      provider: "strava",
+      externalId: "998877",
+      status: "pending",
+      createdAt: "2026-12-21T10:07:00Z",
+      updatedAt: "2026-12-21T10:07:00Z",
+    };
+    const bTemp: AthleteExternalBinding = {
+      id: "bind_temp",
+      athleteUlid: ga2.ulid,
+      provider: "eq",
+      externalId: "999",
+      status: "rejected",
+      createdAt: "2026-12-21T10:06:00Z",
+      updatedAt: "2026-12-21T10:06:00Z",
+    };
+
+    await storage.saveExternalBinding(b1);
+    assertEquals(await storage.getExternalBinding("bind_1"), b1);
+    await assert.rejects(async () => {
+      await storage.saveExternalBinding({ ...b1, id: "bind_1_dup" });
+    });
+
+    await storage.saveExternalBinding(b2);
+    await storage.saveExternalBinding(b3);
+    await storage.saveExternalBinding(b4);
+    await storage.saveExternalBinding(b5);
+    await storage.saveExternalBinding(bTemp);
+
+    assertEquals(
+      (await storage.listExternalBindings({ athleteUlid: ga1.ulid })).map((b) => b.id),
+      ["bind_3", "bind_1"],
+    );
+    assertEquals(
+      (await storage.listExternalBindings({
+        provider: "google",
+        externalId: "sub-birk",
+        status: "approved",
+      })).map((b) => b.id),
+      ["bind_2"],
+    );
+    assertEquals(await storage.deleteExternalBinding("bind_temp"), true);
+    assertEquals(await storage.deleteExternalBinding("bind_temp"), false);
+    assertEquals(await storage.getExternalBinding("bind_temp"), null);
+
+    // Deduplication on reassignExternalBindings:
+    // - (google, sub-birk): approved (b2) beats pending (b1)
+    // - (fis, 3420001): pending (b3) beats rejected (b4)
+    // - (strava, 998877): unique (b5) moves to ga1
+    assertEquals(await storage.reassignExternalBindings(ga3Merged.ulid, ga1.ulid), 3);
+    assertEquals(await storage.listExternalBindings({ athleteUlid: ga3Merged.ulid }), []);
+    const reassignedBindings = await storage.listExternalBindings({
+      athleteUlid: ga1.ulid,
+    });
+    assertEquals(
+      reassignedBindings.map((b) => [b.id, b.provider, b.status]),
+      [
+        ["bind_3", "fis", "pending"],
+        ["bind_2", "google", "approved"],
+        ["bind_5", "strava", "pending"],
+      ],
+    );
+    assertEquals(await storage.getExternalBinding("bind_1"), null);
+    assertEquals(await storage.getExternalBinding("bind_4"), null);
+
+    // 11. App Notifications (app_notifications)
+    assertEquals(await storage.getNotification("missing_notif"), null);
+    const n1: AppNotification = {
+      id: "notif_1",
+      audienceRole: "admin",
+      eventType: "claim_submitted",
+      actorEmail: "birk@example.com",
+      actorName: "Birk Helgeland",
+      athleteUlid: ga1.ulid,
+      bindingId: "bind_2",
+      provider: "google",
+      externalId: "sub-birk",
+      messageData: { athleteName: "Birk Helgeland", raceCount: 1 },
+      readBy: [],
+      dismissedBy: [],
+      createdAt: "2026-12-21T10:20:00Z",
+    };
+    const n2: AppNotification = {
+      id: "notif_2",
+      audienceRole: "admin",
+      eventType: "operator_approved_binding",
+      actorEmail: "op@club.no",
+      athleteUlid: ga1.ulid,
+      bindingId: "bind_3",
+      provider: "fis",
+      externalId: "3420001",
+      messageData: { orgNames: ["Kvaløysletta Skilag"] },
+      readBy: ["admin@nanotime.app"],
+      dismissedBy: [],
+      createdAt: "2026-12-21T10:25:00Z",
+    };
+    const n3: AppNotification = {
+      id: "notif_3",
+      audienceRole: "operator",
+      eventType: "claim_submitted",
+      actorEmail: "ada@example.com",
+      athleteUlid: ga2.ulid,
+      messageData: {},
+      readBy: [],
+      dismissedBy: [],
+      createdAt: "2026-12-21T10:30:00Z",
+    };
+
+    await storage.saveNotification(n1);
+    assertEquals(await storage.getNotification("notif_1"), n1);
+    const n1Updated: AppNotification = {
+      ...n1,
+      readBy: ["boss@nanotime.app"],
+      dismissedBy: ["boss@nanotime.app"],
+    };
+    await storage.saveNotification(n1Updated);
+    assertEquals(await storage.getNotification("notif_1"), n1Updated);
+
+    await storage.saveNotification(n2);
+    await storage.saveNotification(n3);
+
+    assertEquals(
+      (await storage.listNotifications({ audienceRole: "admin" })).map((n) => n.id),
+      ["notif_2", "notif_1"],
+    );
+    assertEquals(
+      (await storage.listNotifications({ limit: 2 })).map((n) => n.id),
+      ["notif_3", "notif_2"],
+    );
   } finally {
     await storage.close();
     await cleanup();
@@ -595,6 +989,68 @@ test("SqliteStorage file-backed WAL persistence across reopen", async () => {
     await s2.close();
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("DualStorage mirrors athlete identity writes and deleteRace cleanup to secondary", async () => {
+  const primary = new InMemoryStorage();
+  const secondary = new SqliteStorage(":memory:", { watchIntervalMs: 25 });
+  const dual = new DualStorage(primary, secondary);
+  try {
+    const race = makeSampleRace("dual_race");
+    await dual.saveRace(race);
+    const ga: GlobalAthlete = {
+      ulid: "01dual00000000000000000001",
+      canonicalName: "Birk Helgeland",
+      gn: "Birk",
+      fn: "Helgeland",
+      normalizedName: "birk helgeland",
+      createdAt: "2026-12-21T12:00:00Z",
+      updatedAt: "2026-12-21T12:00:00Z",
+    };
+    await dual.saveGlobalAthlete(ga);
+    await dual.saveAthleteRaceLink({
+      raceId: race.id,
+      localAthleteId: "8466964",
+      athleteUlid: ga.ulid,
+      source: "nsf",
+      matchConfidence: "new",
+      gn: "Birk",
+      fn: "Helgeland",
+      createdAt: "2026-12-21T12:00:00Z",
+      updatedAt: "2026-12-21T12:00:00Z",
+    });
+    await dual.saveExternalBinding({
+      id: "dual_bind_1",
+      athleteUlid: ga.ulid,
+      provider: "google",
+      externalId: "sub-1",
+      status: "pending",
+      createdAt: "2026-12-21T12:00:00Z",
+      updatedAt: "2026-12-21T12:00:00Z",
+    });
+    await dual.saveNotification({
+      id: "dual_notif_1",
+      audienceRole: "admin",
+      eventType: "claim_submitted",
+      actorEmail: "birk@example.com",
+      athleteUlid: ga.ulid,
+      messageData: {},
+      readBy: [],
+      dismissedBy: [],
+      createdAt: "2026-12-21T12:00:00Z",
+    });
+
+    assertEquals(await secondary.getGlobalAthlete(ga.ulid), ga);
+    assertEquals((await secondary.listAthleteRaceLinksByRace(race.id)).length, 1);
+    assertEquals((await secondary.listExternalBindings({ athleteUlid: ga.ulid })).length, 1);
+    assertEquals((await secondary.listNotifications({ audienceRole: "admin" })).length, 1);
+
+    await dual.deleteRace(race.id);
+    assertEquals(await primary.listAthleteRaceLinksByRace(race.id), []);
+    assertEquals(await secondary.listAthleteRaceLinksByRace(race.id), []);
+  } finally {
+    await dual.close();
   }
 });
 

@@ -212,9 +212,14 @@ async function persistValidatedBatch(
   until: string,
   r2?: R2BucketLike,
   notifier?: RaceLiveNotifier,
+  r2Private?: R2BucketLike,
 ) {
   const result = incidents.length > 0
-    ? await ingestRaceTimingBatch(storage, race, incidents, { r2, notifier })
+    ? await ingestRaceTimingBatch(storage, race, incidents, {
+      r2,
+      r2Private,
+      notifier,
+    })
     : { inserted: 0, signalsInserted: 0 };
   const scope = raceEmitPollScope(race.id, from, until);
   const nowIso = new Date().toISOString();
@@ -336,6 +341,7 @@ export const createRaceEmitBatchesHandler = (
   r2?: R2BucketLike,
   withRaceLock: RaceTimingLock = (_raceId, work) => work(),
   notifier?: RaceLiveNotifier,
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
@@ -362,6 +368,7 @@ export const createRaceEmitBatchesHandler = (
         until,
         r2,
         notifier,
+        r2Private,
       );
       return c.json(ack);
     });
@@ -378,6 +385,7 @@ export function createEmitIngestApi(
   r2?: R2BucketLike,
   authCheck?: EmitAdminAuthCheck,
   notifier?: RaceLiveNotifier,
+  r2Private?: R2BucketLike,
 ): Hono {
   const app = new Hono();
   const withRaceLock = createRaceTimingLock(db);
@@ -425,6 +433,7 @@ export function createEmitIngestApi(
         until,
         r2,
         notifier,
+        r2Private,
       );
       return c.json(ack);
     });

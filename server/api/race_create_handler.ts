@@ -1,6 +1,9 @@
 import type { Context } from "hono";
 import { genId } from "../helpers/id.ts";
-import type { R2BucketLike } from "../storage/r2_snapshots.ts";
+import {
+  publishRaceSnapshots,
+  type R2BucketLike,
+} from "../storage/r2_snapshots.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import type { Org, Race } from "../types.ts";
 import {
@@ -169,6 +172,7 @@ export const createRaceCreateHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
   _r2?: R2BucketLike,
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     assertSameOriginMutation(c, { requireJson: true });
@@ -329,6 +333,15 @@ export const createRaceCreateHandler = (
     };
 
     await storage.saveRace(race);
+
+    if (r2Private) {
+      await publishRaceSnapshots(race, storage, r2Private, {
+        only: ["meta", "startlist", "times", "live"],
+        persistManifest: false,
+        visibility: "operator",
+        private: true,
+      });
+    }
 
     // Newly created races start offline (public: false) and are NOT published
     // to public R2 until an operator explicitly publishes them.

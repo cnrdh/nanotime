@@ -2,6 +2,10 @@ import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { streamSSE } from "hono/streaming";
 import { stringify } from "../helpers/json.ts";
+import {
+  type R2BucketLike,
+  serveR2Snapshot,
+} from "../storage/r2_snapshots.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import {
   listDebugEventsFromStorage,
@@ -22,6 +26,7 @@ const MAX_WATCH_DURATION_MS = 55_000;
 export const createLiveSnapshotHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const id = c.req.param("id");
@@ -38,9 +43,12 @@ export const createLiveSnapshotHandler = (
     const operatorParam = c.req.query("operator");
     const isDebug = debugParam === "1" || debugParam === "true";
     const isOperatorQuery = operatorParam === "1" || operatorParam === "true";
-    if (isDebug || isOperatorQuery) {
+    const racePublic = isRacePublic(race);
+    let isOperator = false;
+    if (isDebug || isOperatorQuery || (!racePublic && race.competition === "ideal")) {
       const user = await readSessionUser(c, authConfig, storage);
-      if (!user || !(await canOperateRace(user, race, storage))) {
+      isOperator = await canOperateRace(user, race, storage);
+      if ((isDebug || isOperatorQuery) && !isOperator) {
         throw new HTTPException(user ? 403 : 401, {
           message: user
             ? "Operator role required"
@@ -48,11 +56,23 @@ export const createLiveSnapshotHandler = (
         });
       }
     }
-    const cacheControl = isDebug || isOperatorQuery || !isRacePublic(race)
+    if (
+      !racePublic &&
+      !isDebug &&
+      r2Private &&
+      (race.competition !== "ideal" || isOperator)
+    ) {
+      const hit = await serveR2Snapshot(c, r2Private, id, "live", {
+        private: true,
+      });
+      if (hit) return hit;
+    }
+    const isPrivateResponse = isDebug || isOperatorQuery || !racePublic;
+    const cacheControl = isPrivateResponse
       ? "private, no-store"
       : "public, max-age=1, stale-while-revalidate=5";
     const events = await listLivePassEventsFromStorage(race, storage, {
-      includeUnpaired: isDebug,
+      includeUnpaired: isDebug || (!racePublic && isOperator),
     });
     const lastId = events.length > 0 ? events[events.length - 1].eventId : "0";
     const etag = `"live-${events.length}-${lastId}"`;
@@ -62,6 +82,7 @@ export const createLiveSnapshotHandler = (
         headers: {
           etag,
           "cache-control": cacheControl,
+          ...(isPrivateResponse ? { vary: "Cookie" } : {}),
         },
       });
     }
@@ -74,6 +95,7 @@ export const createLiveSnapshotHandler = (
       headers: {
         "content-type": "application/x-ndjson; charset=utf-8",
         "cache-control": cacheControl,
+        ...(isPrivateResponse ? { vary: "Cookie" } : {}),
         etag,
       },
     });

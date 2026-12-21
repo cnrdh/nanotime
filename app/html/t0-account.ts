@@ -191,6 +191,8 @@ export class T0Account extends LitElement {
     const auth = this.context?.auth;
     const user = auth?.user ?? null;
     const isAdmin = user?.role === "admin";
+    const canManageAthletes = isAdmin || user?.role === "operator";
+    const claimedCount = user?.claimedAthleteUlids?.length ?? 0;
     const orgs = isAdmin && this.#adminOrgs !== null
       ? this.#adminOrgs
       : (user?.orgs ?? []);
@@ -271,6 +273,14 @@ export class T0Account extends LitElement {
                     </p>
                   </div>
                   <div class="t0-account-actions">
+                    ${canManageAthletes
+                      ? html`
+                        <a href="/athletes" class="t0-btn-secondary">
+                          ${t0Icon("users", { style: "font-size: 0.95rem;" })}
+                          <span>${t("auth.globalAthletes", lang)}</span>
+                        </a>
+                      `
+                      : null}
                     ${canCreateRace
                       ? html`
                         <a href="/race/new" class="t0-btn-primary">
@@ -288,6 +298,21 @@ export class T0Account extends LitElement {
                       <span>${t("auth.signOut", lang)}</span>
                     </button>
                   </div>
+                </section>
+
+                <section class="t0-surface-card t0-account-section">
+                  <div class="t0-section-heading-row">
+                    <h2 class="t0-section-heading">${t("account.athleteIdentity", lang)}</h2>
+                    <a href="/signup" class="t0-btn-secondary">
+                      ${t0Icon("tag", { style: "font-size: 0.95rem;" })}
+                      <span>${t("auth.claimAthlete", lang)}</span>
+                    </a>
+                  </div>
+                  <p class="text-sm text-muted-foreground">
+                    ${claimedCount > 0
+                      ? t("account.claimedCount", lang, { count: claimedCount })
+                      : t("account.noClaimedYet", lang)}
+                  </p>
                 </section>
 
                 <section class="t0-surface-card t0-account-section">

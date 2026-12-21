@@ -34,6 +34,11 @@
       "binding": "R2",
       "bucket_name": "nanotime",
       "jurisdiction": "eu"
+    },
+    {
+      "binding": "R2_PRIVATE",
+      "bucket_name": "nanotime-private",
+      "jurisdiction": "eu"
     }
   ],
   "durable_objects": {
