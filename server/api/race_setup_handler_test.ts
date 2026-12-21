@@ -8,7 +8,7 @@ import { findRoute, setRoutes } from "../../app/routing/router.ts";
 import { routes } from "../../app/routing/routes.ts";
 import { RaceStateMachine } from "../../app/timing/race_machine.ts";
 import { InMemoryStorage } from "../storage/memory.ts";
-import type { R2BucketLike } from "../storage/r2_snapshots.ts";
+import type { R2BucketLike, R2HttpMetadata } from "../storage/r2_snapshots.ts";
 import { LiveEventBus } from "../timing/live_bus.ts";
 import type { EmitStation, Org, Race, Starter } from "../types.ts";
 import { createNanotimeApi } from "./api.ts";
@@ -1438,4 +1438,263 @@ it("PATCH /api/race/:id republishes signal chunks and manifest when standard rac
     r2Store.get(`v0/race/${race.id}/meta.json`) as string,
   ) as { race: Race };
   assert.equal(healedMeta.race.signalChunks?.length, 1);
+});
+
+it("PATCH /api/race/:id and POST /api/race handle R2 / R2_PRIVATE visibility toggling (false->false, false->true, true->false) and Ideal Run 1 redaction", async () => {
+  const storage = new InMemoryStorage();
+  await storage.saveOrg({
+    id: "org_vis",
+    name: "Vis IL",
+    country: "NO",
+    operators: ["op@vis.no"],
+  });
+
+  type Entry = { body: string | Uint8Array; httpMetadata?: R2HttpMetadata };
+  const makeBucket = () => {
+    const map = new Map<string, Entry>();
+    const bucket: R2BucketLike & { map: Map<string, Entry> } = {
+      map,
+      put: async (key, value, opts) => {
+        if (typeof value === "string") {
+          map.set(key, { body: value, httpMetadata: opts?.httpMetadata });
+        } else if (value instanceof ArrayBuffer) {
+          map.set(key, { body: new Uint8Array(value.slice(0)), httpMetadata: opts?.httpMetadata });
+        } else if (ArrayBuffer.isView(value)) {
+          map.set(key, {
+            body: new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength)),
+            httpMetadata: opts?.httpMetadata,
+          });
+        }
+      },
+      get: async (key) => {
+        const entry = map.get(key);
+        if (!entry) return null;
+        return {
+          body: null,
+          httpMetadata: entry.httpMetadata,
+          text: async () =>
+            typeof entry.body === "string"
+              ? entry.body
+              : new TextDecoder().decode(entry.body),
+          arrayBuffer: async () =>
+            typeof entry.body === "string"
+              ? new TextEncoder().encode(entry.body).buffer
+              : entry.body.slice().buffer,
+        };
+      },
+      delete: async (keys) => {
+        for (const k of Array.isArray(keys) ? keys : [keys]) {
+          map.delete(k);
+        }
+      },
+      list: async (opts) => ({
+        objects: [...map.keys()]
+          .filter((k) => !opts?.prefix || k.startsWith(opts.prefix))
+          .map((key) => ({ key })),
+        truncated: false,
+      }),
+    };
+    return bucket;
+  };
+
+  const r2Public = makeBucket();
+  const r2Private = makeBucket();
+  const api = createNanotimeApi(
+    storage,
+    new LiveEventBus(),
+    AUTH_CONFIG,
+    r2Public,
+    undefined,
+    undefined,
+    r2Private,
+  );
+  const opCookie = await makeCookie("op@vis.no", "Vis Op");
+  const jsonHeaders = {
+    origin: "https://nanotime.app",
+    "content-type": "application/json",
+    cookie: opCookie,
+  };
+
+  // 1. POST /api/race (public: false) seeds initial snapshots ONLY to R2_PRIVATE
+  const createRes = await api.fetch(
+    new Request("https://nanotime.app/race", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        name: "Private Ideal Toggle Race",
+        date: "2026-04-20",
+        orgId: "org_vis",
+        competition: "ideal",
+        startType: "mass",
+        runs: [
+          { run: 1, label: "Run 1", start: "10:00:00", durationMinutes: 20 },
+          { run: 2, label: "Run 2", start: "10:30:00", durationMinutes: 20 },
+        ],
+      }),
+    }),
+  );
+  assert.equal(createRes.status, 201);
+  const createdRace = ((await createRes.json()) as { race: Race }).race;
+  assert.equal(createdRace.public, false);
+  assert.equal(r2Public.map.size, 0, "POST /race must never write to public R2");
+  assert.ok(r2Private.map.has(`v0/race/${createdRace.id}/meta.json`));
+  assert.ok(r2Private.map.has(`v0/race/${createdRace.id}/startlist.ndjson`));
+  assert.ok(r2Private.map.has(`v0/race/${createdRace.id}/times.ndjson`));
+  assert.ok(r2Private.map.has(`v0/race/${createdRace.id}/live.ndjson`));
+
+  // Seed athletes & tag signals: ath_paired (Run 1 + Run 2) and ath_unpaired (Run 1 only)
+  await storage.saveRaceAthletes(createdRace.id, [
+    {
+      id: "ath_paired",
+      type: "athlete",
+      bib: 1,
+      gn: "Paired",
+      fn: "Skier",
+      gender: "f",
+      cat: "K",
+      startplanned: "10:00:00",
+      tags: ["101"],
+    },
+    {
+      id: "ath_unpaired",
+      type: "athlete",
+      bib: 2,
+      gn: "Unpaired",
+      fn: "RunOne",
+      gender: "m",
+      cat: "M",
+      startplanned: "10:00:00",
+      tags: ["202"],
+    },
+  ]);
+  const r1Start = Temporal.ZonedDateTime.from("2026-04-20T10:05:00+02:00[Europe/Oslo]").epochNanoseconds;
+  const r2Start = Temporal.ZonedDateTime.from("2026-04-20T10:35:00+02:00[Europe/Oslo]").epochNanoseconds;
+  await storage.saveRaceTagSignal({
+    raceId: createdRace.id,
+    timer: "876200564",
+    code: 248,
+    tag: "101",
+    seq: 1n,
+    ns: r1Start,
+  });
+  await storage.saveRaceTagSignal({
+    raceId: createdRace.id,
+    timer: "876200564",
+    code: 248,
+    tag: "101",
+    seq: 2n,
+    ns: r2Start + 500_000_000n,
+  });
+  await storage.saveRaceTagSignal({
+    raceId: createdRace.id,
+    timer: "876200564",
+    code: 248,
+    tag: "202",
+    seq: 3n,
+    ns: r1Start + 1_000_000_000n,
+  });
+
+  const patch = (body: unknown) =>
+    api.fetch(
+      new Request(`https://nanotime.app/race/${createdRace.id}`, {
+        method: "PATCH",
+        headers: jsonHeaders,
+        body: JSON.stringify(body),
+      }),
+    );
+
+  // 2. false -> false (editing timers & metadata on already-private race) republishes R2_PRIVATE without touching R2
+  const editTimersRes = await patch({
+    name: "Private Ideal Renamed",
+    timers: [{ serial: 876200564, code: 248, role: "finish", name: "Mål" }],
+  });
+  assert.equal(editTimersRes.status, 200);
+  assert.equal(r2Public.map.size, 0);
+  const privMeta = JSON.parse(
+    r2Private.map.get(`v0/race/${createdRace.id}/meta.json`)!.body as string,
+  ) as { race: Race };
+  assert.equal(privMeta.race.name, "Private Ideal Renamed");
+  assert.ok((privMeta.race.signalChunks?.length ?? 0) >= 1);
+  const privTimes = r2Private.map.get(`v0/race/${createdRace.id}/times.ndjson`)!.body as string;
+  assert.ok(privTimes.includes("ath_paired"));
+  assert.ok(privTimes.includes("ath_unpaired"));
+  const privUnpairedLine = privTimes.trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.id === "ath_unpaired");
+  assert.equal(privUnpairedLine.runs?.length, 2, "private R2_PRIVATE times.ndjson keeps unpaired Run 1 for operators");
+  assert.ok(privUnpairedLine.runs?.[0]?.finish !== null);
+  assert.equal(privUnpairedLine.runs?.[1]?.finish, null);
+
+  const editNameOnlyRes = await patch({ name: "Private Ideal Renamed Again" });
+  assert.equal(editNameOnlyRes.status, 200);
+  assert.equal(r2Public.map.size, 0);
+  const privMeta2 = JSON.parse(
+    r2Private.map.get(`v0/race/${createdRace.id}/meta.json`)!.body as string,
+  ) as { race: Race };
+  assert.equal(privMeta2.race.name, "Private Ideal Renamed Again");
+  for (const [, entry] of r2Private.map.entries()) {
+    assert.equal(entry.httpMetadata?.cacheControl, "private, no-store");
+  }
+
+  // 3. false -> true: deletes R2_PRIVATE without wiping the new manifest and publishes redacted public snapshots to R2
+  const toPublicRes = await patch({ public: true });
+  assert.equal(toPublicRes.status, 200);
+  assert.equal(r2Private.map.size, 0, "false -> true must delete all R2_PRIVATE objects");
+  assert.ok(r2Public.map.has(`v0/race/${createdRace.id}/meta.json`));
+  assert.ok(r2Public.map.has(`v0/race/${createdRace.id}/startlist.ndjson`));
+  assert.ok(r2Public.map.has(`v0/race/${createdRace.id}/times.ndjson`));
+  assert.ok(r2Public.map.has(`v0/race/${createdRace.id}/live.ndjson`));
+
+  // Manifest in storage must NOT be wiped by deleteRaceSnapshots(r2Private)
+  const publicManifest = await storage.listRaceSignalChunks(createdRace.id, 0);
+  assert.equal(publicManifest.length, 1);
+  assert.ok(r2Public.map.has(`v0/race/${createdRace.id}/signal/${publicManifest[0].name}`));
+  const pubMeta = JSON.parse(
+    r2Public.map.get(`v0/race/${createdRace.id}/meta.json`)!.body as string,
+  ) as { race: Race };
+  assert.equal(pubMeta.race.signalChunks?.length, 1);
+  assert.equal(pubMeta.race.signalChunks?.[0].name, publicManifest[0].name);
+
+  // Public Ideal snapshots scrub unpaired Run 1 athlete
+  const pubTimes = r2Public.map.get(`v0/race/${createdRace.id}/times.ndjson`)!.body as string;
+  const pubRows = pubTimes.trim().split("\n").map((l) => JSON.parse(l));
+  const pubPaired = pubRows.find((r) => r.id === "ath_paired");
+  const pubUnpaired = pubRows.find((r) => r.id === "ath_unpaired");
+  assert.equal(pubPaired.status, "FIN");
+  assert.equal(pubUnpaired.runs, undefined, "unpaired Run 1 must be redacted in public R2 times.ndjson");
+  assert.deepEqual(pubUnpaired.passes, []);
+  const pubLive = r2Public.map.get(`v0/race/${createdRace.id}/live.ndjson`)!.body as string;
+  const pubLiveRows = pubLive.trim().split("\n").filter(Boolean).map((l) =>
+    JSON.parse(l) as { TransponderNumber?: number; athlete?: { id?: string } }
+  );
+  assert.ok(
+    pubLiveRows.some((r) => r.TransponderNumber === 101 || r.athlete?.id === "ath_paired"),
+    "paired athlete passes appear in public R2 live.ndjson",
+  );
+  assert.ok(
+    !pubLiveRows.some((r) => r.TransponderNumber === 202 || r.athlete?.id === "ath_unpaired"),
+    "unpaired Run 1 tag must not appear in public R2 live.ndjson",
+  );
+
+  // 4. true -> false: deletes R2 objects and publishes operator-visibility snapshots to R2_PRIVATE
+  const toPrivateRes = await patch({ public: false });
+  assert.equal(toPrivateRes.status, 200);
+  assert.equal(r2Public.map.size, 0, "true -> false must delete all public R2 objects");
+  assert.ok(r2Private.map.has(`v0/race/${createdRace.id}/meta.json`));
+  assert.ok(r2Private.map.has(`v0/race/${createdRace.id}/startlist.ndjson`));
+  assert.ok(r2Private.map.has(`v0/race/${createdRace.id}/times.ndjson`));
+  assert.ok(r2Private.map.has(`v0/race/${createdRace.id}/live.ndjson`));
+  const privManifestAfter = await storage.listRaceSignalChunks(createdRace.id, 0);
+  assert.equal(privManifestAfter.length, 1);
+  assert.ok(r2Private.map.has(`v0/race/${createdRace.id}/signal/${privManifestAfter[0].name}`));
+  const privTimesAfter = r2Private.map.get(`v0/race/${createdRace.id}/times.ndjson`)!.body as string;
+  const privUnpairedAfter = privTimesAfter
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l))
+    .find((r) => r.id === "ath_unpaired");
+  assert.equal(privUnpairedAfter.runs?.length, 2, "R2_PRIVATE restores unpaired Run 1 for operators");
+  assert.ok(privUnpairedAfter.runs?.[0]?.finish !== null);
+  assert.equal(privUnpairedAfter.runs?.[1]?.finish, null);
+  for (const [, entry] of r2Private.map.entries()) {
+    assert.equal(entry.httpMetadata?.cacheControl, "private, no-store");
+  }
 });

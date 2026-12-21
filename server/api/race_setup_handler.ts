@@ -1095,6 +1095,7 @@ export const createRaceSetupHandler = (
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
   notifier?: RaceLiveNotifier,
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     assertSameOriginMutation(c, { requireJson: true });
@@ -1335,45 +1336,89 @@ export const createRaceSetupHandler = (
       invalidateDualChunkCache(storage, updated.id);
     }
 
-    if (r2) {
+    if (r2 || r2Private) {
       const wasPublic = isRacePublic(race);
       const nowPublic = isRacePublic(updated);
       if (nowPublic) {
-        const newlyPublished = !wasPublic;
-        const isOrWasIdeal = race.competition === "ideal" ||
-          updated.competition === "ideal";
-        const idealSignalRebuild = isOrWasIdeal && (
-          ("competition" in body && body.competition !== undefined) ||
-          ("startType" in body && body.startType !== undefined) ||
-          ("runs" in body && body.runs !== undefined) ||
-          ("timing" in body && body.timing !== undefined) ||
-          ("public" in body && body.public === true)
-        );
-        const timersChanged = "timers" in body && body.timers !== undefined;
-        const existingChunks = !newlyPublished && !idealSignalRebuild &&
-            !timersChanged
-          ? await storage.listRaceSignalChunks(updated.id, 0)
-          : null;
-        const needsSignalPublish = newlyPublished || idealSignalRebuild ||
-          timersChanged ||
-          (existingChunks !== null && existingChunks.length === 0);
-        const only: RaceSnapshotKind[] = needsSignalPublish
-          ? ["signal", "meta", "startlist", "times", "live"]
-          : ["meta", "times", "live"];
-        const pubRes = await publishRaceSnapshots(updated, storage, r2, {
-          only,
-          persistManifest: needsSignalPublish,
-        });
-        if (pubRes.signalChunks) {
-          if (pubRes.signalChunks.length > 0) {
-            updated.signalChunks = pubRes.signalChunks;
-          } else {
+        if (!wasPublic && r2Private) {
+          await deleteRaceSnapshots(updated.id, r2Private);
+        }
+        if (r2) {
+          const newlyPublished = !wasPublic;
+          const isOrWasIdeal = race.competition === "ideal" ||
+            updated.competition === "ideal";
+          const idealSignalRebuild = isOrWasIdeal && (
+            ("competition" in body && body.competition !== undefined) ||
+            ("startType" in body && body.startType !== undefined) ||
+            ("runs" in body && body.runs !== undefined) ||
+            ("timing" in body && body.timing !== undefined) ||
+            ("public" in body && body.public === true)
+          );
+          const timersChanged = "timers" in body && body.timers !== undefined;
+          const existingChunks = !newlyPublished && !idealSignalRebuild &&
+              !timersChanged
+            ? await storage.listRaceSignalChunks(updated.id, 0)
+            : null;
+          const needsSignalPublish = newlyPublished || idealSignalRebuild ||
+            timersChanged ||
+            (existingChunks !== null && existingChunks.length === 0);
+          const only: RaceSnapshotKind[] = needsSignalPublish
+            ? ["signal", "meta", "startlist", "times", "live"]
+            : ["meta", "times", "live"];
+          const pubRes = await publishRaceSnapshots(updated, storage, r2, {
+            only,
+            persistManifest: needsSignalPublish,
+            visibility: "public",
+            private: false,
+          });
+          if (pubRes.signalChunks) {
+            if (pubRes.signalChunks.length > 0) {
+              updated.signalChunks = pubRes.signalChunks;
+            } else {
+              delete updated.signalChunks;
+            }
+          }
+        }
+      } else {
+        if (wasPublic && r2) {
+          await deleteRaceSnapshots(
+            updated.id,
+            r2,
+            r2Private ? undefined : storage,
+          );
+          if (!r2Private) {
             delete updated.signalChunks;
           }
         }
-      } else if (wasPublic) {
-        await deleteRaceSnapshots(updated.id, r2, storage);
-        delete updated.signalChunks;
+        if (r2Private) {
+          const timersChanged = "timers" in body && body.timers !== undefined;
+          const existingChunks = !wasPublic && !timersChanged
+            ? await storage.listRaceSignalChunks(updated.id, 0)
+            : null;
+          const needsSignalPublish = wasPublic || timersChanged ||
+            (existingChunks !== null && existingChunks.length === 0);
+          const only: RaceSnapshotKind[] = needsSignalPublish
+            ? ["signal", "meta", "startlist", "times", "live"]
+            : ["meta", "times", "live"];
+          const pubRes = await publishRaceSnapshots(
+            updated,
+            storage,
+            r2Private,
+            {
+              only,
+              persistManifest: needsSignalPublish,
+              visibility: "operator",
+              private: true,
+            },
+          );
+          if (pubRes.signalChunks) {
+            if (pubRes.signalChunks.length > 0) {
+              updated.signalChunks = pubRes.signalChunks;
+            } else {
+              delete updated.signalChunks;
+            }
+          }
+        }
       }
     }
 

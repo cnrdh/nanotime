@@ -42,6 +42,7 @@ export const createRaceSyncHandler = (
   transport?: EmitTransport,
   withRaceLock: RaceTimingLock = (_raceId, work) => work(),
   notifier?: RaceLiveNotifier,
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const raceId = c.req.param("id");
@@ -84,6 +85,7 @@ export const createRaceSyncHandler = (
     const summary = await withRaceLock(resolvedRace.id, () =>
       pollRaceTimingOnce(storage, resolvedRace, {
         r2,
+        r2Private,
         forcePublishAll,
         transport,
         maxPages: 1,

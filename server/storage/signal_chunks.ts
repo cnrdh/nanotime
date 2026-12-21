@@ -29,6 +29,22 @@ import type { R2BucketLike } from "./r2_snapshots.ts";
 import type { RaceResultRecord, StorageBackend } from "./types.ts";
 
 export const DEFAULT_CHUNK_LINES = 1000;
+export const MAX_CHUNK_LINES = 64_000;
+
+export function geometricChunkLines(
+  seq: number,
+  initialLines = DEFAULT_CHUNK_LINES,
+  maxLines = MAX_CHUNK_LINES,
+): number {
+  const safeSeq = Number.isNaN(seq) ? 1 : Math.max(1, Math.floor(seq));
+  const base = Number.isNaN(initialLines)
+    ? DEFAULT_CHUNK_LINES
+    : Math.max(1, Math.floor(initialLines));
+  const cap = Number.isNaN(maxLines)
+    ? Math.max(base, MAX_CHUNK_LINES)
+    : Math.max(base, Math.floor(maxLines));
+  return Math.min(cap, base * 2 ** Math.min(safeSeq - 1, 30));
+}
 
 export const rawEmitChunkKey = (raceId: string, name: string): string =>
   `v0/race/${raceId}/raw/emit/${name}`;
@@ -355,7 +371,7 @@ export const collectPairedIdealChunkPayload = async (
 export const buildRaceDualChunks = async (
   race: Race,
   storage: StorageBackend,
-  maxLinesPerChunk = DEFAULT_CHUNK_LINES,
+  maxLinesPerChunk?: number,
   format: SignalChunkFormat = "nte0",
   visibility: "public" | "operator" = "public",
 ): Promise<BuiltDualChunk[]> => {
@@ -401,15 +417,21 @@ export const buildRaceDualChunks = async (
 
   if (rawEntries.length === 0 && operatorEvents.length === 0) return [];
 
-  const size = Math.max(1, maxLinesPerChunk);
+  const fixedSize = maxLinesPerChunk !== undefined
+    ? (Number.isNaN(maxLinesPerChunk)
+      ? 1
+      : Math.max(1, Math.floor(maxLinesPerChunk)))
+    : undefined;
 
   // 1. Build byte-identical cold raw/emit archive chunks & interpret each line as a self-contained v0 signal event
   const rawChunks: { seq: number; name: string; body: string }[] = [];
   const allEvents: TimeSignalEvent[] = [];
 
-  for (let i = 0; i < rawEntries.length; i += size) {
+  for (let i = 0; i < rawEntries.length;) {
     const seq = rawChunks.length + 1;
-    const slice = rawEntries.slice(i, i + size);
+    const limit = fixedSize ?? geometricChunkLines(seq);
+    const slice = rawEntries.slice(i, i + limit);
+    i += slice.length;
     const body = slice.map((e) => e.rawLine).join("\n") + "\n";
     const rawName = await formatChunkName(seq, body, "txt");
     rawChunks.push({ seq, name: rawName, body });
@@ -433,9 +455,11 @@ export const buildRaceDualChunks = async (
 
   // 3. Slice nanotime-sorted interpreted signal events into immutable signal/*.nt0 (or .ndjson) chunks
   const out: BuiltDualChunk[] = [];
-  for (let i = 0; i < allEvents.length; i += size) {
+  for (let i = 0; i < allEvents.length;) {
     const seq = out.length + 1;
-    const slice = allEvents.slice(i, i + size);
+    const limit = fixedSize ?? geometricChunkLines(seq);
+    const slice = allEvents.slice(i, i + limit);
+    i += slice.length;
     const signalBody: Uint8Array | string = format === "nte0"
       ? encodeSignalFrame(slice, { includeRaw: false })
       : slice.map(stringifyTimeSignal).join("\n") + "\n";
@@ -473,14 +497,20 @@ export const publishRaceSignalChunks = async (
     maxLinesPerChunk?: number;
     persistManifest?: boolean;
     format?: SignalChunkFormat;
+    visibility?: "public" | "operator";
+    private?: boolean;
   } = {},
 ): Promise<{ chunks: SignalChunk[]; written: string[] }> => {
+  const visibility = opts.visibility ?? (opts.private ? "operator" : "public");
+  const cacheControl = opts.private
+    ? "private, no-store"
+    : "public, max-age=31536000, immutable";
   const built = await buildRaceDualChunks(
     race,
     storage,
     opts.maxLinesPerChunk,
     opts.format ?? "nte0",
-    "public",
+    visibility,
   );
   const createdAt = new Date().toISOString();
   const written: string[] = [];
@@ -491,7 +521,7 @@ export const publishRaceSignalChunks = async (
       await bucket.put(rKey, chunk.rawBody, {
         httpMetadata: {
           contentType: "text/plain; charset=utf-8",
-          cacheControl: "public, max-age=31536000, immutable",
+          cacheControl,
         },
       });
       written.push(rKey);
@@ -501,7 +531,7 @@ export const publishRaceSignalChunks = async (
     await bucket.put(sKey, chunk.signalBody, {
       httpMetadata: {
         contentType: chunk.signalContentType,
-        cacheControl: "public, max-age=31536000, immutable",
+        cacheControl,
       },
     });
     written.push(sKey);
@@ -536,7 +566,11 @@ export const appendLiveSignalChunk = async (
   input: { rawEmitLines?: string[]; events?: TimeSignalEvent[] },
   storage: StorageBackend,
   bucket: R2BucketLike,
+  opts: { private?: boolean } = {},
 ): Promise<SignalChunk | null> => {
+  const cacheControl = opts.private
+    ? "private, no-store"
+    : "public, max-age=31536000, immutable";
   const timeZone = race.active.timeZone || "Europe/Oslo";
   const cleanedRaw = (input.rawEmitLines ?? [])
     .map((l) => l.trim())
@@ -576,7 +610,7 @@ export const appendLiveSignalChunk = async (
     await bucket.put(rawEmitChunkKey(race.id, rawName), rawBody, {
       httpMetadata: {
         contentType: "text/plain; charset=utf-8",
-        cacheControl: "public, max-age=31536000, immutable",
+        cacheControl,
       },
     });
   }
@@ -587,7 +621,7 @@ export const appendLiveSignalChunk = async (
   await bucket.put(signalChunkKey(race.id, signalName), signalBody, {
     httpMetadata: {
       contentType: "application/octet-stream",
-      cacheControl: "public, max-age=31536000, immutable",
+      cacheControl,
     },
   });
 

@@ -54,6 +54,7 @@ export interface R2BucketLike {
     options?: R2PutOptions,
   ): Promise<unknown>;
   get(key: string): Promise<R2ObjectBodyLike | null>;
+  head?(key: string): Promise<unknown | null>;
   delete?(keys: string | string[]): Promise<unknown>;
   list?(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<{
     objects: Array<{ key: string }>;
@@ -107,6 +108,7 @@ export const buildRaceTimesNdjson = async (
   race: Race,
   storage: StorageBackend,
   precomputedReduced?: ReducedRaceState | null,
+  opts: { visibility?: "public" | "operator" } = {},
 ): Promise<string> => {
   const timeZone = race.active.timeZone || "Europe/Oslo";
   const athletes = precomputedReduced
@@ -128,7 +130,10 @@ export const buildRaceTimesNdjson = async (
   const storedResultsByAthlete = new Map<string, RaceResultRecord>(
     storedResults.map((r) => [r.athleteId, r]),
   );
-  const pairedIds = race.competition === "ideal"
+  const visibility = opts.visibility ?? "public";
+  const shouldRedactIdeal = visibility === "public" &&
+    race.competition === "ideal";
+  const pairedIds = shouldRedactIdeal
     ? getPairedIdealAthleteIds(race, reduced)
     : new Set<string>();
 
@@ -159,7 +164,7 @@ export const buildRaceTimesNdjson = async (
     const rawResult = activeCount > 0 || touched || !stored
       ? reduced.resultsByAthleteId.get(athlete.id)!
       : stored;
-    const result = race.competition === "ideal"
+    const result = shouldRedactIdeal
       ? redactResultForPublicIdeal(rawResult, pairedIds)
       : rawResult;
 
@@ -212,7 +217,13 @@ export const publishRaceSnapshots = async (
   race: Race,
   storage: StorageBackend,
   bucket: R2BucketLike,
-  opts: { only?: RaceSnapshotKind[]; persistManifest?: boolean; reduced?: ReducedRaceState | null } = {},
+  opts: {
+    only?: RaceSnapshotKind[];
+    persistManifest?: boolean;
+    reduced?: ReducedRaceState | null;
+    private?: boolean;
+    visibility?: "public" | "operator";
+  } = {},
 ): Promise<PublishRaceSnapshotsResult> => {
   const kinds: RaceSnapshotKind[] = opts.only ?? [
     "signal",
@@ -221,6 +232,8 @@ export const publishRaceSnapshots = async (
     "times",
     "live",
   ];
+  const visibility = opts.visibility ?? (opts.private ? "operator" : "public");
+  const isPrivate = Boolean(opts.private);
   const written: string[] = [];
   let publishedChunks: SignalChunk[] | undefined;
 
@@ -229,6 +242,8 @@ export const publishRaceSnapshots = async (
   if (kinds.includes("signal")) {
     const sigRes = await publishRaceSignalChunks(race, storage, bucket, {
       persistManifest: opts.persistManifest,
+      visibility,
+      private: isPrivate,
     });
     written.push(...sigRes.written);
     publishedChunks = sigRes.chunks;
@@ -264,10 +279,14 @@ export const publishRaceSnapshots = async (
           break;
         }
         case "times":
-          body = await buildRaceTimesNdjson(race, storage, opts.reduced);
+          body = await buildRaceTimesNdjson(race, storage, opts.reduced, {
+            visibility,
+          });
           break;
         case "live": {
-          const events = await listLivePassEventsFromStorage(race, storage);
+          const events = await listLivePassEventsFromStorage(race, storage, {
+            includeUnpaired: visibility === "operator",
+          });
           body = events.length > 0
             ? events.map((ev) =>
               stringify({ ...ev.payload, eventId: ev.eventId })
@@ -280,7 +299,7 @@ export const publishRaceSnapshots = async (
       await bucket.put(key, body, {
         httpMetadata: {
           contentType: meta.contentType,
-          cacheControl: meta.cacheControl,
+          cacheControl: isPrivate ? "private, no-store" : meta.cacheControl,
         },
       });
       written.push(key);
@@ -341,6 +360,7 @@ export const serveR2Snapshot = async (
   bucket: R2BucketLike | undefined,
   raceId: string,
   kind: SingleFileSnapshotKind,
+  opts: { private?: boolean } = {},
 ): Promise<Response | null> => {
   if (!bucket) return null;
   const key = raceSnapshotKey(raceId, kind);
@@ -348,6 +368,10 @@ export const serveR2Snapshot = async (
   if (!obj) return null;
 
   const meta = SNAPSHOT_META[kind];
+  const isPrivate = Boolean(opts.private);
+  const cacheControl = isPrivate
+    ? "private, no-store"
+    : (obj.httpMetadata?.cacheControl ?? meta.cacheControl);
   const etag = obj.httpEtag ?? (obj.etag ? `"${obj.etag}"` : undefined);
   const ifNoneMatch = c.req.header("if-none-match");
   if (etag && ifNoneMatch && ifNoneMatch === etag) {
@@ -355,7 +379,8 @@ export const serveR2Snapshot = async (
       status: 304,
       headers: {
         etag,
-        "cache-control": obj.httpMetadata?.cacheControl ?? meta.cacheControl,
+        "cache-control": cacheControl,
+        ...(isPrivate ? { vary: "Cookie" } : {}),
         "x-nanotime-source": "r2",
       },
     });
@@ -364,7 +389,8 @@ export const serveR2Snapshot = async (
   const text = await obj.text();
   const headers: Record<string, string> = {
     "content-type": obj.httpMetadata?.contentType ?? meta.contentType,
-    "cache-control": obj.httpMetadata?.cacheControl ?? meta.cacheControl,
+    "cache-control": cacheControl,
+    ...(isPrivate ? { vary: "Cookie" } : {}),
     "x-nanotime-source": "r2",
   };
   if (etag) headers.etag = etag;
@@ -375,17 +401,24 @@ export const serveR2SignalChunk = async (
   bucket: R2BucketLike | undefined,
   raceId: string,
   name: string,
+  opts: { private?: boolean } = {},
 ): Promise<Response | null> => {
   if (!bucket || !/^[\w.-]+$/.test(name)) return null;
   const obj = await bucket.get(signalChunkKey(raceId, name));
   if (!obj) return null;
+  const isPrivate = Boolean(opts.private);
+  const cacheControl = isPrivate
+    ? "private, no-store"
+    : "public, max-age=31536000, immutable";
+  const varyHeader = isPrivate ? { vary: "Cookie" } : {};
   if (/\.nt[a-z]\d$/.test(name)) {
     const body = obj.arrayBuffer ? await obj.arrayBuffer() : obj.body;
     return new Response(body, {
       status: 200,
       headers: {
         "content-type": "application/octet-stream",
-        "cache-control": "public, max-age=31536000, immutable",
+        "cache-control": cacheControl,
+        ...varyHeader,
         "x-nanotime-source": "r2",
       },
     });
@@ -395,7 +428,8 @@ export const serveR2SignalChunk = async (
     status: 200,
     headers: {
       "content-type": "text/plain; charset=utf-8",
-      "cache-control": "public, max-age=31536000, immutable",
+      "cache-control": cacheControl,
+      ...varyHeader,
       "x-nanotime-source": "r2",
     },
   });
@@ -405,16 +439,21 @@ export const serveR2RawEmitChunk = async (
   bucket: R2BucketLike | undefined,
   raceId: string,
   name: string,
+  opts: { private?: boolean } = {},
 ): Promise<Response | null> => {
   if (!bucket || !/^[\w.-]+$/.test(name)) return null;
   const obj = await bucket.get(rawEmitChunkKey(raceId, name));
   if (!obj) return null;
+  const isPrivate = Boolean(opts.private);
   const text = await obj.text();
   return new Response(text, {
     status: 200,
     headers: {
       "content-type": "text/plain; charset=utf-8",
-      "cache-control": "public, max-age=31536000, immutable",
+      "cache-control": isPrivate
+        ? "private, no-store"
+        : "public, max-age=31536000, immutable",
+      ...(isPrivate ? { vary: "Cookie" } : {}),
       "x-nanotime-source": "r2",
     },
   });

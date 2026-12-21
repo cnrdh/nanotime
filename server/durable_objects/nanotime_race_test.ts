@@ -11,7 +11,7 @@ import {
 import { createRaceSyncHandler } from "../api/race_sync_handler.ts";
 import type { EmitTransport } from "../ingest/emit/poller.ts";
 import type { EmitIncidentApiV1 } from "../ingest/emit/types.ts";
-import { D1Storage } from "../storage/d1.ts";
+import { type D1DatabaseLike, D1Storage } from "../storage/d1.ts";
 import { InMemoryStorage } from "../storage/memory.ts";
 import type { R2BucketLike, R2HttpMetadata } from "../storage/r2_snapshots.ts";
 import { createMockD1Database } from "../storage/testing/mock_d1.ts";
@@ -1166,5 +1166,540 @@ describe("NanotimeRace Durable Object controller & Worker WebSocket integration"
       (state?.publicLatestSeq ?? 0) >= 1,
       `Expected publicLatestSeq >= 1 when ideal Run 2 pairs without R2, got ${state?.publicLatestSeq}`,
     );
+  });
+});
+
+describe("R2_PRIVATE auth, 404 privacy, cold-isolate zero D1 rebuilds, and Wrangler config sanity (R2)", () => {
+  it("enforces 404 privacy without reading R2_PRIVATE or hitting D1 on signal fast-path, and serves cold-isolate operator reads with 0 D1 signal/incident rebuilds", async () => {
+    const migrationsDir = new URL("../migrations/", import.meta.url);
+    const schema = readdirSync(migrationsDir)
+      .filter((f) => f.endsWith(".sql"))
+      .sort()
+      .map((f) => readFileSync(new URL(f, migrationsDir), "utf8"))
+      .join("\n");
+    const mockD1 = createMockD1Database(schema);
+    const r2Public = new MockR2();
+    const r2Private = new MockR2();
+
+    try {
+      const seedStorage = new D1Storage(mockD1.db);
+      const tz = "Europe/Oslo";
+      const today = Temporal.Now.plainDateISO(tz).toString();
+      await seedStorage.saveOrg({
+        id: "org_priv_a",
+        name: "Private Club A",
+        country: "NO",
+        adm1: "",
+        adm2: "",
+        venues: [],
+        operators: ["op-a@priv.no"],
+      });
+      await seedStorage.saveOrg({
+        id: "org_priv_b",
+        name: "Private Club B",
+        country: "NO",
+        adm1: "",
+        adm2: "",
+        venues: [],
+        operators: ["op-b@other.no"],
+      });
+
+      const privIdealRace = makeRace({
+        id: "priv_cold_ideal_1",
+        public: false,
+        orgs: [{ id: "org_priv_a", name: "Private Club A", country: "NO" }],
+        competition: "ideal",
+        startType: "mass",
+        runs: [
+          { run: 1, start: "10:00:00", end: "10:20:00", durationMinutes: 20 },
+          { run: 2, start: "10:30:00", end: "10:50:00", durationMinutes: 20 },
+        ],
+      });
+      await seedStorage.saveRace(privIdealRace);
+      await seedStorage.saveRaceAthletes(privIdealRace.id, [{
+        id: "ath_priv_1",
+        bib: 10,
+        gn: "Ada",
+        fn: "Private",
+        gender: "f",
+        cat: "K",
+        tags: ["10"],
+        startplanned: "10:00:00",
+      }]);
+
+      // Seed R2_PRIVATE via ingestRaceTimingBatch (forcePublishAll so startlist.ndjson is also seeded)
+      const { ingestRaceTimingBatch } = await import("../ingest/emit/sync_race.ts");
+      await ingestRaceTimingBatch(
+        seedStorage,
+        privIdealRace,
+        [{
+          Id: 1,
+          UnitId: 876200541,
+          IncidentNumber: 1,
+          PostCode: 248,
+          MessageType: "TagPassMessage",
+          ServerTimeStamp: `${today}T10:05:00`,
+          OriginalMessage:
+            `!1\tY876200541\tBM\tE10:05:00.000\tT00:05:00.000\tN10\tC248\tO0\tM1\tz${today} 10:05:00\t`,
+        }],
+        { r2: r2Public, r2Private },
+      );
+      // Ensure startlist.ndjson is also in R2_PRIVATE (simulating POST /athletes or full publish)
+      const { publishRaceSnapshots } = await import("../storage/r2_snapshots.ts");
+      await publishRaceSnapshots(privIdealRace, seedStorage, r2Private, {
+        only: ["startlist"],
+        persistManifest: false,
+        visibility: "operator",
+        private: true,
+      });
+
+      assert.equal(r2Public.map.size, 0, "public R2 must stay empty for private race");
+      const seededChunks = await seedStorage.listRaceSignalChunks(privIdealRace.id, 0);
+      assert.equal(seededChunks.length, 1);
+      const sigName = seededChunks[0].name;
+      const rawName = seededChunks[0].raw!;
+      assert.ok(sigName.endsWith(".nte0"));
+      assert.ok(rawName.endsWith(".txt"));
+
+      const opACookie = await makeCookie("op-a@priv.no", "Op A");
+      const opBCookie = await makeCookie("op-b@other.no", "Op B");
+      const viewerCookie = await makeCookie("viewer@example.com", "Viewer");
+
+      // Wrap mockD1.db in a fresh object identity (cold isolate -> empty resolvedDualChunksByCacheKey)
+      // and spy on all prepared SQL statements + R2_PRIVATE reads
+      const sqlQueries: string[] = [];
+      let d1TotalCalls = 0;
+      const spyDb: D1DatabaseLike = {
+        prepare(query: string) {
+          sqlQueries.push(query);
+          d1TotalCalls++;
+          return mockD1.db.prepare(query);
+        },
+        batch(stmts) {
+          d1TotalCalls++;
+          return mockD1.db.batch(stmts);
+        },
+      };
+
+      let r2PrivateGetCalls = 0;
+      const origPrivGet = r2Private.get.bind(r2Private);
+      const spyR2Private: R2BucketLike = {
+        put: r2Private.put.bind(r2Private),
+        delete: r2Private.delete.bind(r2Private),
+        async get(key: string) {
+          r2PrivateGetCalls++;
+          return await origPrivGet(key);
+        },
+      };
+
+      const forwardedWs: Request[] = [];
+      const fakeDo = {
+        getByName(_name: string) {
+          return {
+            async fetch(req: Request): Promise<Response> {
+              forwardedWs.push(req);
+              return new Response("ok", { status: 200 });
+            },
+            async notify(): Promise<void> {},
+          };
+        },
+      };
+
+      const env = {
+        DB: spyDb,
+        R2: r2Public,
+        R2_PRIVATE: spyR2Private,
+        RACE_DO: fakeDo,
+        NANOTIME_AUTH_SECRET: AUTH_CONFIG.authSecret,
+        NANOTIME_ADMIN_EMAILS: AUTH_CONFIG.adminEmails,
+      };
+      const ctx = {} as ExecutionContext;
+
+      // 1. Unauthenticated /api/race/:id/signal/:name & /raw/emit/:name fast-path reject 404 with 0 D1 calls & 0 R2_PRIVATE reads
+      for (const path of [
+        `/api/race/${privIdealRace.id}/signal/${sigName}`,
+        `/api/race/${privIdealRace.id}/raw/emit/${rawName}`,
+      ]) {
+        d1TotalCalls = 0;
+        r2PrivateGetCalls = 0;
+        const res = await worker.fetch(new Request(`https://nanotime.app${path}`), env, ctx);
+        assert.equal(res.status, 404, `Expected 404 on unauthenticated ${path}`);
+        assert.equal(d1TotalCalls, 0, `Fast-path 404 on ${path} must not hit D1`);
+        assert.equal(r2PrivateGetCalls, 0, `Fast-path 404 on ${path} must not read R2_PRIVATE`);
+      }
+
+      // 2. Unauthenticated, viewer, and wrong-org callers receive 404 on all endpoints and NEVER read R2_PRIVATE
+      const privateEndpoints = [
+        `/api/race/${privIdealRace.id}`,
+        `/api/athletes/${privIdealRace.id}`,
+        `/api/times/${privIdealRace.id}`,
+        `/api/live/${privIdealRace.id}/snapshot`,
+        `/api/race/${privIdealRace.id}/chunks`,
+        `/api/race/${privIdealRace.id}/signal/${sigName}`,
+        `/api/race/${privIdealRace.id}/raw/emit/${rawName}`,
+        `/api/race/${privIdealRace.id}/ws`,
+      ];
+      for (const [label, cookie] of [
+        ["unauth", undefined],
+        ["viewer", viewerCookie],
+        ["wrong-org", opBCookie],
+      ] as const) {
+        for (const path of privateEndpoints) {
+          r2PrivateGetCalls = 0;
+          const isWs = path.endsWith("/ws");
+          const headers: Record<string, string> = {};
+          if (cookie) headers.cookie = cookie;
+          if (isWs) {
+            headers.origin = "https://nanotime.app";
+            headers.upgrade = "websocket";
+          }
+          const res = await worker.fetch(
+            new Request(`https://nanotime.app${path}`, { headers }),
+            env,
+            ctx,
+          );
+          assert.equal(res.status, 404, `Expected 404 for ${label} on ${path}`);
+          assert.equal(
+            r2PrivateGetCalls,
+            0,
+            `${label} on ${path} must never read R2_PRIVATE`,
+          );
+        }
+      }
+
+      // 3. Cold-isolate authenticated operator reads hit 0 D1 signal/incident rebuilds,
+      //    return Cache-Control: private, no-store and Vary: Cookie
+      sqlQueries.length = 0;
+      const assertPrivateHeaders = (res: Response, path: string) => {
+        assert.equal(res.status, 200, `Expected 200 for operator on ${path}`);
+        assert.equal(
+          res.headers.get("cache-control"),
+          "private, no-store",
+          `Expected private, no-store on ${path}`,
+        );
+        assert.ok(
+          (res.headers.get("vary") ?? "").toLowerCase().includes("cookie"),
+          `Expected Vary: Cookie on ${path}`,
+        );
+      };
+
+      const opAuthHeaders = { cookie: opACookie };
+      const rMeta = await worker.fetch(
+        new Request(`https://nanotime.app/api/race/${privIdealRace.id}`, { headers: opAuthHeaders }),
+        env,
+        ctx,
+      );
+      assertPrivateHeaders(rMeta, "/api/race/:id");
+
+      const rAth = await worker.fetch(
+        new Request(`https://nanotime.app/api/athletes/${privIdealRace.id}`, { headers: opAuthHeaders }),
+        env,
+        ctx,
+      );
+      assertPrivateHeaders(rAth, "/api/athletes/:id");
+
+      const rTimes = await worker.fetch(
+        new Request(`https://nanotime.app/api/times/${privIdealRace.id}`, { headers: opAuthHeaders }),
+        env,
+        ctx,
+      );
+      assertPrivateHeaders(rTimes, "/api/times/:id");
+      const timesJson = JSON.parse((await rTimes.text()).trim());
+      assert.equal(timesJson.runs?.length, 2, "operator cold read preserves unpaired Ideal Run 1");
+      assert.equal(timesJson.runs?.[0]?.used, "PT5M");
+      assert.equal(timesJson.runs?.[1]?.finish, null);
+
+      const rLive = await worker.fetch(
+        new Request(`https://nanotime.app/api/live/${privIdealRace.id}/snapshot`, { headers: opAuthHeaders }),
+        env,
+        ctx,
+      );
+      assertPrivateHeaders(rLive, "/api/live/:id/snapshot");
+
+      const rChunks = await worker.fetch(
+        new Request(`https://nanotime.app/api/race/${privIdealRace.id}/chunks?operator=1`, { headers: opAuthHeaders }),
+        env,
+        ctx,
+      );
+      assertPrivateHeaders(rChunks, "/api/race/:id/chunks?operator=1");
+      const chunksBody = (await rChunks.json()) as { chunks: Array<{ name: string }> };
+      assert.equal(chunksBody.chunks[0]?.name, sigName);
+
+      const rSigOp = await worker.fetch(
+        new Request(`https://nanotime.app/api/race/${privIdealRace.id}/signal/${sigName}?operator=1`, { headers: opAuthHeaders }),
+        env,
+        ctx,
+      );
+      assertPrivateHeaders(rSigOp, "/api/race/:id/signal/:name?operator=1");
+
+      const rRawOp = await worker.fetch(
+        new Request(`https://nanotime.app/api/race/${privIdealRace.id}/raw/emit/${rawName}?operator=1`, { headers: opAuthHeaders }),
+        env,
+        ctx,
+      );
+      assertPrivateHeaders(rRawOp, "/api/race/:id/raw/emit/:name?operator=1");
+
+      // Also verify authenticated reads WITHOUT ?operator=1 work and return private headers
+      const rSigPlain = await worker.fetch(
+        new Request(`https://nanotime.app/api/race/${privIdealRace.id}/signal/${sigName}`, { headers: opAuthHeaders }),
+        env,
+        ctx,
+      );
+      assertPrivateHeaders(rSigPlain, "/api/race/:id/signal/:name");
+
+      const rRawPlain = await worker.fetch(
+        new Request(`https://nanotime.app/api/race/${privIdealRace.id}/raw/emit/${rawName}`, { headers: opAuthHeaders }),
+        env,
+        ctx,
+      );
+      assertPrivateHeaders(rRawPlain, "/api/race/:id/raw/emit/:name");
+
+      // Unknown chunk name on seeded private Ideal race must 404 WITHOUT triggering D1 rebuild
+      const rUnknownSig = await worker.fetch(
+        new Request(`https://nanotime.app/api/race/${privIdealRace.id}/signal/000001-deadbeef0000.nte0?operator=1`, { headers: opAuthHeaders }),
+        env,
+        ctx,
+      );
+      assert.equal(rUnknownSig.status, 404);
+
+      const rUnknownRaw = await worker.fetch(
+        new Request(`https://nanotime.app/api/race/${privIdealRace.id}/raw/emit/000001-deadbeef0000.txt?operator=1`, { headers: opAuthHeaders }),
+        env,
+        ctx,
+      );
+      assert.equal(rUnknownRaw.status, 404);
+
+      // WebSocket upgrade for authenticated operator on private race
+      const rWs = await worker.fetch(
+        new Request(`https://nanotime.app/api/race/${privIdealRace.id}/ws`, {
+          headers: {
+            ...opAuthHeaders,
+            origin: "https://nanotime.app",
+            upgrade: "websocket",
+          },
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(rWs.status, 200);
+      assert.equal(forwardedWs.length, 1);
+      assert.equal(forwardedWs[0].headers.get(HEADER_ROLE), "operator");
+      assert.equal(forwardedWs[0].headers.get(HEADER_RACE_PUBLIC), "false");
+
+      // Verify ZERO D1 signal/incident rebuild queries occurred across ALL cold-isolate operator reads
+      const rebuildQueries = sqlQueries.filter((q) =>
+        /\b(?:race_tag_signals|race_gate_signals|race_events|incidents|race_results)\b/i.test(q)
+      );
+      assert.deepEqual(
+        rebuildQueries,
+        [],
+        `Expected 0 D1 signal/incident rebuild queries on cold isolate, got: ${rebuildQueries.join(" | ")}`,
+      );
+    } finally {
+      mockD1.close();
+    }
+  });
+
+  it("configures R2_PRIVATE in wrangler.jsonc with bucket_name nanotime-private, jurisdiction eu, and no custom domain", () => {
+    const wranglerRaw = readFileSync(new URL("../../wrangler.jsonc", import.meta.url), "utf8");
+    const wrangler = JSON.parse(wranglerRaw) as {
+      r2_buckets?: Array<Record<string, unknown>>;
+    };
+    assert.ok(Array.isArray(wrangler.r2_buckets), "wrangler.jsonc must define r2_buckets");
+    const privBucket = wrangler.r2_buckets.find((b) => b.binding === "R2_PRIVATE");
+    assert.ok(privBucket, "wrangler.jsonc must configure R2_PRIVATE binding");
+    assert.equal(privBucket.bucket_name, "nanotime-private");
+    assert.equal(privBucket.jurisdiction, "eu");
+    assert.equal("custom_domain" in privBucket, false);
+    assert.equal("routes" in privBucket, false);
+    assert.equal("domain" in privBucket, false);
+  });
+});
+
+describe("/race/:id HTML R2.head() preload check (R3)", () => {
+  const createAssetsAndR2Harness = (opts?: {
+    hasMeta?: boolean;
+    rejectHead?: boolean;
+    assetVary?: string;
+  }) => {
+    const raceId = "race_r3_1";
+    const metaKey = `v0/race/${raceId}/meta.json`;
+    const headCalls: string[] = [];
+    const r2 = new MockR2() as MockR2 & {
+      head(key: string): Promise<unknown | null>;
+    };
+    if (opts?.hasMeta) {
+      void r2.put(metaKey, JSON.stringify({ race: { id: raceId } }));
+    }
+    r2.head = async (key: string) => {
+      headCalls.push(key);
+      if (opts?.rejectHead) {
+        throw new Error("R2 transient error");
+      }
+      return r2.map.has(key) ? { key } : null;
+    };
+
+    const assetRequests: string[] = [];
+    const env = {
+      DB: {} as D1DatabaseLike,
+      R2: r2,
+      ASSETS: {
+        async fetch(req: Request): Promise<Response> {
+          assetRequests.push(req.url);
+          const headers = new Headers({ "content-type": "text/html; charset=utf-8" });
+          if (opts?.assetVary) headers.set("Vary", opts.assetVary);
+          return new Response("<html></html>", { status: 200, headers });
+        },
+      },
+    };
+
+    const getLinks = (res: Response): string[] => {
+      const raw = res.headers.get("link");
+      if (!raw) return [];
+      return raw.split(/,\s*(?=<)/).map((s) => s.trim());
+    };
+
+    const getVaryTokens = (res: Response): string[] =>
+      (res.headers.get("vary") ?? "")
+        .split(",")
+        .map((v) => v.trim().toLowerCase())
+        .filter(Boolean);
+
+    return {
+      raceId,
+      metaKey,
+      headCalls,
+      assetRequests,
+      env,
+      ctx: {} as ExecutionContext,
+      getLinks,
+      getVaryTokens,
+    };
+  };
+
+  it("skips R2.head for logged-out spectators and non-session cookies while emitting r2.nanotime.app preloads and Vary: Cookie", async () => {
+    const h = createAssetsAndR2Harness({ hasMeta: false });
+    const cases = [
+      { label: "logged-out /race/:id", path: `/race/${h.raceId}`, cookie: undefined },
+      {
+        label: "logged-out /race/:id/startlist",
+        path: `/race/${h.raceId}/startlist`,
+        cookie: undefined,
+      },
+      {
+        label: "non-session cookie x_nanotime_session=1",
+        path: `/race/${h.raceId}`,
+        cookie: "x_nanotime_session=1",
+      },
+    ];
+
+    for (const tc of cases) {
+      const headers = tc.cookie ? { cookie: tc.cookie } : undefined;
+      const res = await worker.fetch(
+        new Request(`https://nanotime.app${tc.path}`, { headers }),
+        h.env,
+        h.ctx,
+      );
+      assert.equal(res.status, 200, tc.label);
+      assert.equal(h.headCalls.length, 0, `${tc.label}: R2.head must not be called`);
+      assert.ok(h.getVaryTokens(res).includes("cookie"), `${tc.label}: Vary must include Cookie`);
+
+      const links = h.getLinks(res);
+      assert.deepEqual(
+        links,
+        [
+          "<https://r2.nanotime.app>; rel=preconnect; crossorigin",
+          `<https://r2.nanotime.app/v0/race/${h.raceId}/meta.json>; rel=preload; as=fetch; crossorigin=anonymous`,
+          `<https://r2.nanotime.app/v0/race/${h.raceId}/startlist.ndjson>; rel=preload; as=fetch; crossorigin=anonymous`,
+        ],
+        `${tc.label}: expected r2.nanotime.app preload Link headers`,
+      );
+    }
+  });
+
+  it("calls R2.head once on authenticated /race/:id and keeps r2.nanotime.app preloads when meta.json exists", async () => {
+    const h = createAssetsAndR2Harness({ hasMeta: true, assetVary: "Accept-Encoding" });
+    const res = await worker.fetch(
+      new Request(`https://nanotime.app/race/${h.raceId}`, {
+        headers: { cookie: "nanotime_session=tok" },
+      }),
+      h.env,
+      h.ctx,
+    );
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(h.headCalls, [h.metaKey]);
+    assert.deepEqual(h.getVaryTokens(res), ["accept-encoding", "cookie"]);
+    assert.notEqual(res.headers.get("cache-control"), "private, no-store");
+
+    const links = h.getLinks(res);
+    assert.deepEqual(links, [
+      "<https://r2.nanotime.app>; rel=preconnect; crossorigin",
+      `<https://r2.nanotime.app/v0/race/${h.raceId}/meta.json>; rel=preload; as=fetch; crossorigin=anonymous`,
+      `<https://r2.nanotime.app/v0/race/${h.raceId}/startlist.ndjson>; rel=preload; as=fetch; crossorigin=anonymous`,
+    ]);
+  });
+
+  it("omits r2.nanotime.app preloads, preloads /api/race/:id, and sets Vary: Cookie + private, no-store when R2.head misses for authenticated request", async () => {
+    const h = createAssetsAndR2Harness({ hasMeta: false });
+    const res = await worker.fetch(
+      new Request(`https://nanotime.app/race/${h.raceId}`, {
+        headers: { cookie: "foo=1; nanotime_session=tok" },
+      }),
+      h.env,
+      h.ctx,
+    );
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(h.headCalls, [h.metaKey]);
+    assert.ok(h.getVaryTokens(res).includes("cookie"));
+    assert.equal(res.headers.get("cache-control"), "private, no-store");
+
+    const links = h.getLinks(res);
+    assert.ok(
+      links.every((l) => !l.includes("r2.nanotime.app")),
+      `Expected no r2.nanotime.app Link headers, got: ${links.join(", ")}`,
+    );
+    assert.deepEqual(links, [
+      `</api/race/${h.raceId}>; rel=preload; as=fetch; crossorigin=anonymous`,
+    ]);
+  });
+
+  it("does not call R2.head or emit race preload Link headers for authenticated /race/new", async () => {
+    const h = createAssetsAndR2Harness({ hasMeta: false });
+    const res = await worker.fetch(
+      new Request("https://nanotime.app/race/new", {
+        headers: { cookie: "nanotime_session=tok" },
+      }),
+      h.env,
+      h.ctx,
+    );
+
+    assert.equal(res.status, 200);
+    assert.equal(h.headCalls.length, 0);
+    assert.equal(h.getLinks(res).length, 0);
+  });
+
+  it("fails open to r2.nanotime.app preloads with 200 and Vary: Cookie when R2.head rejects", async () => {
+    const h = createAssetsAndR2Harness({ rejectHead: true });
+    const res = await worker.fetch(
+      new Request(`https://nanotime.app/race/${h.raceId}`, {
+        headers: { cookie: "nanotime_session=tok" },
+      }),
+      h.env,
+      h.ctx,
+    );
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(h.headCalls, [h.metaKey]);
+    assert.ok(h.getVaryTokens(res).includes("cookie"));
+    assert.notEqual(res.headers.get("cache-control"), "private, no-store");
+
+    const links = h.getLinks(res);
+    assert.deepEqual(links, [
+      "<https://r2.nanotime.app>; rel=preconnect; crossorigin",
+      `<https://r2.nanotime.app/v0/race/${h.raceId}/meta.json>; rel=preload; as=fetch; crossorigin=anonymous`,
+      `<https://r2.nanotime.app/v0/race/${h.raceId}/startlist.ndjson>; rel=preload; as=fetch; crossorigin=anonymous`,
+    ]);
   });
 });
