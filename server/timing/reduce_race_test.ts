@@ -1182,4 +1182,48 @@ describe("Batch 2 — Single-source-of-truth reducer & timing hardening", () => 
     assert.equal(r999.status, "FIN");
     assert.equal(r999.usedDurationIso, "PT20M");
   });
+
+  it("clears startNs, startSource, and passes for DNS athletes even when startplanned and stray chip reads exist", () => {
+    const race = makeRace();
+    const dnsAthlete: Starter = {
+      id: "6478330",
+      bib: 74,
+      gn: "Astrid Ankjell",
+      fn: "Skjønsfjell",
+      gender: "f",
+      cat: "J 11 år",
+      group: "5 km",
+      club: "Tromsø Skiklubb Langrenn - Ski",
+      tags: ["4422184", "74"],
+      startplanned: "11:41:00",
+      status: "DNS",
+    };
+
+    const strayFinish: RaceSignalEvent = {
+      v: 0,
+      op: "pass",
+      id: "emit:876200564:877",
+      ns: zdtNs("2026-12-12T13:20:55.224+01:00[Europe/Oslo]"),
+      src: "emit",
+      timer: "876200564",
+      tag: "74",
+    };
+
+    const reduced = reduceRaceState({
+      race,
+      initialStarters: [dnsAthlete],
+      events: [strayFinish],
+      includeLiveEvents: false,
+    });
+
+    const res = reduced.resultsByAthleteId.get("6478330")!;
+    assert.equal(res.status, "DNS");
+    assert.equal(res.startNs, null);
+    assert.equal(res.startSource, "none");
+    assert.equal(res.finishNs, null);
+    assert.equal(res.usedNs, null);
+    assert.equal(res.passes.length, 0);
+    // Operator audit log still keeps the raw stray chip read for debugging
+    assert.equal(reduced.auditSignalsByAthleteId.get("6478330")?.length, 1);
+  });
 });
