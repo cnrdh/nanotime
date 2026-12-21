@@ -42,6 +42,9 @@ export class T0TopbarActions extends LitElement {
   @state()
   accessor #signInOpen = false;
 
+  @state()
+  accessor #avatarFailedUrl = "";
+
   @query("dialog.t0-signin-dialog")
   accessor #signInDialog!: HTMLDialogElement;
 
@@ -192,8 +195,16 @@ export class T0TopbarActions extends LitElement {
                   aria-label="${user.name}"
                   title="${user.name} (${user.role})"
                 >
-                  ${user.picture
-                    ? html`<img src="${user.picture}" alt="" referrerpolicy="no-referrer" />`
+                  ${user.picture && user.picture !== this.#avatarFailedUrl
+                    ? html`<img
+                      src="${user.picture}"
+                      alt=""
+                      decoding="async"
+                      referrerpolicy="no-referrer"
+                      @error="${() => {
+                        this.#avatarFailedUrl = user.picture ?? "";
+                      }}"
+                    />`
                     : html`<span>${initialsFor(user.name, user.email)}</span>`}
                 </summary>
                 <div class="t0-user-popover">

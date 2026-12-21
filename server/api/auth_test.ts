@@ -12,6 +12,7 @@ import {
   createAuthRoutes,
   popupCloseHtml,
   readJsonBodyBounded,
+  replicateAvatarToR2,
   requireRole,
   resolveRole,
   safeReturnTo,
@@ -550,5 +551,118 @@ describe("auth & ACL", () => {
     assert.equal(infoMatch?.element, "t0-race");
     assert.equal(infoMatch?.groups.id, "01m9abc");
     assert.equal(infoMatch?.groups.tab, "info");
+  });
+
+  it("replicates OAuth avatars into R2 under a fixed non-PII key with cache-busting version and safe validation", async () => {
+    const writes = new Map<
+      string,
+      { bytes: Uint8Array; contentType?: string; cacheControl?: string }
+    >();
+    const r2: R2BucketLike = {
+      async put(key, value, opts) {
+        const bytes = ArrayBuffer.isView(value)
+          ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+          : value instanceof ArrayBuffer
+          ? new Uint8Array(value)
+          : new TextEncoder().encode(String(value));
+        writes.set(key, {
+          bytes: new Uint8Array(bytes),
+          contentType: opts?.httpMetadata?.contentType,
+          cacheControl: opts?.httpMetadata?.cacheControl,
+        });
+      },
+      async get() {
+        return null;
+      },
+    };
+
+    const pngV1 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    const pngV2 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 9, 8, 7, 6]);
+    const mockFetch =
+      (bytes: Uint8Array, contentType = "image/png", status = 200): typeof fetch =>
+      async () =>
+        new Response(bytes.slice().buffer, {
+          status,
+          headers: { "content-type": contentType },
+        });
+
+    // 1. Replicates valid PNG to non-PII R2 key with immutable cache-control + ?v=
+    const url1 = await replicateAvatarToR2(
+      "https://lh3.googleusercontent.com/a/test=s96-c",
+      "Operator@Example.com",
+      r2,
+      { fetchFn: mockFetch(pngV1) },
+    );
+    assert.ok(url1);
+    assert.match(
+      url1!,
+      /^https:\/\/r2\.nanotime\.app\/v0\/avatar\/[0-9a-f]{16}\?v=[0-9a-f]{8}$/,
+    );
+    assert.equal(url1!.includes("operator"), false);
+    assert.equal(writes.size, 1);
+    const [key1, stored1] = [...writes.entries()][0];
+    assert.equal(stored1.contentType, "image/png");
+    assert.equal(stored1.cacheControl, "public, max-age=31536000, immutable");
+    assert.deepEqual(stored1.bytes, pngV1);
+
+    // 2. Re-login with updated photo overwrites the same R2 key with a new ?v= hash
+    const url2 = await replicateAvatarToR2(
+      "https://lh3.googleusercontent.com/a/test=s96-c",
+      "  operator@example.com ",
+      r2,
+      { fetchFn: mockFetch(pngV2, "image/webp") },
+    );
+    assert.ok(url2);
+    assert.equal(writes.size, 1);
+    assert.equal(url2!.split("?")[0], url1!.split("?")[0]);
+    assert.notEqual(url2, url1);
+    assert.equal(writes.get(key1)?.contentType, "image/webp");
+
+    // 3. Rejects SVG, non-image, non-HTTPS, oversized, HTTP error, and missing R2
+    assert.equal(
+      await replicateAvatarToR2(
+        "https://lh3.googleusercontent.com/a/xss.svg",
+        "operator@example.com",
+        r2,
+        { fetchFn: mockFetch(new TextEncoder().encode("<svg/>"), "image/svg+xml") },
+      ),
+      undefined,
+    );
+    assert.equal(
+      await replicateAvatarToR2(
+        "http://insecure.example.com/a.png",
+        "operator@example.com",
+        r2,
+        { fetchFn: mockFetch(pngV1) },
+      ),
+      undefined,
+    );
+    assert.equal(
+      await replicateAvatarToR2(
+        "https://lh3.googleusercontent.com/a/big.png",
+        "operator@example.com",
+        r2,
+        { fetchFn: mockFetch(new Uint8Array(300_000)) },
+      ),
+      undefined,
+    );
+    assert.equal(
+      await replicateAvatarToR2(
+        "https://lh3.googleusercontent.com/a/429.png",
+        "operator@example.com",
+        r2,
+        { fetchFn: mockFetch(pngV1, "image/png", 429) },
+      ),
+      undefined,
+    );
+    assert.equal(
+      await replicateAvatarToR2(
+        "https://lh3.googleusercontent.com/a/test=s96-c",
+        "operator@example.com",
+        undefined,
+        { fetchFn: mockFetch(pngV1) },
+      ),
+      undefined,
+    );
   });
 });

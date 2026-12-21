@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
+import type { R2BucketLike } from "../storage/r2_snapshots.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import type { Org, Race } from "../types.ts";
 
@@ -43,6 +44,95 @@ const SESSION_COOKIE = "nanotime_session";
 const OAUTH_COOKIE = "nanotime_oauth";
 const SESSION_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
 const OAUTH_TTL_SEC = 60 * 10; // 10 minutes
+export const DEFAULT_R2_PUBLIC_ORIGIN = "https://r2.nanotime.app";
+const AVATAR_MAX_BYTES = 262_144; // 256 KiB
+const AVATAR_FETCH_TIMEOUT_MS = 3_000;
+const ALLOWED_AVATAR_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/avif",
+  "image/gif",
+]);
+
+const sha256Hex = async (input: string | Uint8Array): Promise<string> => {
+  const bytes = typeof input === "string"
+    ? new TextEncoder().encode(input)
+    : input;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", copy);
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+};
+
+/**
+ * Replicate an OAuth provider's avatar image once at sign-in to a fixed,
+ * non-PII R2 key (`v0/avatar/<sha256(email).slice(0,16)>`) with a short
+ * content-hash query string so updated photos bust CDN cache immediately
+ * while avoiding third-party requests and Google CDN 429s in browsers.
+ */
+export const replicateAvatarToR2 = async (
+  pictureUrl: string | undefined,
+  email: string,
+  r2: R2BucketLike | undefined,
+  opts: { r2PublicOrigin?: string; fetchFn?: typeof fetch } = {},
+): Promise<string | undefined> => {
+  if (!r2 || !pictureUrl) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(pictureUrl);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "https:") return undefined;
+
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!normalizedEmail) return undefined;
+
+  try {
+    const fetchFn = opts.fetchFn ?? fetch;
+    const res = await fetchFn(parsed.href, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(AVATAR_FETCH_TIMEOUT_MS),
+    });
+    if (!res.ok) return undefined;
+
+    const rawType = (res.headers.get("content-type") ?? "")
+      .split(";")[0]
+      .trim()
+      .toLowerCase();
+    if (!ALLOWED_AVATAR_TYPES.has(rawType)) return undefined;
+
+    const contentLength = Number(res.headers.get("content-length") ?? "0");
+    if (Number.isFinite(contentLength) && contentLength > AVATAR_MAX_BYTES) {
+      return undefined;
+    }
+
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.byteLength === 0 || bytes.byteLength > AVATAR_MAX_BYTES) {
+      return undefined;
+    }
+
+    const emailHash = (await sha256Hex(normalizedEmail)).slice(0, 16);
+    const contentHash = (await sha256Hex(bytes)).slice(0, 8);
+    const key = `v0/avatar/${emailHash}`;
+    await r2.put(key, bytes, {
+      httpMetadata: {
+        contentType: rawType,
+        cacheControl: "public, max-age=31536000, immutable",
+      },
+    });
+    const origin = (opts.r2PublicOrigin ?? DEFAULT_R2_PUBLIC_ORIGIN).replace(
+      /\/+$/,
+      "",
+    );
+    return `${origin}/${key}?v=${contentHash}`;
+  } catch {
+    return undefined;
+  }
+};
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -509,6 +599,7 @@ async (c, next) => {
 export const createAuthRoutes = (
   config: AuthConfig = {},
   storage?: StorageBackend,
+  r2?: R2BucketLike,
 ) => {
   const app = new Hono();
   const isConfigured = Boolean(
@@ -670,13 +761,15 @@ export const createAuthRoutes = (
       return respondError("unverified_email");
     }
 
+    const picture = await replicateAvatarToR2(profile.picture, profile.email, r2);
+
     const sessionToken = await signPayload(
       {
         typ: "session",
         sub: profile.sub,
         email: profile.email,
         name: profile.name || profile.email,
-        picture: profile.picture,
+        ...(picture ? { picture } : {}),
         exp: Date.now() + SESSION_TTL_SEC * 1000,
       } satisfies SessionTokenPayload,
       secret,
