@@ -50,6 +50,7 @@ export interface PollRaceSummary {
 
 export interface PollRaceOptions {
   r2?: R2BucketLike;
+  r2Private?: R2BucketLike;
   forcePublishAll?: boolean;
   transport?: EmitTransport;
   maxPages?: number;
@@ -112,7 +113,10 @@ interface CollectionSummary {
 
 /** Receive an already fetched batch. This path never contacts Emit. */
 export const ingestRaceTimingBatch = (
-  storage: StorageBackend, race: Race, incidents: EmitIncident[], opts: Pick<PollRaceOptions, "r2" | "notifier"> = {},
+  storage: StorageBackend,
+  race: Race,
+  incidents: EmitIncident[],
+  opts: Pick<PollRaceOptions, "r2" | "r2Private" | "notifier"> = {},
 ): Promise<PollRaceSummary> => processRaceTiming(storage, race, opts, async (store, accept) => {
   const saved = store.saveIncidents
     ? await store.saveIncidents(incidents)
@@ -172,11 +176,14 @@ const processRaceTiming = async (
   }
 
   const r2 = opts.r2;
+  const r2Private = opts.r2Private;
+  const racePublic = isRacePublic(race);
+  const targetBucket = racePublic ? r2 : r2Private;
   let forcePublishAll = Boolean(opts.forcePublishAll);
   let pairedBefore: Set<string> | null = null;
   if (
-    (r2 || opts.notifier) &&
-    isRacePublic(race) &&
+    (targetBucket || opts.notifier) &&
+    racePublic &&
     race.competition === "ideal" &&
     !opts.forcePublishAll
   ) {
@@ -206,7 +213,7 @@ const processRaceTiming = async (
   const checkpointScope = raceEmitPollScope(race.id, raceMinDate, raceMaxDate);
   const pendingSerials: number[] = [];
   // A publication failure must not strand signals behind an acknowledged cursor.
-  const publishing = Boolean(r2 && isRacePublic(race));
+  const publishing = Boolean(targetBucket);
   let needsRecompute = false;
   const checkpoints = new Map<number, PollCheckpoint>();
   const dirtySerials = new Set<number>();
@@ -282,11 +289,17 @@ const processRaceTiming = async (
   let publicUpdated = false;
   let idealNewlyPaired = false;
 
-  if (r2 && isRacePublic(race)) {
+  if (targetBucket) {
+    const isPrivate = !racePublic;
+    const privatePublishOpts = isPrivate
+      ? { visibility: "operator" as const, private: true }
+      : {};
+
     if (forcePublishAll) {
-      const snap = await publishRaceSnapshots(race, storage, r2, {
+      const snap = await publishRaceSnapshots(race, storage, targetBucket, {
         only: ["signal", "meta", "startlist", "times", "live"],
         reduced: precomputedReduced,
+        ...privatePublishOpts,
       });
       publicChunksPublished = snap.signalChunks ?? [];
       publicUpdated = true;
@@ -294,7 +307,7 @@ const processRaceTiming = async (
       newRawLines.length > 0 ||
       inserted > 0
     ) {
-      if (race.competition === "ideal") {
+      if (racePublic && race.competition === "ideal") {
         const reducedAfter = precomputedReduced ?? await reduceRaceStateFromStorage(race, storage, {
           includeGates: true,
           includeFinishPhotocells: true,
@@ -314,19 +327,19 @@ const processRaceTiming = async (
           );
           const appended =
             payload.rawEmitLines.length > 0 || payload.events.length > 0
-              ? await appendLiveSignalChunk(race, payload, storage, r2)
+              ? await appendLiveSignalChunk(race, payload, storage, targetBucket)
               : null;
           if (appended) {
             publicChunksPublished = [appended];
           }
           publicUpdated = true;
-          await publishRaceSnapshots(race, storage, r2, {
+          await publishRaceSnapshots(race, storage, targetBucket, {
             only: appended ? ["meta", "times", "live"] : ["times"],
             persistManifest: false,
             reduced: reducedAfter,
           });
         } else {
-          await publishRaceSnapshots(race, storage, r2, {
+          await publishRaceSnapshots(race, storage, targetBucket, {
             only: ["times"],
             persistManifest: false,
             reduced: reducedAfter,
@@ -337,23 +350,26 @@ const processRaceTiming = async (
           race,
           { rawEmitLines: newRawLines },
           storage,
-          r2,
+          targetBucket,
+          isPrivate ? { private: true } : undefined,
         );
         if (appended) {
           publicChunksPublished = [appended];
         }
         publicUpdated = true;
-        await publishRaceSnapshots(race, storage, r2, {
+        await publishRaceSnapshots(race, storage, targetBucket, {
           only: appended ? ["meta", "times", "live"] : ["times"],
           persistManifest: false,
           reduced: precomputedReduced,
+          ...privatePublishOpts,
         });
       } else {
         publicUpdated = true;
-        await publishRaceSnapshots(race, storage, r2, {
+        await publishRaceSnapshots(race, storage, targetBucket, {
           only: ["times"],
           persistManifest: false,
           reduced: precomputedReduced,
+          ...privatePublishOpts,
         });
       }
     }
@@ -373,7 +389,6 @@ const processRaceTiming = async (
   }
 
   if (opts.notifier) {
-    const racePublic = isRacePublic(race);
     const status = getRaceLifecycleStatus(race);
     const hasDataChanges =
       forcePublishAll ||
@@ -385,7 +400,7 @@ const processRaceTiming = async (
     if (hasDataChanges) {
       if (racePublic) {
         if (race.competition === "ideal") {
-          if (!r2 && !forcePublishAll && pairedBefore !== null) {
+          if (!targetBucket && !forcePublishAll && pairedBefore !== null) {
             const reducedAfter = precomputedReduced ?? await reduceRaceStateFromStorage(race, storage, {
               includeGates: true,
               includeFinishPhotocells: true,
@@ -398,7 +413,7 @@ const processRaceTiming = async (
           if (forcePublishAll || idealNewlyPaired) {
             const pubChunksToPush = publicChunksPublished.length > 0
               ? publicChunksPublished
-              : !r2
+              : !targetBucket
               ? toSignalChunks(
                 await buildRaceDualChunks(race, storage, undefined, "nte0", "public"),
               )
@@ -451,7 +466,7 @@ const processRaceTiming = async (
         } else {
           const chunksToPush = publicChunksPublished.length > 0
             ? publicChunksPublished
-            : !r2
+            : !targetBucket
             ? toSignalChunks(await buildRaceDualChunks(race, storage, undefined, "nte0", "public"))
             : [];
           if (chunksToPush.length > 0) {
@@ -477,9 +492,13 @@ const processRaceTiming = async (
         }
       } else {
         const visibility = race.competition === "ideal" ? "operator" : "public";
-        const opChunks = toSignalChunks(
-          await buildRaceDualChunks(race, storage, undefined, "nte0", visibility),
-        );
+        const opChunks = publicChunksPublished.length > 0
+          ? publicChunksPublished
+          : !targetBucket
+          ? toSignalChunks(
+            await buildRaceDualChunks(race, storage, undefined, "nte0", visibility),
+          )
+          : [];
         if (opChunks.length > 0) {
           await safeNotify(opts.notifier, {
             type: "chunks",

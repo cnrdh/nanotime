@@ -1,16 +1,22 @@
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
+import {
+  type R2BucketLike,
+  serveR2Snapshot,
+} from "../storage/r2_snapshots.ts";
 import type { StorageBackend } from "../storage/types.ts";
 import { withNormalizedRaceClassification } from "../types.ts";
 import {
   assertCanViewRace,
   type AuthConfig,
+  isRacePublic,
   publicOrg,
 } from "./auth.ts";
 
 export const createRaceGetHandler = (
   storage: StorageBackend,
   authConfig: AuthConfig = {},
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const id = c.req.param("id");
@@ -20,6 +26,12 @@ export const createRaceGetHandler = (
       authConfig,
       storage,
     );
+    if (!isRacePublic(race) && r2Private) {
+      const hit = await serveR2Snapshot(c, r2Private, id, "meta", {
+        private: true,
+      });
+      if (hit) return hit;
+    }
     return c.json({
       race: withNormalizedRaceClassification(race),
     });

@@ -4,6 +4,11 @@ import "../helpers/temporal_polyfill.ts";
 import { Hono } from "hono";
 import { createNanotimeApi } from "../api/api.ts";
 import { signPayload } from "../api/auth.ts";
+import type { EmitTransport } from "../ingest/emit/poller.ts";
+import { raceEmitWindow } from "../ingest/emit/relay_protocol.ts";
+import { ingestRaceTimingBatch, pollRaceTimingOnce } from "../ingest/emit/sync_race.ts";
+import { raceEmitPollScope } from "../ingest/emit/time_cursor.ts";
+import type { EmitIncidentApiV1, EmitUnitStatus } from "../ingest/emit/types.ts";
 import { InMemoryStorage } from "./memory.ts";
 import {
   publishRaceSnapshots,
@@ -17,6 +22,8 @@ import {
 import {
   appendLiveSignalChunk,
   buildRaceDualChunks,
+  geometricChunkLines,
+  publishRaceSignalChunks,
   rawEmitChunkKey,
   signalChunkKey,
 } from "./signal_chunks.ts";
@@ -635,5 +642,421 @@ describe("R2 per-race snapshots", () => {
       timer: "2002",
       tag: "555111",
     });
+  });
+});
+
+describe("geometric signal chunking (R1)", () => {
+  it("computes geometricChunkLines doubling from 1000 up to 64000 cap", () => {
+    const seqs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 50];
+    assert.deepEqual(
+      seqs.map((seq) => geometricChunkLines(seq)),
+      [1000, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 64000, 64000],
+    );
+  });
+
+  it("slices 130,000 events + raw emit entries into geometric chunks 1..8, respects maxLinesPerChunk override, and appends seq 9 delta without coalescing", async () => {
+    const storage = new InMemoryStorage();
+    await storage.saveRace(sampleRace);
+    const startNs = Temporal.ZonedDateTime.from(
+      "2026-12-12T10:00:00+01:00[Europe/Oslo]",
+    ).epochNanoseconds;
+
+    for (let i = 0; i < 130_000; i++) {
+      await storage.saveRaceTagSignal({
+        raceId: sampleRace.id,
+        timer: "1001",
+        tag: "555111",
+        seq: BigInt(i + 1),
+        ns: startNs + BigInt(i) * 100_000_000n,
+        code: 248,
+      });
+    }
+
+    const built = await buildRaceDualChunks(sampleRace, storage);
+    const expectedLineCounts = [1000, 2000, 4000, 8000, 16000, 32000, 64000, 3000];
+    assert.deepEqual(
+      built.map((c) => c.seq),
+      [1, 2, 3, 4, 5, 6, 7, 8],
+    );
+    assert.deepEqual(
+      built.map((c) => c.lines),
+      expectedLineCounts,
+    );
+
+    let prevUntilNs: bigint | undefined;
+    for (let idx = 0; idx < built.length; idx++) {
+      const chunk = built[idx];
+      const expectedLines = expectedLineCounts[idx];
+      assert.ok(chunk.rawName);
+      assert.ok(chunk.rawBody);
+      assert.equal(chunk.rawBody.trimEnd().split("\n").length, expectedLines);
+      assert.ok(chunk.signalBody instanceof Uint8Array);
+      assert.ok(chunk.fromNs);
+      assert.ok(chunk.untilNs);
+
+      const decoded = decodeSignalFrame(chunk.signalBody);
+      assert.equal(decoded.length, expectedLines);
+      assert.equal(decoded[0]?.ns.toString(), chunk.fromNs);
+      assert.equal(decoded[decoded.length - 1]?.ns.toString(), chunk.untilNs);
+      assert.ok(BigInt(chunk.fromNs) <= BigInt(chunk.untilNs));
+      if (prevUntilNs !== undefined) {
+        assert.ok(BigInt(chunk.fromNs) >= prevUntilNs);
+      }
+      prevUntilNs = BigInt(chunk.untilNs);
+    }
+
+    // Explicit maxLinesPerChunk override remains respected
+    const smallStorage = new InMemoryStorage();
+    await smallStorage.saveRace(sampleRace);
+    for (let i = 0; i < 5; i++) {
+      await smallStorage.saveRaceTagSignal({
+        raceId: sampleRace.id,
+        timer: "1001",
+        tag: "555111",
+        seq: BigInt(i + 1),
+        ns: startNs + BigInt(i) * 1_000_000_000n,
+        code: 248,
+      });
+    }
+    const fixedChunks = await buildRaceDualChunks(sampleRace, smallStorage, 2);
+    assert.deepEqual(
+      fixedChunks.map((c) => ({ seq: c.seq, lines: c.lines })),
+      [
+        { seq: 1, lines: 2 },
+        { seq: 2, lines: 2 },
+        { seq: 3, lines: 1 },
+      ],
+    );
+
+    // Seeding then appending live delta writes seq = 9 without rewriting/coalescing chunks 1..8
+    const bucket = new MockR2Bucket();
+    const published = await publishRaceSignalChunks(sampleRace, storage, bucket);
+    assert.equal(published.chunks.length, 8);
+
+    const initialManifest = await storage.listRaceSignalChunks(sampleRace.id);
+    assert.equal(initialManifest.length, 8);
+    const initialEtags = new Map(
+      [...bucket.store.entries()].map(([key, entry]) => [key, entry.etag]),
+    );
+
+    const delta = await appendLiveSignalChunk(
+      sampleRace,
+      {
+        rawEmitLines: [
+          "!900001\tY1001\tBM\tE14:00:00.000\tN555111\tC248\tM900001\tz2026-12-12 14:00:00",
+          "!900002\tY1001\tBM\tE14:00:01.000\tN555111\tC248\tM900002\tz2026-12-12 14:00:01",
+        ],
+      },
+      storage,
+      bucket,
+    );
+    assert.ok(delta);
+    assert.equal(delta.seq, 9);
+    assert.equal(delta.lines, 2);
+    assert.match(delta.name, /^000009-[0-9a-f]{12}\.nte0$/);
+    assert.match(delta.raw ?? "", /^000009-[0-9a-f]{12}\.txt$/);
+
+    const afterManifest = await storage.listRaceSignalChunks(sampleRace.id);
+    assert.equal(afterManifest.length, 9);
+    assert.deepEqual(afterManifest.slice(0, 8), initialManifest);
+    assert.deepEqual(afterManifest[8], delta);
+
+    for (const [key, etag] of initialEtags) {
+      assert.equal(bucket.store.get(key)?.etag, etag);
+    }
+    const deltaBytes = bucket.store.get(signalChunkKey(sampleRace.id, delta.name))?.bytes;
+    assert.ok(deltaBytes);
+    assert.equal(decodeSignalFrame(deltaBytes).length, 2);
+  });
+});
+
+describe("R2_PRIVATE protected bucket isolation & Cache-Control: private, no-store (R2)", () => {
+  it("routes private race ingest, poll, POST /signal, and POST+PATCH /athletes strictly to R2_PRIVATE with private, no-store and keeps private Ideal Run 1 for operators", async () => {
+    const storage = new InMemoryStorage();
+    const r2Public = new MockR2Bucket();
+    const r2Private = new MockR2Bucket();
+
+    await storage.saveOrg({
+      id: "org_priv",
+      name: "Private IL",
+      country: "NO",
+      adm1: "",
+      adm2: "",
+      venues: [],
+      operators: ["op@priv.no"],
+    });
+
+    const tz = "Europe/Oslo";
+    const today = Temporal.Now.plainDateISO(tz).toString();
+    const privateRace: Race = {
+      ...sampleRace,
+      id: "priv_r2_isolation",
+      public: false,
+      orgs: [{ id: "org_priv", name: "Private IL", country: "NO" }],
+      active: {
+        from: `${today}T00:00:00+01:00[${tz}]`,
+        until: `${today}T23:59:59+01:00[${tz}]`,
+        timeZone: tz,
+      },
+      competition: "ideal",
+      startType: "mass",
+      runs: [
+        { run: 1, start: "10:00:00", end: "10:20:00", durationMinutes: 20 },
+        { run: 2, start: "10:30:00", end: "10:50:00", durationMinutes: 20 },
+      ],
+    };
+    await storage.saveRace(privateRace);
+
+    const authConfig = {
+      authSecret: "priv-test-secret",
+      operatorEmails: "op@priv.no",
+    };
+    const api = createNanotimeApi(
+      storage,
+      undefined,
+      authConfig,
+      r2Public,
+      undefined,
+      undefined,
+      r2Private,
+    );
+    const cookieVal = await signPayload(
+      {
+        typ: "session",
+        sub: "op1",
+        email: "op@priv.no",
+        name: "Operator",
+        exp: Date.now() + 3_600_000,
+      },
+      authConfig.authSecret,
+    );
+    const opHeaders = {
+      origin: "https://nanotime.app",
+      "content-type": "application/json",
+      cookie: `nanotime_session=${cookieVal}`,
+    };
+
+    // 1. POST /api/race/:id/athletes writes startlist/meta/times/live ONLY to R2_PRIVATE
+    const addAthRes = await api.request(`https://nanotime.app/race/${privateRace.id}/athletes`, {
+      method: "POST",
+      headers: opHeaders,
+      body: JSON.stringify({
+        gn: "Ada",
+        fn: "Private",
+        bib: 10,
+        cat: "K",
+        tag1: "555111",
+        startplanned: "10:00:00",
+      }),
+    });
+    assert.equal(addAthRes.status, 201);
+    const addedAth = ((await addAthRes.json()) as { athletes: [{ id: string }] }).athletes[0];
+    assert.equal(r2Public.store.size, 0, "POST /athletes on private race must not write to public R2");
+    assert.ok(r2Private.store.has(raceSnapshotKey(privateRace.id, "meta")));
+    assert.ok(r2Private.store.has(raceSnapshotKey(privateRace.id, "startlist")));
+    assert.ok(r2Private.store.has(raceSnapshotKey(privateRace.id, "times")));
+    assert.ok(r2Private.store.has(raceSnapshotKey(privateRace.id, "live")));
+
+    // 2. ingestRaceTimingBatch with unpaired Ideal Run 1 writes .nte0, .txt, meta, times, live ONLY to R2_PRIVATE
+    const ingestLine = `!1\tY1001\tBM\tE10:05:00.000\tT00:05:00.000\tN555111\tC248\tO0\tM1\tz${today} 10:05:00`;
+    await ingestRaceTimingBatch(
+      storage,
+      privateRace,
+      [{
+        Id: 1,
+        UnitId: 1001,
+        IncidentNumber: 1,
+        PostCode: 248,
+        MessageType: "TagPassMessage",
+        OriginalMessage: ingestLine,
+        ServerTimeStamp: `${today}T10:05:00`,
+        IncidentTimeStamp: "10:05:00.000",
+        TransponderNumber: 555111,
+      }],
+      { r2: r2Public, r2Private },
+    );
+    assert.equal(r2Public.store.size, 0, "ingestRaceTimingBatch on private race must not write to public R2");
+
+    // Verify private Ideal keeps unpaired Run 1 in R2_PRIVATE for operators
+    const timesBody1 = r2Private.store.get(raceSnapshotKey(privateRace.id, "times"))?.body ?? "";
+    const timesRow1 = JSON.parse(timesBody1.trim()) as {
+      status: string;
+      runs?: Array<{ run: number; finish: string | null; used: string | null }>;
+    };
+    assert.equal(timesRow1.status, "STARTED");
+    assert.equal(timesRow1.runs?.length, 2);
+    assert.equal(timesRow1.runs?.[0]?.used, "PT5M");
+    assert.equal(timesRow1.runs?.[1]?.finish, null);
+    const liveBody1 = r2Private.store.get(raceSnapshotKey(privateRace.id, "live"))?.body ?? "";
+    assert.match(liveBody1, /555111|Ada/);
+
+    // 3. pollRaceTimingOnce writes ONLY to R2_PRIVATE
+    const pollLine = `!2\tY1001\tBM\tE10:06:00.000\tT00:06:00.000\tN555222\tC248\tO0\tM2\tz${today} 10:06:00`;
+    const mockTransport: EmitTransport = {
+      async fetchPage(url: string): Promise<EmitIncidentApiV1> {
+        return {
+          Incidents: [{
+            Id: 2,
+            UnitId: 1001,
+            IncidentNumber: 2,
+            PostCode: 248,
+            MessageType: "TagPassMessage",
+            OriginalMessage: pollLine,
+            ServerTimeStamp: `${today}T10:06:00`,
+            IncidentTimeStamp: "10:06:00.000",
+            TransponderNumber: 555222,
+          }],
+          UnitStatus: { SerialNumber: 1001, PostCode: 248 } as EmitUnitStatus,
+          NextRequest: url,
+          NextSet: url,
+        };
+      },
+    };
+    await pollRaceTimingOnce(storage, privateRace, {
+      r2: r2Public,
+      r2Private,
+      transport: mockTransport,
+      maxPages: 1,
+    });
+    assert.equal(r2Public.store.size, 0, "pollRaceTimingOnce on private race must not write to public R2");
+
+    // 4. POST /api/race/:id/signal writes delta .nte0 + meta/times/live ONLY to R2_PRIVATE
+    const sigRes = await api.request(`https://nanotime.app/race/${privateRace.id}/signal`, {
+      method: "POST",
+      headers: opHeaders,
+      body: JSON.stringify({
+        id: "priv-cam-1",
+        op: "pass",
+        src: "camera",
+        athleteId: addedAth.id,
+        station: "finish",
+        ns: Temporal.ZonedDateTime.from(`${today}T10:07:00+01:00[${tz}]`).epochNanoseconds.toString(),
+      }),
+    });
+    assert.equal(sigRes.status, 201);
+    assert.equal(r2Public.store.size, 0, "POST /signal on private race must not write to public R2");
+
+    // 5. PATCH /api/race/:id/athletes/:athleteId updates tag chunk + snapshots ONLY in R2_PRIVATE
+    const patchAthRes = await api.request(
+      `https://nanotime.app/race/${privateRace.id}/athletes/${addedAth.id}`,
+      {
+        method: "PATCH",
+        headers: opHeaders,
+        body: JSON.stringify({ tag1: "555999" }),
+      },
+    );
+    assert.equal(patchAthRes.status, 200);
+    assert.equal(r2Public.store.size, 0, "PATCH /athletes on private race must not write to public R2");
+
+    // Verify all expected object kinds exist in R2_PRIVATE and every object has cacheControl: "private, no-store"
+    const keys = [...r2Private.store.keys()];
+    assert.ok(keys.some((k) => k.endsWith(".nte0")), "expected .nte0 signal chunk in R2_PRIVATE");
+    assert.ok(keys.some((k) => k.endsWith(".txt")), "expected .txt raw emit chunk in R2_PRIVATE");
+    assert.ok(keys.includes(raceSnapshotKey(privateRace.id, "meta")));
+    assert.ok(keys.includes(raceSnapshotKey(privateRace.id, "startlist")));
+    assert.ok(keys.includes(raceSnapshotKey(privateRace.id, "times")));
+    assert.ok(keys.includes(raceSnapshotKey(privateRace.id, "live")));
+
+    for (const [key, entry] of r2Private.store.entries()) {
+      assert.equal(
+        entry.httpMetadata?.cacheControl,
+        "private, no-store",
+        `Expected private, no-store cacheControl on R2_PRIVATE object ${key}`,
+      );
+    }
+
+    // Verify serveR2* helpers enforce Cache-Control: private, no-store and Vary: Cookie
+    const sigKey = keys.find((k) => k.endsWith(".nte0"))!;
+    const rawKey = keys.find((k) => k.endsWith(".txt"))!;
+    const sigName = sigKey.split("/").pop()!;
+    const rawName = rawKey.split("/").pop()!;
+    const sigServed = await serveR2SignalChunk(r2Private, privateRace.id, sigName, { private: true });
+    assert.equal(sigServed?.headers.get("cache-control"), "private, no-store");
+    assert.equal(sigServed?.headers.get("vary"), "Cookie");
+    const rawServed = await serveR2RawEmitChunk(r2Private, privateRace.id, rawName, { private: true });
+    assert.equal(rawServed?.headers.get("cache-control"), "private, no-store");
+    assert.equal(rawServed?.headers.get("vary"), "Cookie");
+
+    const snapApp = new Hono();
+    snapApp.get("/meta/:id", async (c) =>
+      (await serveR2Snapshot(c, r2Private, c.req.param("id"), "meta", { private: true })) ??
+      c.text("miss", 404)
+    );
+    const snapRes = await snapApp.request(`/meta/${privateRace.id}`);
+    assert.equal(snapRes.status, 200);
+    assert.equal(snapRes.headers.get("cache-control"), "private, no-store");
+    assert.equal(snapRes.headers.get("vary"), "Cookie");
+    const snap304 = await snapApp.request(`/meta/${privateRace.id}`, {
+      headers: { "if-none-match": snapRes.headers.get("etag")! },
+    });
+    assert.equal(snap304.status, 304);
+    assert.equal(snap304.headers.get("cache-control"), "private, no-store");
+    assert.equal(snap304.headers.get("vary"), "Cookie");
+  });
+
+  it("sets and recovers PollCheckpoint.publicationPending when R2_PRIVATE put fails for a private race", async () => {
+    const storage = new InMemoryStorage();
+    const r2Public = new MockR2Bucket();
+    const r2Private = new MockR2Bucket();
+
+    const tz = "Europe/Oslo";
+    const today = Temporal.Now.plainDateISO(tz).toString();
+    const privateRace: Race = {
+      ...sampleRace,
+      id: "priv_pub_pending",
+      public: false,
+      active: {
+        from: `${today}T00:00:00+01:00[${tz}]`,
+        until: `${today}T23:59:59+01:00[${tz}]`,
+        timeZone: tz,
+      },
+    };
+    await storage.saveRace(privateRace);
+    await storage.saveRaceAthlete(privateRace.id, {
+      ...sampleStarter,
+      startplanned: "10:00:00",
+    });
+
+    const { from, until } = raceEmitWindow(privateRace);
+    const scope = raceEmitPollScope(privateRace.id, from, until);
+    const origPut = r2Private.put.bind(r2Private);
+    let failWrites = true;
+    r2Private.put = async (key, value, options) => {
+      if (failWrites) throw new Error("Simulated R2_PRIVATE outage");
+      return await origPut(key, value, options);
+    };
+
+    const incident = {
+      Id: 501,
+      UnitId: 1001,
+      IncidentNumber: 501,
+      PostCode: 248,
+      MessageType: "TagPassMessage",
+      OriginalMessage: `!501\tY1001\tBM\tE10:12:00.000\tT00:12:00.000\tN555111\tC248\tO0\tM501\tz${today} 10:12:00`,
+      ServerTimeStamp: `${today}T10:12:00`,
+      IncidentTimeStamp: "10:12:00.000",
+      TransponderNumber: 555111,
+    };
+
+    await assert.rejects(
+      () => ingestRaceTimingBatch(storage, privateRace, [incident], { r2: r2Public, r2Private }),
+      /Simulated R2_PRIVATE outage/,
+    );
+    assert.equal(r2Public.store.size, 0);
+
+    const pendingCp = await storage.getPollCheckpoint(1001, scope);
+    assert.equal(pendingCp?.publicationPending, true);
+
+    // Retry after R2_PRIVATE recovers -> repairs publication & clears publicationPending
+    failWrites = false;
+    await ingestRaceTimingBatch(storage, privateRace, [incident], { r2: r2Public, r2Private });
+    assert.equal(r2Public.store.size, 0);
+
+    const repairedCp = await storage.getPollCheckpoint(1001, scope);
+    assert.equal(repairedCp?.publicationPending, undefined);
+    assert.ok(r2Private.store.has(raceSnapshotKey(privateRace.id, "meta")));
+    assert.ok(r2Private.store.has(raceSnapshotKey(privateRace.id, "times")));
+    assert.ok(r2Private.store.has(raceSnapshotKey(privateRace.id, "live")));
+    assert.ok([...r2Private.store.keys()].some((k) => k.endsWith(".nte0")));
   });
 });

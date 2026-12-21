@@ -30,12 +30,14 @@ import {
 import { type D1DatabaseLike, D1Storage } from "./storage/d1.ts";
 import {
   type R2BucketLike,
+  raceSnapshotKey,
   serveR2RawEmitChunk,
   serveR2SignalChunk,
   serveR2Snapshot,
 } from "./storage/r2_snapshots.ts";
 import { getRaceLifecycleStatus } from "./storage/signal_chunks.ts";
 import { LiveEventBus } from "./timing/live_bus.ts";
+import type { SignalChunk } from "./types.ts";
 
 export interface RaceDoStubLike {
   fetch(request: Request): Promise<Response>;
@@ -49,6 +51,7 @@ export interface RaceDoNamespaceLike {
 export interface WorkerEnv {
   DB: D1DatabaseLike;
   R2?: R2BucketLike;
+  R2_PRIVATE?: R2BucketLike;
   RACE_DO?: RaceDoNamespaceLike;
   NANOTIME_POLL_SECRET?: string;
   NANOTIME_AUTH_SECRET?: string;
@@ -73,6 +76,10 @@ export const createRaceDoNotifier = (
     },
   };
 };
+
+export const hasSessionCookieHeader = (
+  cookieHeader: string | undefined,
+): boolean => /(?:^|;\s*)nanotime_session=/.test(cookieHeader ?? "");
 
 const isAuthorizedPollRequest = (
   request: Request,
@@ -126,6 +133,7 @@ export const handleWorkerFetch = async (
       env.R2,
       createRaceTimingLock(env.DB),
       notifier,
+      env.R2_PRIVATE,
     );
     const root = new Hono();
 
@@ -166,21 +174,58 @@ export const handleWorkerFetch = async (
         }
 
         const status = getRaceLifecycleStatus(race);
-        const publicChunks = await storage.listRaceSignalChunks(raceId, 0);
-        const publicLatestSeq = publicChunks.length > 0
-          ? publicChunks[publicChunks.length - 1].seq
+        const racePublic = isRacePublic(race);
+        const storedChunks = await storage.listRaceSignalChunks(raceId, 0);
+        const storedLatestSeq = storedChunks.length > 0
+          ? storedChunks[storedChunks.length - 1].seq
           : 0;
-        let operatorLatestSeq = publicLatestSeq;
+        const publicLatestSeq = racePublic ? storedLatestSeq : 0;
+        let operatorLatestSeq = storedLatestSeq;
 
-        if (
-          role === "operator" &&
-          (race.competition === "ideal" || !isRacePublic(race))
-        ) {
+        if (!racePublic) {
+          if (storedChunks.length === 0) {
+            let resolvedFromR2Meta = false;
+            if (env.R2_PRIVATE) {
+              try {
+                const metaObj = await env.R2_PRIVATE.get(
+                  raceSnapshotKey(raceId, "meta"),
+                );
+                if (metaObj) {
+                  const parsed = JSON.parse(await metaObj.text()) as {
+                    race?: { signalChunks?: SignalChunk[] };
+                  };
+                  const metaChunks = parsed?.race?.signalChunks;
+                  operatorLatestSeq = Array.isArray(metaChunks) &&
+                      metaChunks.length > 0
+                    ? metaChunks[metaChunks.length - 1].seq
+                    : 0;
+                  resolvedFromR2Meta = true;
+                }
+              } catch {
+                // Fall back to D1 if R2 meta.json cannot be read
+              }
+            }
+            if (!resolvedFromR2Meta) {
+              const opBuilt = await getCachedRaceDualChunks(
+                race,
+                storage,
+                "nte0",
+                race.competition === "ideal" ? "operator" : "public",
+              );
+              if (opBuilt.length > 0) {
+                operatorLatestSeq = Math.max(
+                  operatorLatestSeq,
+                  opBuilt[opBuilt.length - 1].seq,
+                );
+              }
+            }
+          }
+        } else if (role === "operator" && race.competition === "ideal") {
           const opBuilt = await getCachedRaceDualChunks(
             race,
             storage,
             "nte0",
-            race.competition === "ideal" ? "operator" : "public",
+            "operator",
           );
           if (opBuilt.length > 0) {
             operatorLatestSeq = Math.max(
@@ -211,7 +256,7 @@ export const handleWorkerFetch = async (
     // Serve per-race snapshots directly from R2 when available (0 D1 reads)
     if (env.R2) {
       const hasSessionCookie = (c: Context): boolean =>
-        Boolean(c.req.header("cookie")?.includes("nanotime_session="));
+        hasSessionCookieHeader(c.req.header("cookie"));
       const isOperatorQuery = (c: Context): boolean => {
         const op = c.req.query("operator");
         return op === "1" || op === "true";
@@ -233,8 +278,12 @@ export const handleWorkerFetch = async (
           return c.json({ error: "Signal chunk not found" }, 404);
         }
         const hit = await serveR2SignalChunk(env.R2, id, name);
+        if (hit) return hit;
+        if (hasSessionCookie(c) && env.R2_PRIVATE) {
+          return await next();
+        }
         // Do not fall through to full D1 rebuild on R2 miss (prevents unauthenticated DoS)
-        return hit ?? c.json({ error: "Signal chunk not found" }, 404);
+        return c.json({ error: "Signal chunk not found" }, 404);
       });
       root.get("/api/race/:id/raw/emit/:name", async (c, next) => {
         if (isOperatorQuery(c)) {
@@ -247,7 +296,11 @@ export const handleWorkerFetch = async (
           return c.json({ error: "Raw Emit chunk not found" }, 404);
         }
         const hit = await serveR2RawEmitChunk(env.R2, id, name);
-        return hit ?? c.json({ error: "Raw Emit chunk not found" }, 404);
+        if (hit) return hit;
+        if (hasSessionCookie(c) && env.R2_PRIVATE) {
+          return await next();
+        }
+        return c.json({ error: "Raw Emit chunk not found" }, 404);
       });
       root.get("/api/race/:id", async (c, next) => {
         const id = c.req.param("id");
@@ -293,6 +346,7 @@ export const handleWorkerFetch = async (
         env.R2,
         (req) => isAuthorizedPollRequest(req, env),
         notifier,
+        env.R2_PRIVATE,
       ),
     );
 
@@ -301,17 +355,46 @@ export const handleWorkerFetch = async (
   }
 
   if (env.ASSETS) {
-    const assetRes = await env.ASSETS.fetch(request);
-    if (
-      request.method === "GET" &&
-      url.hostname === "nanotime.app"
-    ) {
-      const raceMatch = url.pathname.match(
-        /^\/race\/([a-zA-Z0-9_-]+)(?:\/([a-zA-Z0-9_-]+))?\/?$/,
+    const raceMatch =
+      request.method === "GET" && url.hostname === "nanotime.app"
+        ? url.pathname.match(
+          /^\/race\/([a-zA-Z0-9_-]+)(?:\/([a-zA-Z0-9_-]+))?\/?$/,
+        )
+        : null;
+    if (raceMatch && raceMatch[1] !== "new" && isValidRaceId(raceMatch[1])) {
+      const [, raceId] = raceMatch;
+      const hasSession = hasSessionCookieHeader(
+        request.headers.get("cookie") ?? undefined,
       );
-      if (raceMatch && raceMatch[1] !== "new") {
-        const [, raceId] = raceMatch;
-        const headers = new Headers(assetRes.headers);
+      const HEAD_ERROR = Symbol("head_error");
+      let assetRes: Response;
+      let headResult: unknown | null | typeof HEAD_ERROR = HEAD_ERROR;
+
+      if (hasSession && env.R2?.head) {
+        [assetRes, headResult] = await Promise.all([
+          env.ASSETS.fetch(request),
+          env.R2.head(raceSnapshotKey(raceId, "meta")).catch(() => HEAD_ERROR),
+        ]);
+      } else {
+        assetRes = await env.ASSETS.fetch(request);
+      }
+
+      const headers = new Headers(assetRes.headers);
+      const existingVary = headers.get("Vary");
+      if (
+        !existingVary ||
+        !existingVary.split(",").some((v) => v.trim().toLowerCase() === "cookie")
+      ) {
+        headers.append("Vary", "Cookie");
+      }
+
+      if (hasSession && headResult === null) {
+        headers.append(
+          "Link",
+          `</api/race/${raceId}>; rel=preload; as=fetch; crossorigin=anonymous`,
+        );
+        headers.set("Cache-Control", "private, no-store");
+      } else {
         const base = `https://r2.nanotime.app/v0/race/${raceId}`;
         const preloads = [
           `<https://r2.nanotime.app>; rel=preconnect; crossorigin`,
@@ -321,14 +404,15 @@ export const handleWorkerFetch = async (
         for (const link of preloads) {
           headers.append("Link", link);
         }
-        return new Response(assetRes.body, {
-          status: assetRes.status,
-          statusText: assetRes.statusText,
-          headers,
-        });
       }
+
+      return new Response(assetRes.body, {
+        status: assetRes.status,
+        statusText: assetRes.statusText,
+        headers,
+      });
     }
-    return assetRes;
+    return await env.ASSETS.fetch(request);
   }
   return new Response("Not Found", { status: 404 });
 };

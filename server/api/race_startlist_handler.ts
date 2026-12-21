@@ -181,6 +181,7 @@ export const createAddRaceAthletesHandler = (
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
   notifier?: RaceLiveNotifier,
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const auth = await authorizeRaceMutation(c, storage, authConfig, true);
@@ -248,10 +249,14 @@ export const createAddRaceAthletesHandler = (
       await storage.saveRaceAthletes(raceId, created);
 
       const racePublic = isRacePublic(race);
-      if (r2 && racePublic) {
-        await publishRaceSnapshots(race, storage, r2, {
+      const targetBucket = racePublic ? r2 : r2Private;
+      if (targetBucket) {
+        await publishRaceSnapshots(race, storage, targetBucket, {
           only: ["meta", "startlist", "times", "live"],
           persistManifest: false,
+          ...(racePublic
+            ? {}
+            : { visibility: "operator" as const, private: true }),
         });
       }
 
@@ -301,6 +306,7 @@ export const createPatchRaceAthleteHandler = (
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
   notifier?: RaceLiveNotifier,
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const auth = await authorizeRaceMutation(c, storage, authConfig, true);
@@ -589,49 +595,64 @@ export const createPatchRaceAthleteHandler = (
         };
         await storage.saveRaceEvent(raceId, tagEvent);
         invalidateDualChunkCache(storage, raceId);
-        if ((r2 || notifier) && isRacePublic(race)) {
-          if (race.competition === "ideal") {
-            const reducedAfter = await reduceRaceStateFromStorage(
-              race,
-              storage,
-              {
-                includeGates: true,
-                includeFinishPhotocells: true,
-                includeLiveEvents: false,
-              },
-            );
-            const pairedAfter = getPairedIdealAthleteIds(race, reducedAfter);
-            const beforeSet = pairedBefore ?? new Set<string>();
-            const pairedChanged =
-              beforeSet.size !== pairedAfter.size ||
-              [...beforeSet].some((id) => !pairedAfter.has(id));
-            if (
-              pairedChanged ||
-              beforeSet.has(athleteId) ||
-              pairedAfter.has(athleteId)
-            ) {
-              rebuildIdealSignalChunks = true;
+        const racePublic = isRacePublic(race);
+        if (racePublic) {
+          if ((r2 || notifier)) {
+            if (race.competition === "ideal") {
+              const reducedAfter = await reduceRaceStateFromStorage(
+                race,
+                storage,
+                {
+                  includeGates: true,
+                  includeFinishPhotocells: true,
+                  includeLiveEvents: false,
+                },
+              );
+              const pairedAfter = getPairedIdealAthleteIds(race, reducedAfter);
+              const beforeSet = pairedBefore ?? new Set<string>();
+              const pairedChanged =
+                beforeSet.size !== pairedAfter.size ||
+                [...beforeSet].some((id) => !pairedAfter.has(id));
+              if (
+                pairedChanged ||
+                beforeSet.has(athleteId) ||
+                pairedAfter.has(athleteId)
+              ) {
+                rebuildIdealSignalChunks = true;
+              }
+            } else if (r2) {
+              appendedTagChunk = await appendLiveSignalChunk(
+                race,
+                { events: [tagEvent] },
+                storage,
+                r2,
+              );
             }
-          } else if (r2) {
-            appendedTagChunk = await appendLiveSignalChunk(
-              race,
-              { events: [tagEvent] },
-              storage,
-              r2,
-            );
           }
+        } else if (r2Private) {
+          appendedTagChunk = await appendLiveSignalChunk(
+            race,
+            { events: [tagEvent] },
+            storage,
+            r2Private,
+            { private: true },
+          );
         }
       }
     }
 
     const racePublic = isRacePublic(race);
+    const targetBucket = racePublic ? r2 : r2Private;
     let publishedSignalChunks: SignalChunk[] | undefined;
-    if (r2 && racePublic) {
-      const snap = await publishRaceSnapshots(race, storage, r2, {
-        only: rebuildIdealSignalChunks
+    if (targetBucket) {
+      const snap = await publishRaceSnapshots(race, storage, targetBucket, {
+        only: racePublic && rebuildIdealSignalChunks
           ? ["signal", "meta", "startlist", "times", "live"]
           : ["meta", "startlist", "times", "live"],
-        persistManifest: rebuildIdealSignalChunks,
+        persistManifest: racePublic && rebuildIdealSignalChunks,
+        ...(racePublic
+          ? {}
+          : { visibility: "operator" as const, private: true }),
       });
       publishedSignalChunks = snap.signalChunks;
     }
@@ -639,7 +660,19 @@ export const createPatchRaceAthleteHandler = (
     if (notifier) {
       const status = getRaceLifecycleStatus(race);
       if (tagEvent) {
-        if (race.competition === "ideal") {
+        if (!racePublic && r2Private) {
+          if (appendedTagChunk) {
+            await safeNotify(notifier, {
+              type: "chunks",
+              raceId,
+              audience: "operator",
+              chunks: [appendedTagChunk],
+              latestSeq: appendedTagChunk.seq,
+              status,
+              public: false,
+            });
+          }
+        } else if (race.competition === "ideal") {
           if (racePublic && rebuildIdealSignalChunks) {
             let pubChunks = publishedSignalChunks ?? [];
             if (!r2) {
@@ -760,6 +793,7 @@ export const createDeleteRaceAthleteHandler = (
   authConfig: AuthConfig = {},
   r2?: R2BucketLike,
   notifier?: RaceLiveNotifier,
+  r2Private?: R2BucketLike,
 ) => {
   return async (c: Context) => {
     const auth = await authorizeRaceMutation(c, storage, authConfig, false);
@@ -777,10 +811,14 @@ export const createDeleteRaceAthleteHandler = (
     }
 
     const racePublic = isRacePublic(race);
-    if (r2 && racePublic) {
-      await publishRaceSnapshots(race, storage, r2, {
+    const targetBucket = racePublic ? r2 : r2Private;
+    if (targetBucket) {
+      await publishRaceSnapshots(race, storage, targetBucket, {
         only: ["startlist", "times", "live"],
         persistManifest: false,
+        ...(racePublic
+          ? {}
+          : { visibility: "operator" as const, private: true }),
       });
     }
 
