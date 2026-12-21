@@ -40,15 +40,20 @@ export const createTimesHandler = (
       storage,
     );
 
-    if (!isRacePublic(race) && !athleteid && r2Private) {
+    const user = await readSessionUser(c, authConfig, storage);
+    const isOperator = await canOperateRace(user, race, storage);
+    if (
+      !isRacePublic(race) &&
+      !athleteid &&
+      r2Private &&
+      (race.competition !== "ideal" || isOperator)
+    ) {
       const hit = await serveR2Snapshot(c, r2Private, raceid, "times", {
         private: true,
       });
       if (hit) return hit;
     }
 
-    const user = await readSessionUser(c, authConfig, storage);
-    const isOperator = await canOperateRace(user, race, storage);
     if (isOperator || !isRacePublic(race)) {
       c.header("Cache-Control", "private, no-store");
       c.header("Vary", "Cookie");

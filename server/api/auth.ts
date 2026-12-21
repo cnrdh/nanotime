@@ -3,7 +3,11 @@ import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
 import type { R2BucketLike } from "../storage/r2_snapshots.ts";
-import type { StorageBackend } from "../storage/types.ts";
+import type {
+  AthleteExternalBinding,
+  StorageBackend,
+} from "../storage/types.ts";
+import { resolveCanonicalGlobalAthlete } from "../timing/athlete_registry.ts";
 import type { Org, Race } from "../types.ts";
 
 export type AuthRole = "admin" | "operator" | "viewer";
@@ -24,6 +28,8 @@ export interface AuthUser {
   canPoll: boolean;
   canCreateRace: boolean;
   orgs: AuthOrgSummary[];
+  claimedAthleteUlids?: string[];
+  unreadNotificationsCount?: number;
 }
 
 export interface AuthConfig {
@@ -34,6 +40,8 @@ export interface AuthConfig {
   redirectUri?: string;
   /** Comma-separated list of admin emails (full access + polling). */
   adminEmails?: string;
+  /** Comma-separated list of superuser emails (merged with adminEmails for admin role). */
+  superuserEmails?: string;
   /** Comma-separated list of operator emails (allowed to poll & manage race ops). */
   operatorEmails?: string;
   /** Optional shared bearer secret for automated/cron Emit polling. */
@@ -247,7 +255,12 @@ const parseEmailSet = (raw?: string): Set<string> =>
 
 export const resolveRole = (email: string, config: AuthConfig): AuthRole => {
   const normalized = email.trim().toLowerCase();
-  if (parseEmailSet(config.adminEmails).has(normalized)) return "admin";
+  if (
+    parseEmailSet(config.adminEmails).has(normalized) ||
+    parseEmailSet(config.superuserEmails).has(normalized)
+  ) {
+    return "admin";
+  }
   if (parseEmailSet(config.operatorEmails).has(normalized)) return "operator";
   return "viewer";
 };
@@ -306,11 +319,86 @@ export const canOperateRace = async (
   return false;
 };
 
+export const matchesGoogleIdentity = (
+  binding: Pick<AthleteExternalBinding, "provider" | "externalId">,
+  user: Pick<AuthUser, "sub" | "email">,
+): boolean => {
+  if (binding.provider !== "google") return false;
+  if (user.sub && binding.externalId === user.sub) return true;
+  const userEmail = user.email.trim().toLowerCase();
+  return Boolean(userEmail && binding.externalId.trim().toLowerCase() === userEmail);
+};
+
+export const hasApprovedAthleteAccess = async (
+  user: Pick<AuthUser, "sub" | "email"> | null | undefined,
+  race: Pick<Race, "id"> | null | undefined,
+  storage?: StorageBackend,
+): Promise<boolean> => {
+  if (!user || !race || !storage) return false;
+  const approvedBindings = await storage.listExternalBindings({
+    provider: "google",
+    status: "approved",
+  });
+  const matching = approvedBindings.filter((b) => matchesGoogleIdentity(b, user));
+  if (matching.length === 0) return false;
+
+  const approvedUlids = new Set<string>();
+  for (const b of matching) {
+    const canonical = await resolveCanonicalGlobalAthlete(storage, b.athleteUlid);
+    approvedUlids.add(canonical ? canonical.ulid : b.athleteUlid);
+  }
+
+  const links = await storage.listAthleteRaceLinksByRace(race.id);
+  for (const link of links) {
+    if (approvedUlids.has(link.athleteUlid)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+export const canViewRace = async (
+  user: Pick<AuthUser, "sub" | "email" | "role"> | null | undefined,
+  race: Pick<Race, "id" | "public" | "orgs"> | null | undefined,
+  storage?: StorageBackend,
+): Promise<boolean> => {
+  if (!race) return false;
+  if (isRacePublic(race)) return true;
+  if (!user) return false;
+  if (await canOperateRace(user, race, storage)) return true;
+  return await hasApprovedAthleteAccess(user, race, storage);
+};
+
+export const canOperateAthlete = async (
+  user: Pick<AuthUser, "email" | "role"> | null | undefined,
+  athleteUlid: string,
+  storage: StorageBackend,
+): Promise<boolean> => {
+  if (!user) return false;
+  if (user.role === "admin") return true;
+  if (user.role !== "operator") return false;
+  const canonical = await resolveCanonicalGlobalAthlete(storage, athleteUlid);
+  if (!canonical) return false;
+  const links = await storage.listAthleteRaceLinksByUlid(canonical.ulid);
+  if (links.length === 0) return false;
+  const seenRaceIds = new Set<string>();
+  for (const link of links) {
+    if (seenRaceIds.has(link.raceId)) continue;
+    seenRaceIds.add(link.raceId);
+    const race = await storage.getRace(link.raceId);
+    if (race && (await canOperateRace(user, race, storage))) {
+      return true;
+    }
+  }
+  return false;
+};
+
 /**
  * Ensures the caller is allowed to view `race`. Public races (`public !== false`)
  * are always visible; offline races (`public === false`) are visible only to
- * admins and org operators for the race (returns 404 to everyone else so
- * existence is not leaked).
+ * admins, org operators for the race, or athletes with an approved Google claim
+ * linked to a starter in the race (returns 404 to everyone else so existence
+ * is not leaked).
  */
 export const assertCanViewRace = async (
   c: Context,
@@ -323,7 +411,7 @@ export const assertCanViewRace = async (
   }
   if (isRacePublic(race)) return race;
   const user = await readSessionUser(c, authConfig, storage);
-  if (!(await canOperateRace(user, race, storage))) {
+  if (!(await canViewRace(user, race, storage))) {
     throw new HTTPException(404, { message: "Race not found" });
   }
   c.header("Cache-Control", "private, no-store");
@@ -607,11 +695,74 @@ export const createAuthRoutes = (
   );
 
   app.get("/me", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    c.header("Vary", "Cookie");
     const user = await readSessionUser(c, config, storage);
+    if (!user) {
+      return c.json({
+        authenticated: false,
+        configured: isConfigured,
+        user: null,
+      });
+    }
+
+    let claimedAthleteUlids: string[] | undefined;
+    let unreadNotificationsCount: number | undefined;
+
+    if (storage) {
+      const approvedGoogle = await storage.listExternalBindings({
+        provider: "google",
+        status: "approved",
+      });
+      const matching = approvedGoogle.filter((b) =>
+        matchesGoogleIdentity(b, user)
+      );
+      const ulids = new Set<string>();
+      for (const b of matching) {
+        const canonical = await resolveCanonicalGlobalAthlete(
+          storage,
+          b.athleteUlid,
+        );
+        ulids.add(canonical ? canonical.ulid : b.athleteUlid);
+      }
+      claimedAthleteUlids = [...ulids];
+
+      if (user.role === "admin") {
+        const userEmail = user.email.trim().toLowerCase();
+        const notifications = await storage.listNotifications({
+          audienceRole: "admin",
+          limit: 200,
+        });
+        let unread = 0;
+        for (const n of notifications) {
+          const isDismissed = n.dismissedBy.some(
+            (e) => e.trim().toLowerCase() === userEmail,
+          );
+          if (isDismissed) continue;
+          const isRead = n.readBy.some(
+            (e) => e.trim().toLowerCase() === userEmail,
+          );
+          if (!isRead) unread++;
+        }
+        unreadNotificationsCount = unread;
+      }
+    }
+
+    const enrichedUser: AuthUser = {
+      ...user,
+      ...(claimedAthleteUlids !== undefined ? { claimedAthleteUlids } : {}),
+      ...(unreadNotificationsCount !== undefined
+        ? { unreadNotificationsCount }
+        : {}),
+    };
+
     return c.json({
-      authenticated: Boolean(user),
+      authenticated: true,
       configured: isConfigured,
-      user,
+      user: enrichedUser,
+      ...(unreadNotificationsCount !== undefined
+        ? { unreadNotificationsCount }
+        : {}),
     });
   });
 

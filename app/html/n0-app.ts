@@ -92,6 +92,7 @@ export class N0App extends LitElement {
       this.lang = next;
     });
     this.addEventListener("t0-auth-logout", this.handleLogout);
+    this.addEventListener("t0-auth-refresh", this.handleAuthRefresh);
     this.addEventListener("t0-navigate", this.handleNavigate);
     this.addEventListener("click", this.handleInject);
     globalThis.addEventListener("popstate", this.handlePopState);
@@ -100,6 +101,8 @@ export class N0App extends LitElement {
     globalThis.addEventListener("vite:preloadError", this.handlePreloadError);
     if (
       initialMatch?.element === "t0-account" ||
+      initialMatch?.element === "t0-signup" ||
+      initialMatch?.element === "t0-athletes" ||
       initialMatch?.element === "t0-race-new" ||
       (initialMatch?.element === "t0-race" &&
         (initialMatch.params.tab === "setup" ||
@@ -119,6 +122,7 @@ export class N0App extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.removeEventListener("t0-auth-logout", this.handleLogout);
+    this.removeEventListener("t0-auth-refresh", this.handleAuthRefresh);
     this.removeEventListener("t0-navigate", this.handleNavigate);
     this.removeEventListener("click", this.handleInject);
     globalThis.removeEventListener("popstate", this.handlePopState);
@@ -162,13 +166,30 @@ export class N0App extends LitElement {
           return;
         }
         const data = await res.json();
+        const unreadNotificationsCount =
+          typeof data.unreadNotificationsCount === "number"
+            ? data.unreadNotificationsCount
+            : typeof data.user?.unreadNotificationsCount === "number"
+            ? data.user.unreadNotificationsCount
+            : undefined;
+        const user = data.user
+          ? {
+            ...data.user,
+            ...(unreadNotificationsCount !== undefined
+              ? { unreadNotificationsCount }
+              : {}),
+          }
+          : null;
         this.context = {
           ...this.context,
           auth: {
             loaded: true,
             authenticated: Boolean(data.authenticated),
             configured: Boolean(data.configured),
-            user: data.user ?? null,
+            user,
+            ...(unreadNotificationsCount !== undefined
+              ? { unreadNotificationsCount }
+              : {}),
           },
         };
       } catch {
@@ -187,6 +208,10 @@ export class N0App extends LitElement {
     })();
     return this.#authLoadPromise;
   }
+
+  handleAuthRefresh = () => {
+    void this.#loadAuth();
+  };
 
   handleLogout = async () => {
     try {
@@ -276,6 +301,8 @@ export class N0App extends LitElement {
     if (
       !this.context.auth?.loaded &&
       (match?.element === "t0-account" ||
+        match?.element === "t0-signup" ||
+        match?.element === "t0-athletes" ||
         match?.element === "t0-race-new" ||
         (match?.element === "t0-race" && match.params.tab === "setup"))
     ) {

@@ -9,8 +9,10 @@ import { withNormalizedRaceClassification } from "../types.ts";
 import {
   assertCanViewRace,
   type AuthConfig,
+  canOperateRace,
   isRacePublic,
   publicOrg,
+  readSessionUser,
 } from "./auth.ts";
 
 export const createRaceGetHandler = (
@@ -27,10 +29,18 @@ export const createRaceGetHandler = (
       storage,
     );
     if (!isRacePublic(race) && r2Private) {
-      const hit = await serveR2Snapshot(c, r2Private, id, "meta", {
-        private: true,
-      });
-      if (hit) return hit;
+      const allowPrivateR2Meta = race.competition !== "ideal" ||
+        await canOperateRace(
+          await readSessionUser(c, authConfig, storage),
+          race,
+          storage,
+        );
+      if (allowPrivateR2Meta) {
+        const hit = await serveR2Snapshot(c, r2Private, id, "meta", {
+          private: true,
+        });
+        if (hit) return hit;
+      }
     }
     return c.json({
       race: withNormalizedRaceClassification(race),

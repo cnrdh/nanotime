@@ -31,6 +31,7 @@ const api = createNanotimeApi(storage, bus, {
   authSecret: env.NANOTIME_AUTH_SECRET,
   redirectUri: env.NANOTIME_AUTH_REDIRECT_URI,
   adminEmails: env.NANOTIME_ADMIN_EMAILS,
+  superuserEmails: env.NANOTIME_SUPERUSER_EMAILS,
   operatorEmails: env.NANOTIME_OPERATOR_EMAILS,
 });
 const root = new Hono();

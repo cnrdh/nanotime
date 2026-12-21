@@ -43,9 +43,12 @@ export const createLiveSnapshotHandler = (
     const operatorParam = c.req.query("operator");
     const isDebug = debugParam === "1" || debugParam === "true";
     const isOperatorQuery = operatorParam === "1" || operatorParam === "true";
-    if (isDebug || isOperatorQuery) {
+    const racePublic = isRacePublic(race);
+    let isOperator = false;
+    if (isDebug || isOperatorQuery || (!racePublic && race.competition === "ideal")) {
       const user = await readSessionUser(c, authConfig, storage);
-      if (!user || !(await canOperateRace(user, race, storage))) {
+      isOperator = await canOperateRace(user, race, storage);
+      if ((isDebug || isOperatorQuery) && !isOperator) {
         throw new HTTPException(user ? 403 : 401, {
           message: user
             ? "Operator role required"
@@ -53,8 +56,12 @@ export const createLiveSnapshotHandler = (
         });
       }
     }
-    const racePublic = isRacePublic(race);
-    if (!racePublic && !isDebug && r2Private) {
+    if (
+      !racePublic &&
+      !isDebug &&
+      r2Private &&
+      (race.competition !== "ideal" || isOperator)
+    ) {
       const hit = await serveR2Snapshot(c, r2Private, id, "live", {
         private: true,
       });
@@ -65,7 +72,7 @@ export const createLiveSnapshotHandler = (
       ? "private, no-store"
       : "public, max-age=1, stale-while-revalidate=5";
     const events = await listLivePassEventsFromStorage(race, storage, {
-      includeUnpaired: isDebug || !racePublic,
+      includeUnpaired: isDebug || (!racePublic && isOperator),
     });
     const lastId = events.length > 0 ? events[events.length - 1].eventId : "0";
     const etag = `"live-${events.length}-${lastId}"`;

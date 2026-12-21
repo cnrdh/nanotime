@@ -233,10 +233,21 @@ export const createSignalChunksHandler = (
 
     const status = getRaceLifecycleStatus(race);
     const racePublic = isRacePublic(race);
+    const isOperator = isOperatorQuery ||
+      (!racePublic && race.competition === "ideal"
+        ? await canOperateRace(
+          await readSessionUser(c, authConfig, storage),
+          race,
+          storage,
+        )
+        : false);
     const visibility: "public" | "operator" =
-      (isOperatorQuery || !racePublic) && race.competition === "ideal"
+      (isOperatorQuery || (!racePublic && isOperator)) &&
+        race.competition === "ideal"
         ? "operator"
         : "public";
+    const canUsePrivateR2 = !racePublic && Boolean(r2Private) &&
+      (race.competition !== "ideal" || isOperator);
 
     let chunks;
     if (racePublic && visibility === "operator") {
@@ -245,6 +256,23 @@ export const createSignalChunksHandler = (
         storage,
         "nte0",
         "operator",
+      );
+      chunks = built
+        .filter((b) => b.seq > afterSeq)
+        .map((b) => ({
+          seq: b.seq,
+          name: b.signalName,
+          lines: b.lines,
+          ...(b.fromNs ? { fromNs: b.fromNs } : {}),
+          ...(b.untilNs ? { untilNs: b.untilNs } : {}),
+          ...(b.rawName ? { raw: b.rawName } : {}),
+        }));
+    } else if (!racePublic && race.competition === "ideal" && !isOperator) {
+      const built = await getCachedRaceDualChunks(
+        race,
+        storage,
+        "nte0",
+        "public",
       );
       chunks = built
         .filter((b) => b.seq > afterSeq)
@@ -269,7 +297,7 @@ export const createSignalChunksHandler = (
           : await storage.listRaceSignalChunks(raceId, 0);
         if (allStored.length === 0) {
           let resolvedFromR2Meta = false;
-          if (!racePublic && r2Private) {
+          if (canUsePrivateR2 && r2Private) {
             try {
               const metaObj = await r2Private.get(
                 raceSnapshotKey(raceId, "meta"),
@@ -360,15 +388,24 @@ export const createSignalChunkNdjsonHandler = (
 
     const racePublic = isRacePublic(race);
     const isOperatorQuery = isOperatorQueryRequested(c);
-    if (!racePublic || isOperatorQuery) {
+    if (isOperatorQuery) {
       await requireOperatorAccess(c, race, authConfig, storage);
     }
 
+    const isOperator = isOperatorQuery ||
+      (!racePublic && race.competition === "ideal"
+        ? await canOperateRace(
+          await readSessionUser(c, authConfig, storage),
+          race,
+          storage,
+        )
+        : false);
     const visibility: "public" | "operator" =
-      (isOperatorQuery || !racePublic) && race.competition === "ideal"
+      (isOperatorQuery || (!racePublic && isOperator)) &&
+        race.competition === "ideal"
         ? "operator"
         : "public";
-    if (!racePublic && r2Private) {
+    if (!racePublic && r2Private && (race.competition !== "ideal" || isOperator)) {
       const r2Hit = await serveR2SignalChunk(r2Private, raceId, name, {
         private: true,
       });
@@ -383,7 +420,10 @@ export const createSignalChunkNdjsonHandler = (
         return new Response(r2Hit.body, { status: r2Hit.status, headers });
       }
     }
-    const shouldCheckStored = visibility === "public" || !racePublic;
+    const shouldCheckStored =
+      racePublic
+        ? visibility === "public"
+        : race.competition !== "ideal" || isOperator;
     const storedChunks = shouldCheckStored
       ? await storage.listRaceSignalChunks(raceId, 0)
       : [];
@@ -462,15 +502,24 @@ export const createRawEmitChunkTextHandler = (
 
     const racePublic = isRacePublic(race);
     const isOperatorQuery = isOperatorQueryRequested(c);
-    if (!racePublic || isOperatorQuery) {
+    if (isOperatorQuery) {
       await requireOperatorAccess(c, race, authConfig, storage);
     }
 
+    const isOperator = isOperatorQuery ||
+      (!racePublic && race.competition === "ideal"
+        ? await canOperateRace(
+          await readSessionUser(c, authConfig, storage),
+          race,
+          storage,
+        )
+        : false);
     const visibility: "public" | "operator" =
-      (isOperatorQuery || !racePublic) && race.competition === "ideal"
+      (isOperatorQuery || (!racePublic && isOperator)) &&
+        race.competition === "ideal"
         ? "operator"
         : "public";
-    if (!racePublic && r2Private) {
+    if (!racePublic && r2Private && (race.competition !== "ideal" || isOperator)) {
       const r2Hit = await serveR2RawEmitChunk(r2Private, raceId, name, {
         private: true,
       });
@@ -485,7 +534,10 @@ export const createRawEmitChunkTextHandler = (
         return new Response(r2Hit.body, { status: r2Hit.status, headers });
       }
     }
-    const shouldCheckStored = visibility === "public" || !racePublic;
+    const shouldCheckStored =
+      racePublic
+        ? visibility === "public"
+        : race.competition !== "ideal" || isOperator;
     const storedChunks = shouldCheckStored
       ? await storage.listRaceSignalChunks(raceId, 0)
       : [];

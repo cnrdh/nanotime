@@ -17,12 +17,14 @@ import {
   FetchEqMetadataClient,
   ingestEqMetadata,
 } from "../ingest/eq/metadata_ingest.ts";
+import { isRacePublic } from "../api/auth.ts";
 import {
   publishRaceSnapshots,
   type R2BucketLike,
 } from "../storage/r2_snapshots.ts";
 import { SqliteStorage } from "../storage/sqlite.ts";
-import type { StorageBackend } from "../storage/types.ts";
+import type { GlobalAthlete, StorageBackend } from "../storage/types.ts";
+import { syncRaceToRegistry } from "../timing/athlete_registry.ts";
 import {
   emitTimerSerials,
   processIncidentsIntoSignals,
@@ -389,14 +391,28 @@ const buildSingleRaceD1SyncSql = async (
   signalChunks?: SignalChunk[],
 ): Promise<string> => {
   const rid = sqlString(race.id);
-  const [athletes, tagSignals, gateSignals, results, events] = await Promise
+  const [athletes, tagSignals, gateSignals, results, events, raceLinks] = await Promise
     .all([
       storage.listRaceAthletes(race.id),
       storage.listRaceTagSignals(race.id),
       storage.listRaceGateSignals(race.id),
       storage.listRaceResults(race.id),
       storage.listRaceEvents(race.id),
+      storage.listAthleteRaceLinksByRace(race.id),
     ]);
+
+  const referencedAthletes = new Map<string, GlobalAthlete>();
+  for (const link of raceLinks) {
+    let curUlid: string | undefined = link.athleteUlid;
+    let depth = 0;
+    while (curUlid && !referencedAthletes.has(curUlid) && depth < 8) {
+      const ga = await storage.getGlobalAthlete(curUlid);
+      if (!ga) break;
+      referencedAthletes.set(ga.ulid, ga);
+      curUlid = ga.mergedIntoUlid;
+      depth++;
+    }
+  }
 
   const stmts: string[] = [
     `INSERT INTO races (id, data) VALUES (${rid}, ${sqlString(serializeRaceForDb(race))}) ON CONFLICT(id) DO UPDATE SET data = excluded.data;`,
@@ -475,6 +491,37 @@ const buildSingleRaceD1SyncSql = async (
         });`,
       );
     }
+  }
+
+  for (const ga of referencedAthletes.values()) {
+    stmts.push(
+      `INSERT INTO global_athletes (ulid, canonical_name, gn, fn, normalized_name, birth_year, gender, club, country, merged_into_ulid, created_at, updated_at) VALUES (${
+        sqlString(ga.ulid)
+      }, ${sqlString(ga.canonicalName)}, ${sqlString(ga.gn)}, ${
+        sqlString(ga.fn)
+      }, ${sqlString(ga.normalizedName)}, ${
+        ga.birthYear !== undefined ? Number(ga.birthYear) : "NULL"
+      }, ${sqlNullableString(ga.gender)}, ${sqlNullableString(ga.club)}, ${
+        sqlNullableString(ga.country)
+      }, ${sqlNullableString(ga.mergedIntoUlid)}, ${
+        sqlString(ga.createdAt)
+      }, ${sqlString(ga.updatedAt)}) ON CONFLICT(ulid) DO UPDATE SET canonical_name = excluded.canonical_name, gn = excluded.gn, fn = excluded.fn, normalized_name = excluded.normalized_name, birth_year = COALESCE(global_athletes.birth_year, excluded.birth_year), gender = COALESCE(global_athletes.gender, excluded.gender), club = COALESCE(global_athletes.club, excluded.club), country = COALESCE(global_athletes.country, excluded.country), merged_into_ulid = COALESCE(global_athletes.merged_into_ulid, excluded.merged_into_ulid), updated_at = excluded.updated_at;`,
+    );
+  }
+
+  stmts.push(`DELETE FROM athlete_race_links WHERE race_id = ${rid};`);
+  for (const l of raceLinks) {
+    stmts.push(
+      `INSERT INTO athlete_race_links (race_id, local_athlete_id, athlete_ulid, source, match_confidence, gn, fn, club, birth_year, gender, country, tags_json, created_at, updated_at) VALUES (${rid}, ${
+        sqlString(l.localAthleteId)
+      }, ${sqlString(l.athleteUlid)}, ${sqlString(l.source)}, ${
+        sqlString(l.matchConfidence)
+      }, ${sqlString(l.gn)}, ${sqlString(l.fn)}, ${sqlNullableString(l.club)}, ${
+        l.birthYear !== undefined ? Number(l.birthYear) : "NULL"
+      }, ${sqlNullableString(l.gender)}, ${sqlNullableString(l.country)}, ${
+        sqlNullableString(l.tags !== undefined ? JSON.stringify(l.tags) : null)
+      }, ${sqlString(l.createdAt)}, ${sqlString(l.updatedAt)});`,
+    );
   }
 
   return stmts.join("\n");
@@ -571,6 +618,9 @@ export const runImportEqCli = async (
         flagsApplied++;
       }
     }
+
+    const latestStarters = await storage.listRaceAthletes(race.id);
+    await syncRaceToRegistry(race, latestStarters, storage);
 
     // 4. Resolve Emit station serials & optionally poll Emit once (unless --no-emit or upcoming race)
     const serials = [...emitTimerSerials(race)];
@@ -674,14 +724,16 @@ export const runImportEqCli = async (
             tmpDir,
           });
         const freshRace = (await storage.getRace(race.id)) ?? race;
-        const pub = await publishRaceSnapshots(freshRace, storage, bucket, {
-          persistManifest: true,
-        });
-        r2ObjectsWritten = pub.written.length;
+        const pub = isRacePublic(freshRace)
+          ? await publishRaceSnapshots(freshRace, storage, bucket, {
+            persistManifest: true,
+          })
+          : null;
+        r2ObjectsWritten = pub?.written.length ?? 0;
         const sql = await buildSingleRaceD1SyncSql(
           (await storage.getRace(race.id)) ?? freshRace,
           storage,
-          pub.signalChunks,
+          pub?.signalChunks,
         );
         const runD1 = deps?.execRemoteD1 ?? execRemoteD1;
         runD1(config.d1, sql);

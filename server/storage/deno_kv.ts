@@ -1,3 +1,4 @@
+import { foldDiacritics } from "../helpers/athlete_similarity.ts";
 import { parseEmitText } from "../ingest/emit/parse.ts";
 import type { EmitIncident } from "../ingest/emit/types.ts";
 import type { GateSignal, TimeSignal } from "../kv/time_signal.ts";
@@ -10,7 +11,12 @@ import {
 } from "../timing/signal_event.ts";
 import type { Org, Race, SignalChunk, Starter } from "../types.ts";
 import type {
+  AppNotification,
+  AthleteExternalBinding,
+  AthleteRaceLink,
   EmitIncidentRecord,
+  ExternalBindingStatus,
+  GlobalAthlete,
   IdealResultSummary,
   IdealRunDetail,
   PollCheckpoint,
@@ -29,6 +35,10 @@ const k0_gate = "gate";
 const k0_poll_checkpoint = "poll_checkpoint";
 const k0_race_result = "race_result";
 const k0_race_signal_seq = "race_signal_seq";
+const k0_global_athlete = "global_athlete";
+const k0_athlete_race_link = "athlete_race_link";
+const k0_athlete_binding = "athlete_binding";
+const k0_app_notification = "app_notification";
 
 const bigintReplacer = (_key: string, value: unknown): unknown => {
   if (typeof value === "bigint") {
@@ -317,6 +327,134 @@ const toSeqKey = (seq: bigint): number | bigint => {
   return seq;
 };
 
+const bindingStatusRank = (status: ExternalBindingStatus): number => {
+  switch (status) {
+    case "approved":
+      return 3;
+    case "pending":
+      return 2;
+    case "rejected":
+      return 1;
+    default:
+      return 0;
+  }
+};
+
+const normalizeGlobalAthlete = (raw: GlobalAthlete): GlobalAthlete => {
+  const out: GlobalAthlete = {
+    ulid: String(raw.ulid),
+    canonicalName: String(raw.canonicalName),
+    gn: String(raw.gn),
+    fn: String(raw.fn),
+    normalizedName: String(raw.normalizedName),
+    createdAt: String(raw.createdAt),
+    updatedAt: String(raw.updatedAt),
+  };
+  if (raw.birthYear !== undefined && raw.birthYear !== null) {
+    out.birthYear = Number(raw.birthYear);
+  }
+  if (raw.gender !== undefined && raw.gender !== null) {
+    out.gender = String(raw.gender);
+  }
+  if (raw.club !== undefined && raw.club !== null) out.club = String(raw.club);
+  if (raw.country !== undefined && raw.country !== null) {
+    out.country = String(raw.country);
+  }
+  if (raw.mergedIntoUlid !== undefined && raw.mergedIntoUlid !== null) {
+    out.mergedIntoUlid = String(raw.mergedIntoUlid);
+  }
+  return out;
+};
+
+const normalizeAthleteRaceLink = (raw: AthleteRaceLink): AthleteRaceLink => {
+  const out: AthleteRaceLink = {
+    raceId: String(raw.raceId),
+    localAthleteId: String(raw.localAthleteId),
+    athleteUlid: String(raw.athleteUlid),
+    source: String(raw.source),
+    matchConfidence: String(raw.matchConfidence),
+    gn: String(raw.gn),
+    fn: String(raw.fn),
+    createdAt: String(raw.createdAt),
+    updatedAt: String(raw.updatedAt),
+  };
+  if (raw.club !== undefined && raw.club !== null) out.club = String(raw.club);
+  if (raw.birthYear !== undefined && raw.birthYear !== null) {
+    out.birthYear = Number(raw.birthYear);
+  }
+  if (raw.gender !== undefined && raw.gender !== null) {
+    out.gender = String(raw.gender);
+  }
+  if (raw.country !== undefined && raw.country !== null) {
+    out.country = String(raw.country);
+  }
+  if (Array.isArray(raw.tags)) out.tags = raw.tags.map(String);
+  return out;
+};
+
+const normalizeExternalBinding = (
+  raw: AthleteExternalBinding,
+): AthleteExternalBinding => {
+  const out: AthleteExternalBinding = {
+    id: String(raw.id),
+    athleteUlid: String(raw.athleteUlid),
+    provider: String(raw.provider),
+    externalId: String(raw.externalId),
+    status: raw.status,
+    createdAt: String(raw.createdAt),
+    updatedAt: String(raw.updatedAt),
+  };
+  if (raw.externalLabel !== undefined && raw.externalLabel !== null) {
+    out.externalLabel = String(raw.externalLabel);
+  }
+  if (raw.submittedByUserId !== undefined && raw.submittedByUserId !== null) {
+    out.submittedByUserId = String(raw.submittedByUserId);
+  }
+  if (raw.submittedByEmail !== undefined && raw.submittedByEmail !== null) {
+    out.submittedByEmail = String(raw.submittedByEmail);
+  }
+  if (raw.submittedByName !== undefined && raw.submittedByName !== null) {
+    out.submittedByName = String(raw.submittedByName);
+  }
+  if (raw.note !== undefined && raw.note !== null) out.note = String(raw.note);
+  if (raw.reviewedByEmail !== undefined && raw.reviewedByEmail !== null) {
+    out.reviewedByEmail = String(raw.reviewedByEmail);
+  }
+  if (raw.reviewedAt !== undefined && raw.reviewedAt !== null) {
+    out.reviewedAt = String(raw.reviewedAt);
+  }
+  return out;
+};
+
+const normalizeNotification = (raw: AppNotification): AppNotification => {
+  const out: AppNotification = {
+    id: String(raw.id),
+    audienceRole: String(raw.audienceRole),
+    eventType: raw.eventType,
+    actorEmail: String(raw.actorEmail),
+    athleteUlid: String(raw.athleteUlid),
+    messageData: cloneWithBigInt(raw.messageData ?? {}),
+    readBy: Array.isArray(raw.readBy) ? raw.readBy.map(String) : [],
+    dismissedBy: Array.isArray(raw.dismissedBy)
+      ? raw.dismissedBy.map(String)
+      : [],
+    createdAt: String(raw.createdAt),
+  };
+  if (raw.actorName !== undefined && raw.actorName !== null) {
+    out.actorName = String(raw.actorName);
+  }
+  if (raw.bindingId !== undefined && raw.bindingId !== null) {
+    out.bindingId = String(raw.bindingId);
+  }
+  if (raw.provider !== undefined && raw.provider !== null) {
+    out.provider = String(raw.provider);
+  }
+  if (raw.externalId !== undefined && raw.externalId !== null) {
+    out.externalId = String(raw.externalId);
+  }
+  return out;
+};
+
 export class DenoKvStorage implements StorageBackend {
   #kv: Deno.Kv;
   #ownsKv: boolean;
@@ -382,6 +520,13 @@ export class DenoKvStorage implements StorageBackend {
     const existing = await this.getRace(raceId);
     if (!existing) return null;
     await this.#kv.delete([k0_race, raceId]);
+    for await (
+      const entry of this.#kv.list({
+        prefix: [k0_athlete_race_link, raceId],
+      })
+    ) {
+      await this.#kv.delete(entry.key);
+    }
     return existing;
   }
 
@@ -745,6 +890,395 @@ export class DenoKvStorage implements StorageBackend {
       if (entry.value) out.push(parseTimeSignal(entry.value));
     }
     out.sort(compareSignalEvents);
+    return out;
+  }
+
+  async getGlobalAthlete(ulid: string): Promise<GlobalAthlete | null> {
+    const entry = await this.#kv.get<GlobalAthlete>([k0_global_athlete, ulid]);
+    return entry.value ? normalizeGlobalAthlete(entry.value) : null;
+  }
+
+  async saveGlobalAthlete(athlete: GlobalAthlete): Promise<void> {
+    await this.#kv.set(
+      [k0_global_athlete, athlete.ulid],
+      normalizeGlobalAthlete(athlete),
+    );
+  }
+
+  async saveGlobalAthletes(athletes: GlobalAthlete[]): Promise<void> {
+    if (athletes.length === 0) return;
+    const CHUNK = 200;
+    for (let i = 0; i < athletes.length; i += CHUNK) {
+      const batch = athletes.slice(i, i + CHUNK);
+      const atomic = this.#kv.atomic();
+      for (const athlete of batch) {
+        atomic.set(
+          [k0_global_athlete, athlete.ulid],
+          normalizeGlobalAthlete(athlete),
+        );
+      }
+      const res = await atomic.commit();
+      if (!res.ok) {
+        throw new Error("Failed atomic batch saveGlobalAthletes");
+      }
+    }
+  }
+
+  async listGlobalAthletes(opts?: {
+    query?: string;
+    includeMerged?: boolean;
+  }): Promise<GlobalAthlete[]> {
+    const includeMerged = opts?.includeMerged === true;
+    const rawQ = opts?.query?.trim().toLowerCase() ?? "";
+    const foldedQ = rawQ ? foldDiacritics(rawQ) : "";
+    const out: GlobalAthlete[] = [];
+    for await (
+      const entry of this.#kv.list<GlobalAthlete>({
+        prefix: [k0_global_athlete],
+      })
+    ) {
+      if (!entry.value) continue;
+      const a = normalizeGlobalAthlete(entry.value);
+      if (!includeMerged && a.mergedIntoUlid) continue;
+      if (rawQ) {
+        const hay = `${a.canonicalName}\n${a.normalizedName}\n${a.ulid}\n${a.club ?? ""}\n${a.country ?? ""}`.toLowerCase();
+        const hayFolded = foldDiacritics(hay);
+        if (!hay.includes(rawQ) && !hayFolded.includes(foldedQ)) continue;
+      }
+      out.push(a);
+    }
+    out.sort((a, b) =>
+      a.canonicalName.localeCompare(b.canonicalName) ||
+      a.ulid.localeCompare(b.ulid)
+    );
+    return out;
+  }
+
+  async findGlobalAthletesByNormalizedName(
+    normalizedName: string,
+  ): Promise<GlobalAthlete[]> {
+    const out: GlobalAthlete[] = [];
+    for await (
+      const entry of this.#kv.list<GlobalAthlete>({
+        prefix: [k0_global_athlete],
+      })
+    ) {
+      if (!entry.value) continue;
+      const a = normalizeGlobalAthlete(entry.value);
+      if (a.mergedIntoUlid) continue;
+      if (a.normalizedName === normalizedName) out.push(a);
+    }
+    out.sort((a, b) => a.ulid.localeCompare(b.ulid));
+    return out;
+  }
+
+  async getAthleteRaceLink(
+    raceId: string,
+    localAthleteId: string,
+  ): Promise<AthleteRaceLink | null> {
+    const entry = await this.#kv.get<AthleteRaceLink>([
+      k0_athlete_race_link,
+      raceId,
+      localAthleteId,
+    ]);
+    return entry.value ? normalizeAthleteRaceLink(entry.value) : null;
+  }
+
+  async saveAthleteRaceLink(link: AthleteRaceLink): Promise<void> {
+    await this.#kv.set(
+      [k0_athlete_race_link, link.raceId, link.localAthleteId],
+      normalizeAthleteRaceLink(link),
+    );
+  }
+
+  async saveAthleteRaceLinks(links: AthleteRaceLink[]): Promise<void> {
+    if (links.length === 0) return;
+    const CHUNK = 200;
+    for (let i = 0; i < links.length; i += CHUNK) {
+      const batch = links.slice(i, i + CHUNK);
+      const atomic = this.#kv.atomic();
+      for (const link of batch) {
+        atomic.set(
+          [k0_athlete_race_link, link.raceId, link.localAthleteId],
+          normalizeAthleteRaceLink(link),
+        );
+      }
+      const res = await atomic.commit();
+      if (!res.ok) {
+        throw new Error("Failed atomic batch saveAthleteRaceLinks");
+      }
+    }
+  }
+
+  async deleteAthleteRaceLink(
+    raceId: string,
+    localAthleteId: string,
+  ): Promise<boolean> {
+    const key: Deno.KvKey = [k0_athlete_race_link, raceId, localAthleteId];
+    const existing = await this.#kv.get<AthleteRaceLink>(key);
+    if (!existing.value) return false;
+    await this.#kv.delete(key);
+    return true;
+  }
+
+  async listAthleteRaceLinksByRace(raceId: string): Promise<AthleteRaceLink[]> {
+    const out: AthleteRaceLink[] = [];
+    for await (
+      const entry of this.#kv.list<AthleteRaceLink>({
+        prefix: [k0_athlete_race_link, raceId],
+      })
+    ) {
+      if (entry.value) out.push(normalizeAthleteRaceLink(entry.value));
+    }
+    out.sort((a, b) => a.localAthleteId.localeCompare(b.localAthleteId));
+    return out;
+  }
+
+  async listAthleteRaceLinksByUlid(
+    athleteUlid: string,
+  ): Promise<AthleteRaceLink[]> {
+    const out: AthleteRaceLink[] = [];
+    for await (
+      const entry of this.#kv.list<AthleteRaceLink>({
+        prefix: [k0_athlete_race_link],
+      })
+    ) {
+      if (entry.value && entry.value.athleteUlid === athleteUlid) {
+        out.push(normalizeAthleteRaceLink(entry.value));
+      }
+    }
+    out.sort((a, b) =>
+      a.raceId.localeCompare(b.raceId) ||
+      a.localAthleteId.localeCompare(b.localAthleteId)
+    );
+    return out;
+  }
+
+  async listAthleteRaceLinksByUlids(
+    athleteUlids: string[],
+  ): Promise<AthleteRaceLink[]> {
+    if (athleteUlids.length === 0) return [];
+    const set = new Set(athleteUlids);
+    const out: AthleteRaceLink[] = [];
+    for await (
+      const entry of this.#kv.list<AthleteRaceLink>({
+        prefix: [k0_athlete_race_link],
+      })
+    ) {
+      if (entry.value && set.has(entry.value.athleteUlid)) {
+        out.push(normalizeAthleteRaceLink(entry.value));
+      }
+    }
+    out.sort((a, b) =>
+      a.raceId.localeCompare(b.raceId) ||
+      a.localAthleteId.localeCompare(b.localAthleteId)
+    );
+    return out;
+  }
+
+  async listAthleteRaceLinksByLocalId(
+    localAthleteId: string,
+  ): Promise<AthleteRaceLink[]> {
+    const out: AthleteRaceLink[] = [];
+    for await (
+      const entry of this.#kv.list<AthleteRaceLink>({
+        prefix: [k0_athlete_race_link],
+      })
+    ) {
+      if (entry.value && entry.value.localAthleteId === localAthleteId) {
+        out.push(normalizeAthleteRaceLink(entry.value));
+      }
+    }
+    out.sort((a, b) =>
+      a.raceId.localeCompare(b.raceId) ||
+      a.localAthleteId.localeCompare(b.localAthleteId)
+    );
+    return out;
+  }
+
+  async listAthleteRaceLinksByLocalIds(
+    localAthleteIds: string[],
+  ): Promise<AthleteRaceLink[]> {
+    if (localAthleteIds.length === 0) return [];
+    const set = new Set(localAthleteIds);
+    const out: AthleteRaceLink[] = [];
+    for await (
+      const entry of this.#kv.list<AthleteRaceLink>({
+        prefix: [k0_athlete_race_link],
+      })
+    ) {
+      if (entry.value && set.has(entry.value.localAthleteId)) {
+        out.push(normalizeAthleteRaceLink(entry.value));
+      }
+    }
+    out.sort((a, b) =>
+      a.raceId.localeCompare(b.raceId) ||
+      a.localAthleteId.localeCompare(b.localAthleteId)
+    );
+    return out;
+  }
+
+  async reassignAthleteRaceLinks(
+    fromUlid: string,
+    toUlid: string,
+  ): Promise<number> {
+    if (fromUlid === toUlid) return 0;
+    const links = await this.listAthleteRaceLinksByUlid(fromUlid);
+    if (links.length === 0) return 0;
+    const now = Temporal.Now.instant().toString();
+    await this.saveAthleteRaceLinks(
+      links.map((l) => ({ ...l, athleteUlid: toUlid, updatedAt: now })),
+    );
+    return links.length;
+  }
+
+  async getExternalBinding(id: string): Promise<AthleteExternalBinding | null> {
+    const entry = await this.#kv.get<AthleteExternalBinding>([
+      k0_athlete_binding,
+      id,
+    ]);
+    return entry.value ? normalizeExternalBinding(entry.value) : null;
+  }
+
+  async saveExternalBinding(binding: AthleteExternalBinding): Promise<void> {
+    for await (
+      const entry of this.#kv.list<AthleteExternalBinding>({
+        prefix: [k0_athlete_binding],
+      })
+    ) {
+      if (
+        entry.value &&
+        entry.value.id !== binding.id &&
+        entry.value.provider === binding.provider &&
+        entry.value.externalId === binding.externalId &&
+        entry.value.athleteUlid === binding.athleteUlid
+      ) {
+        throw new Error(
+          `UNIQUE constraint failed: athlete_external_bindings (${binding.provider}, ${binding.externalId}, ${binding.athleteUlid})`,
+        );
+      }
+    }
+    await this.#kv.set(
+      [k0_athlete_binding, binding.id],
+      normalizeExternalBinding(binding),
+    );
+  }
+
+  async deleteExternalBinding(id: string): Promise<boolean> {
+    const key: Deno.KvKey = [k0_athlete_binding, id];
+    const existing = await this.#kv.get<AthleteExternalBinding>(key);
+    if (!existing.value) return false;
+    await this.#kv.delete(key);
+    return true;
+  }
+
+  async listExternalBindings(opts?: {
+    athleteUlid?: string;
+    provider?: string;
+    externalId?: string;
+    status?: ExternalBindingStatus;
+  }): Promise<AthleteExternalBinding[]> {
+    const out: AthleteExternalBinding[] = [];
+    for await (
+      const entry of this.#kv.list<AthleteExternalBinding>({
+        prefix: [k0_athlete_binding],
+      })
+    ) {
+      if (!entry.value) continue;
+      const b = normalizeExternalBinding(entry.value);
+      if (opts?.athleteUlid !== undefined && b.athleteUlid !== opts.athleteUlid) {
+        continue;
+      }
+      if (opts?.provider !== undefined && b.provider !== opts.provider) continue;
+      if (opts?.externalId !== undefined && b.externalId !== opts.externalId) {
+        continue;
+      }
+      if (opts?.status !== undefined && b.status !== opts.status) continue;
+      out.push(b);
+    }
+    out.sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)
+    );
+    return out;
+  }
+
+  async reassignExternalBindings(
+    fromUlid: string,
+    toUlid: string,
+  ): Promise<number> {
+    if (fromUlid === toUlid) return 0;
+    const [fromList, toList] = await Promise.all([
+      this.listExternalBindings({ athleteUlid: fromUlid }),
+      this.listExternalBindings({ athleteUlid: toUlid }),
+    ]);
+    if (fromList.length === 0) return 0;
+
+    const toMap = new Map<string, AthleteExternalBinding>();
+    for (const tb of toList) {
+      toMap.set(`${tb.provider}\0${tb.externalId}`, tb);
+    }
+
+    const now = Temporal.Now.instant().toString();
+    for (const fb of fromList) {
+      const key = `${fb.provider}\0${fb.externalId}`;
+      const tb = toMap.get(key);
+      if (!tb) {
+        const updated = { ...fb, athleteUlid: toUlid, updatedAt: now };
+        await this.#kv.set([k0_athlete_binding, fb.id], updated);
+        toMap.set(key, updated);
+      } else if (bindingStatusRank(fb.status) > bindingStatusRank(tb.status)) {
+        await this.#kv.delete([k0_athlete_binding, tb.id]);
+        const updated = { ...fb, athleteUlid: toUlid, updatedAt: now };
+        await this.#kv.set([k0_athlete_binding, fb.id], updated);
+        toMap.set(key, updated);
+      } else {
+        await this.#kv.delete([k0_athlete_binding, fb.id]);
+      }
+    }
+    return fromList.length;
+  }
+
+  async saveNotification(notification: AppNotification): Promise<void> {
+    await this.#kv.set(
+      [k0_app_notification, notification.id],
+      normalizeNotification(notification),
+    );
+  }
+
+  async getNotification(id: string): Promise<AppNotification | null> {
+    const entry = await this.#kv.get<AppNotification>([
+      k0_app_notification,
+      id,
+    ]);
+    return entry.value ? normalizeNotification(entry.value) : null;
+  }
+
+  async listNotifications(opts?: {
+    audienceRole?: string;
+    limit?: number;
+  }): Promise<AppNotification[]> {
+    const out: AppNotification[] = [];
+    for await (
+      const entry of this.#kv.list<AppNotification>({
+        prefix: [k0_app_notification],
+      })
+    ) {
+      if (!entry.value) continue;
+      const n = normalizeNotification(entry.value);
+      if (
+        opts?.audienceRole !== undefined &&
+        n.audienceRole !== opts.audienceRole
+      ) {
+        continue;
+      }
+      out.push(n);
+    }
+    out.sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
+    );
+    if (opts?.limit !== undefined) {
+      return out.slice(0, Math.max(0, opts.limit));
+    }
     return out;
   }
 

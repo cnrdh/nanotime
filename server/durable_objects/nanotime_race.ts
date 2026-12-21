@@ -2,6 +2,7 @@ import type { SignalChunk } from "../types.ts";
 
 export type RacePhase = "upcoming" | "live" | "completed";
 export type RaceWsAudience = "public" | "operator";
+export type RaceWsRole = "public" | "athlete" | "operator";
 export type RaceMetaReason =
   | "setup"
   | "startlist"
@@ -236,10 +237,21 @@ export class NanotimeRaceController<
     }
   }
 
-  #broadcast(audience: RaceWsAudience, payload: string): void {
+  #broadcast(
+    audience: RaceWsAudience,
+    payload: string,
+    includeAthletes = false,
+  ): void {
     const targets = new Set<WS>(this.#ctx.getWebSockets("operator"));
     if (audience === "public") {
       for (const ws of this.#ctx.getWebSockets("public")) {
+        targets.add(ws);
+      }
+      for (const ws of this.#ctx.getWebSockets("athlete")) {
+        targets.add(ws);
+      }
+    } else if (includeAthletes) {
+      for (const ws of this.#ctx.getWebSockets("athlete")) {
         targets.add(ws);
       }
     }
@@ -270,10 +282,19 @@ export class NanotimeRaceController<
     const raceId = request.headers.get(HEADER_RACE_ID)?.trim() ||
       stored?.raceId ||
       "";
-    const role: RaceWsAudience =
-      request.headers.get(HEADER_ROLE)?.trim() === "operator"
-        ? "operator"
-        : "public";
+    const rawRole = request.headers.get(HEADER_ROLE)?.trim();
+    let role: RaceWsRole;
+    switch (rawRole) {
+      case "operator":
+        role = "operator";
+        break;
+      case "athlete":
+        role = "athlete";
+        break;
+      default:
+        role = "public";
+        break;
+    }
     const headerStatus = parseRacePhaseHeader(
       request.headers.get(HEADER_RACE_STATUS),
     );
@@ -299,7 +320,7 @@ export class NanotimeRaceController<
       ),
     };
 
-    if (!nextState.public && role !== "operator") {
+    if (!nextState.public && role === "public") {
       return Response.json({ error: "Race not found" }, { status: 404 });
     }
 
@@ -367,9 +388,7 @@ export class NanotimeRaceController<
         if (event.public !== undefined && state.public !== false) {
           state.public = event.public;
         }
-        const targetAudience: RaceWsAudience = state.public
-          ? event.audience
-          : "operator";
+        const targetAudience: RaceWsAudience = event.audience;
 
         if (targetAudience === "public") {
           state.publicLatestSeq = Math.max(state.publicLatestSeq, incomingSeq);
@@ -424,7 +443,7 @@ export class NanotimeRaceController<
           public: state.public,
           reason: event.reason,
         };
-        this.#broadcast(targetAudience, JSON.stringify(frame));
+        this.#broadcast(targetAudience, JSON.stringify(frame), !state.public);
         break;
       }
     }
