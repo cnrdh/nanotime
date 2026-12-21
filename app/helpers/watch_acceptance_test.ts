@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { routes } from "../routing/routes.ts";
 import {
   alignWatchToRace,
+  msToMinPerKm,
   parseDeviceLogJson,
   sampleAtTime,
 } from "./device_log.ts";
@@ -26,6 +27,12 @@ import {
   findNearestGpsTimeAtPoint,
   projectGpsTrack,
 } from "./watch_charts.ts";
+import {
+  computeWatchPerformance,
+  type PerformanceCurveSeries,
+  prefersPaceUnit,
+  samplePerformanceAtTime,
+} from "./watch_performance.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const sampleJsonPath = resolve(repoRoot, "_tmp/6b25c198ea36ca56db84d80b.json");
@@ -300,6 +307,252 @@ const makeFullAcceptanceFixture = (): string =>
     },
   });
 
+const makeFullRunningPaceFixture = (): string => {
+  const baseMs = Date.parse("2026-12-19T09:00:00.000Z");
+  const dur = 180;
+  const step = 2;
+  const samples: Record<string, unknown>[] = [];
+  let dist = 0;
+
+  for (let t = 0; t <= dur; t += step) {
+    const iso = new Date(baseMs + t * 1000).toISOString();
+    // Include an ultra-slow walk/stop spike at t=90..94 (0.2 m/s -> 83.3 min/km)
+    // and fast downhill/flat running at t=20..30 (4.8 m/s -> 3:28 min/km)
+    let speedMps = 3.6;
+    if (t >= 20 && t <= 30) speedMps = 4.8;
+    else if (t >= 90 && t <= 94) speedMps = 0.2;
+    else if (t >= 120 && t <= 140) speedMps = 2.8;
+    if (t > 0) dist += speedMps * step;
+
+    const alt = 120 + 18 * Math.sin((t / dur) * Math.PI * 2);
+    const prevAlt =
+      t === 0 ? alt : 120 + 18 * Math.sin(((t - step) / dur) * Math.PI * 2);
+    const vs = (alt - prevAlt) / step;
+    const hrHz = (t < dur / 2 ? 148 : 168) / 60;
+
+    samples.push({
+      TimeISO8601: iso,
+      Altitude: alt,
+      Speed: speedMps,
+      Distance: dist,
+      Cadence: speedMps > 0.5 ? 1.5 : 0.2,
+      VerticalSpeed: vs,
+      HR: hrHz,
+      Power: 290,
+      Temperature: 4.5,
+      AbsPressure: 1002.1,
+      SeaLevelPressure: 1014.2,
+    });
+    if (t % 10 === 0) {
+      samples.push({
+        TimeISO8601: iso,
+        Latitude: (59.9 + t * 2e-5) * (Math.PI / 180),
+        Longitude: (10.7 + t * 2e-5) * (Math.PI / 180),
+        GPSAltitude: alt + 0.5,
+      });
+    }
+  }
+
+  return JSON.stringify({
+    DeviceLog: {
+      Device: {
+        Name: "Lima",
+        SerialNumber: "204210009999",
+        Info: { HW: "K26NC", SW: "2.20.30" },
+      },
+      Header: {
+        Activity: "Running",
+        ActivityType: 3,
+        Altitude: { Min: 102, Max: 138 },
+        Ascent: 36,
+        Descent: 36,
+        DateTime: new Date(baseMs).toISOString(),
+        Distance: dist,
+        Duration: dur,
+        HrZones: {
+          Zone1Duration: 0,
+          Zone2Duration: 0,
+          Zone2LowerLimit: 2.3,
+          Zone3Duration: 0,
+          Zone3LowerLimit: 2.5,
+          Zone4Duration: 0,
+          Zone4LowerLimit: 2.7,
+          Zone5Duration: 0,
+          Zone5LowerLimit: 2.9,
+        },
+        Personal: { MaxHR: 3.25 },
+        Settings: {
+          AutoLap: { Distance: 300, Duration: null, Enabled: true },
+          HrUsed: true,
+          PowerPodUsed: true,
+        },
+      },
+      Windows: [
+        {
+          TimeISO8601: new Date(baseMs + 90_000).toISOString(),
+          Window: {
+            ActivityId: 1,
+            Type: "Autolap",
+            Duration: 90,
+            Distance: dist / 2,
+            Ascent: 18,
+            Descent: 0,
+            Speed: [{ Avg: 3.8, Max: 4.8, Min: 0.2 }],
+          },
+        },
+        {
+          TimeISO8601: new Date(baseMs + 180_000).toISOString(),
+          Window: {
+            ActivityId: 1,
+            Type: "Autolap",
+            Duration: 90,
+            Distance: dist / 2,
+            Ascent: 18,
+            Descent: 36,
+            Speed: [{ Avg: 3.2, Max: 3.6, Min: 0.2 }],
+          },
+        },
+        {
+          TimeISO8601: new Date(baseMs + 180_000).toISOString(),
+          Window: {
+            ActivityId: 1,
+            Type: "Lap",
+            Duration: 180,
+            Distance: dist,
+          },
+        },
+        {
+          TimeISO8601: new Date(baseMs + 180_000).toISOString(),
+          Window: {
+            ActivityId: 1,
+            Type: "Activity",
+            Duration: 180,
+            Distance: dist,
+          },
+        },
+      ],
+      Samples: samples,
+    },
+  });
+};
+
+const clampNum = (value: number, min: number, max: number): number =>
+  value < min ? min : value > max ? max : value;
+
+const negatedPaceValue = (
+  paceMinPerKm: number | null | undefined,
+): number | null => {
+  if (
+    paceMinPerKm === null ||
+    paceMinPerKm === undefined ||
+    !Number.isFinite(paceMinPerKm) ||
+    paceMinPerKm <= 0
+  ) {
+    return null;
+  }
+  return -clampNum(paceMinPerKm, 1.5, 25.0);
+};
+
+const computeNegatedPaceDomain = (
+  negatedValues: readonly (number | null | undefined)[],
+) => {
+  const raw = computeNumericDomain(negatedValues, {
+    padRatio: 0.08,
+    minSpan: 0.5,
+    fallbackMin: -10,
+    fallbackMax: -3,
+  });
+  let min = clampNum(raw.min, -20.0, -1.5);
+  let max = clampNum(raw.max, -20.0, -1.5);
+  if (max - min < 0.5) {
+    if (min <= -19.5) {
+      max = min + 0.5;
+    } else if (max >= -2.0) {
+      min = max - 0.5;
+    } else {
+      min = clampNum(max - 0.5, -20.0, -1.5);
+    }
+  }
+  if (!(max > min)) {
+    return { min: -10, max: -3 };
+  }
+  return { min, max };
+};
+
+const assertFiniteSvgPath = (path: string, label: string): void => {
+  assert.ok(path.length > 0, `${label} SVG path must be non-empty`);
+  assert.equal(/\b(?:NaN|Infinity|-Infinity)\b/.test(path), false, `${label} SVG path must not contain NaN or Infinity`);
+  assert.ok(path.startsWith("M "), `${label} SVG path must start with M`);
+};
+
+const assertPointsInsidePlotArea = (
+  points: readonly { x: number; y: number }[],
+  padTop: number,
+  plotH: number,
+  label: string,
+): void => {
+  assert.ok(points.length > 0, `${label} must have plotted points`);
+  for (const pt of points) {
+    assert.ok(
+      Number.isFinite(pt.x) && Number.isFinite(pt.y),
+      `${label} coordinates must be finite`,
+    );
+    assert.ok(
+      pt.y >= padTop - 1e-6 && pt.y <= padTop + plotH + 1e-6,
+      `${label} y=${pt.y} escaped plot bounds [${padTop}, ${padTop + plotH}]`,
+    );
+  }
+};
+
+const buildPerformanceCurveSvgPath = (
+  series: PerformanceCurveSeries,
+  usePaceAxis: boolean,
+): string => {
+  const w = 760;
+  const h = 192;
+  const padL = 56;
+  const padR = 24;
+  const padT = 16;
+  const padB = 26;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const pts = series.points;
+  const minW = Math.max(1, pts[0].windowSec);
+  const maxW = Math.max(minW + 1, pts[pts.length - 1].windowSec);
+  const logMin = Math.log(minW);
+  const logMax = Math.log(maxW);
+  const logSpan = Math.max(1e-6, logMax - logMin);
+
+  const rawYVals = pts.map((p) =>
+    usePaceAxis ? negatedPaceValue(p.paceMinPerKm) : p.value,
+  );
+  const yDomain = usePaceAxis
+    ? computeNegatedPaceDomain(rawYVals)
+    : computeNumericDomain(rawYVals, {
+        padRatio: 0.12,
+        minSpan: series.metric === "power" ? 20 : 5,
+        fallbackMin: 0,
+        fallbackMax: 100,
+      });
+  const ySpan = Math.max(1e-6, yDomain.max - yDomain.min);
+
+  const plotted = pts.map((pt, idx) => {
+    const x =
+      padL + ((Math.log(Math.max(1, pt.windowSec)) - logMin) / logSpan) * plotW;
+    const raw = rawYVals[idx];
+    const safe =
+      raw !== null && Number.isFinite(raw)
+        ? clampNum(raw, yDomain.min, yDomain.max)
+        : yDomain.min;
+    const y = padT + plotH - ((safe - yDomain.min) / ySpan) * plotH;
+    return { x, y };
+  });
+  assertPointsInsidePlotArea(plotted, padT, plotH, `curve-${series.metric}`);
+  return plotted
+    .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
+    .join(" ");
+};
+
 const flattenKeys = (obj: Record<string, unknown>, prefix = ""): string[] => {
   const keys: string[] = [];
   for (const [k, v] of Object.entries(obj).sort(([a], [b]) =>
@@ -517,6 +770,226 @@ describe("Watch black-box acceptance: end-to-end pipeline", () => {
     assert.ok(elevPaths.linePath.startsWith("M "));
     assert.ok(elevPaths.areaPath.endsWith(" Z"));
 
+    // Performance analytics + SVG path generation pipeline
+    const dur = Math.max(1, parsed.durationSec);
+    const perf = computeWatchPerformance(parsed);
+    const isPace = prefersPaceUnit(parsed.header.activityTypeKey);
+    assert.equal(perf.unitMode, isPace ? "pace" : "speed");
+
+    for (const tSec of [0, dur * 0.25, dur * 0.5, dur * 0.75, dur]) {
+      const sp = samplePerformanceAtTime(perf, tSec);
+      for (const val of [
+        sp.gradePct,
+        sp.gapSpeedKmh,
+        sp.gapPaceMinPerKm,
+        sp.cycleLengthM,
+        sp.vamMph,
+        sp.ef,
+      ]) {
+        if (val !== null) {
+          assert.ok(Number.isFinite(val), `Sampled performance at ${tSec}s must be finite`);
+        }
+      }
+    }
+
+    if (perf.hasGapStream) {
+      const rawActual = isPace
+        ? perf.gapStream.map((p) => ({
+            tSec: p.tSec,
+            value: negatedPaceValue(p.actualPaceMinPerKm),
+          }))
+        : perf.gapStream.map((p) => ({
+            tSec: p.tSec,
+            value: p.actualSpeedKmh,
+          }));
+      const rawAdjusted = isPace
+        ? perf.gapStream.map((p) => ({
+            tSec: p.tSec,
+            value: negatedPaceValue(p.gapPaceMinPerKm),
+          }))
+        : perf.gapStream.map((p) => ({
+            tSec: p.tSec,
+            value: p.gapSpeedKmh,
+          }));
+      const gapDomain = isPace
+        ? computeNegatedPaceDomain([
+            ...rawActual.map((p) => p.value),
+            ...rawAdjusted.map((p) => p.value),
+          ])
+        : computeNumericDomain(
+            [0, ...rawActual.map((p) => p.value), ...rawAdjusted.map((p) => p.value)],
+            { includeZero: true, padRatio: 0.08, minSpan: 5, fallbackMin: 0, fallbackMax: 30 },
+          );
+      const clampDomain = (pts: typeof rawActual) =>
+        isPace
+          ? pts.map((p) => ({
+              tSec: p.tSec,
+              value:
+                p.value !== null && Number.isFinite(p.value)
+                  ? clampNum(p.value, gapDomain.min, gapDomain.max)
+                  : null,
+            }))
+          : pts;
+      const gapPadTop = 12;
+      const gapPlotH = 196 - gapPadTop - 70;
+      const actualPaths = buildTimeSeriesPaths(
+        downsampleNullableSeries(clampDomain(rawActual), 380),
+        {
+          width: 760,
+          height: 196,
+          padLeft: 48,
+          padRight: 48,
+          padTop: gapPadTop,
+          padBottom: 70,
+          durationSec: dur,
+          domain: gapDomain,
+        },
+      );
+      const adjustedPaths = buildTimeSeriesPaths(
+        downsampleNullableSeries(clampDomain(rawAdjusted), 380),
+        {
+          width: 760,
+          height: 196,
+          padLeft: 48,
+          padRight: 48,
+          padTop: gapPadTop,
+          padBottom: 70,
+          durationSec: dur,
+          domain: gapDomain,
+        },
+      );
+      assertFiniteSvgPath(actualPaths.linePath, `${fileName} GAP actual`);
+      assertFiniteSvgPath(adjustedPaths.linePath, `${fileName} GAP adjusted`);
+      assertPointsInsidePlotArea(actualPaths.points, gapPadTop, gapPlotH, `${fileName} GAP actual`);
+      assertPointsInsidePlotArea(adjustedPaths.points, gapPadTop, gapPlotH, `${fileName} GAP adjusted`);
+
+      const gradeSeries = downsampleNullableSeries(
+        perf.gapStream.map((p) => ({ tSec: p.tSec, value: p.gradePct })),
+        360,
+      );
+      const finiteGrades = gradeSeries
+        .map((p) => p.value)
+        .filter((v): v is number => v !== null && Number.isFinite(v));
+      const absGrade = finiteGrades.length > 0 ? Math.max(5, ...finiteGrades.map((v) => Math.abs(v))) : 10;
+      const gradePaths = buildTimeSeriesPaths(gradeSeries, {
+        width: 760,
+        height: 196,
+        padLeft: 48,
+        padRight: 48,
+        padTop: 136,
+        padBottom: 22,
+        durationSec: dur,
+        domain: { min: -absGrade, max: absGrade },
+        baselineValue: 0,
+      });
+      assertFiniteSvgPath(gradePaths.linePath, `${fileName} grade`);
+      assertPointsInsidePlotArea(gradePaths.points, 136, 196 - 136 - 22, `${fileName} grade`);
+    }
+
+    if (perf.hasCycleLength) {
+      const cycleSeries = downsampleNullableSeries(
+        perf.gapStream.map((p) => ({ tSec: p.tSec, value: p.cycleLengthM })),
+        360,
+      );
+      const cycleDomain = computeNumericDomain(
+        [0, ...cycleSeries.map((p) => p.value)],
+        { includeZero: true, padRatio: 0.1, minSpan: 1, fallbackMin: 0, fallbackMax: 8 },
+      );
+      const cyclePaths = buildTimeSeriesPaths(cycleSeries, {
+        width: 760,
+        height: 164,
+        padLeft: 48,
+        padRight: 48,
+        padTop: 12,
+        padBottom: 22,
+        durationSec: dur,
+        domain: cycleDomain,
+      });
+      assertFiniteSvgPath(cyclePaths.linePath, `${fileName} cycleLength`);
+      assertPointsInsidePlotArea(cyclePaths.points, 12, 164 - 12 - 22, `${fileName} cycleLength`);
+    }
+
+    if (perf.hasVam) {
+      const vamSeries = downsampleNullableSeries(
+        perf.gapStream.map((p) => ({ tSec: p.tSec, value: p.vamMph })),
+        360,
+      );
+      const vamDomain = computeNumericDomain(
+        [0, ...vamSeries.map((p) => p.value)],
+        { includeZero: true, padRatio: 0.1, minSpan: 100, fallbackMin: 0, fallbackMax: 1200 },
+      );
+      const vamPaths = buildTimeSeriesPaths(vamSeries, {
+        width: 760,
+        height: 164,
+        padLeft: 48,
+        padRight: 48,
+        padTop: 12,
+        padBottom: 22,
+        durationSec: dur,
+        domain: vamDomain,
+      });
+      assertFiniteSvgPath(vamPaths.linePath, `${fileName} VAM`);
+      assertPointsInsidePlotArea(vamPaths.points, 12, 164 - 12 - 22, `${fileName} VAM`);
+    }
+
+    if (perf.curves.speed) {
+      const curvePath = buildPerformanceCurveSvgPath(perf.curves.speed, isPace);
+      assertFiniteSvgPath(curvePath, `${fileName} speed curve`);
+    }
+    if (perf.curves.power) {
+      const pwrPath = buildPerformanceCurveSvgPath(perf.curves.power, false);
+      assertFiniteSvgPath(pwrPath, `${fileName} power curve`);
+    }
+    if (perf.curves.hr) {
+      const hrPath = buildPerformanceCurveSvgPath(perf.curves.hr, false);
+      assertFiniteSvgPath(hrPath, `${fileName} hr curve`);
+    }
+
+    if (perf.aerobicDecoupling.available) {
+      const efSeries = downsampleNullableSeries(
+        perf.aerobicDecoupling.points.map((p) => ({ tSec: p.tSec, value: p.ef })),
+        360,
+      );
+      const hrAeSeries = downsampleNullableSeries(
+        perf.aerobicDecoupling.points.map((p) => ({ tSec: p.tSec, value: p.hrBpm })),
+        360,
+      );
+      const efPaths = buildTimeSeriesPaths(efSeries, {
+        width: 760,
+        height: 164,
+        padLeft: 48,
+        padRight: 48,
+        padTop: 12,
+        padBottom: 22,
+        durationSec: dur,
+        domain: computeNumericDomain(efSeries.map((p) => p.value), {
+          padRatio: 0.12,
+          minSpan: 0.2,
+          fallbackMin: 0.5,
+          fallbackMax: 2.5,
+        }),
+      });
+      const hrAePaths = buildTimeSeriesPaths(hrAeSeries, {
+        width: 760,
+        height: 164,
+        padLeft: 48,
+        padRight: 48,
+        padTop: 12,
+        padBottom: 22,
+        durationSec: dur,
+        domain: computeNumericDomain(hrAeSeries.map((p) => p.value), {
+          padRatio: 0.08,
+          minSpan: 20,
+          fallbackMin: 90,
+          fallbackMax: 190,
+        }),
+      });
+      assertFiniteSvgPath(efPaths.linePath, `${fileName} aerobic EF`);
+      assertFiniteSvgPath(hrAePaths.linePath, `${fileName} aerobic HR`);
+      assertPointsInsidePlotArea(efPaths.points, 12, 164 - 12 - 22, `${fileName} aerobic EF`);
+      assertPointsInsidePlotArea(hrAePaths.points, 12, 164 - 12 - 22, `${fileName} aerobic HR`);
+    }
+
     assert.ok(filterWindowsByTab(parsed.windows, "Autolap").length >= 1);
     assert.ok(filterWindowsByTab(parsed.windows, "Lap").length >= 1);
     assert.ok(filterWindowsByTab(parsed.windows, "Summary").length >= 1);
@@ -524,6 +997,8 @@ describe("Watch black-box acceptance: end-to-end pipeline", () => {
     assert.equal(await deleteWatchLog(raceId, athleteId), true);
     assert.equal(await hasWatchLog(raceId, athleteId), false);
     clearFallbackWatchLogs();
+
+    return { parsed, perf };
   };
 
   it("completes full store -> parse -> sample -> align -> chart pipeline on inline DeviceLog fixture", async () => {
@@ -532,38 +1007,136 @@ describe("Watch black-box acceptance: end-to-end pipeline", () => {
     });
   });
 
+  it("completes full performance pipeline with HR + Power and clamps negated pace SVG coordinates within plot bounds", async () => {
+    const { parsed, perf } = await runPipelineForLog(
+      makeFullRunningPaceFixture(),
+      "running-hr-power-fixture.json",
+      { expectedMinSamples: 50 },
+    );
+
+    assert.equal(perf.unitMode, "pace");
+    assert.equal(perf.hasGapStream, true);
+    assert.equal(perf.hasCycleLength, true);
+    assert.equal(perf.hasVam, true);
+    assert.ok(perf.curves.speed !== null);
+    assert.ok(perf.curves.power !== null);
+    assert.ok(perf.curves.hr !== null);
+    assert.ok(perf.halfSplit !== null);
+    assert.equal(perf.lapEfficiency.length, 2);
+    assert.equal(perf.aerobicDecoupling.available, true);
+    assert.equal(perf.aerobicDecoupling.basis, "power");
+    assert.ok(
+      perf.aerobicDecoupling.decouplingPct !== null &&
+        perf.aerobicDecoupling.decouplingPct > 5,
+    );
+    assert.equal(perf.derivedHrZones.length, 5);
+
+    const totalGradePct = perf.gradeDistribution.reduce((s, b) => s + b.pctTime, 0);
+    assert.ok(Math.abs(totalGradePct - 100) < 1e-6);
+
+    // Explicitly verify negated pace domain & clamping with extreme slow walk spike (0.2 m/s = 83.3 min/km)
+    const dur = Math.max(1, parsed.durationSec);
+    const rawNegPaces = parsed.samples.motion.map((m) => ({
+      tSec: m.tSec,
+      value: negatedPaceValue(
+        m.paceMinPerKm ?? (m.speedMps !== null ? msToMinPerKm(m.speedMps) : null),
+      ),
+    }));
+    const paceDomain = computeNegatedPaceDomain(rawNegPaces.map((p) => p.value));
+    assert.ok(paceDomain.min >= -20.0 && paceDomain.max <= -1.5);
+    assert.ok(paceDomain.max > paceDomain.min);
+
+    const clampedPaceSeries = rawNegPaces.map((p) => ({
+      tSec: p.tSec,
+      value:
+        p.value !== null && Number.isFinite(p.value)
+          ? clampNum(p.value, paceDomain.min, paceDomain.max)
+          : null,
+    }));
+    const padTop = 12;
+    const padBottom = 22;
+    const plotH = 164 - padTop - padBottom;
+    const pacePaths = buildTimeSeriesPaths(clampedPaceSeries, {
+      width: 760,
+      height: 164,
+      padLeft: 48,
+      padRight: 48,
+      padTop,
+      padBottom,
+      durationSec: dur,
+      domain: paceDomain,
+    });
+    assertFiniteSvgPath(pacePaths.linePath, "running negated pace");
+    assertPointsInsidePlotArea(pacePaths.points, padTop, plotH, "running negated pace");
+
+    // Faster pace (t=24s, 4.8 m/s -> ~3:28/km) must plot higher (smaller SVG y) than slower pace (t=130s, 2.8 m/s -> ~5:57/km)
+    const fastPt = pacePaths.points.find((p) => Math.abs(p.tSec - 24) < 1.1);
+    const slowPt = pacePaths.points.find((p) => Math.abs(p.tSec - 130) < 1.1);
+    const spikePt = pacePaths.points.find((p) => Math.abs(p.tSec - 92) < 1.1);
+    assert.ok(fastPt && slowPt && spikePt);
+    assert.ok(
+      fastPt.y < slowPt.y,
+      `Faster pace y=${fastPt.y} must be smaller (higher on SVG) than slower pace y=${slowPt.y}`,
+    );
+    assert.ok(
+      spikePt.y <= padTop + plotH + 1e-6 && spikePt.y >= padTop - 1e-6,
+      `Extreme slow spike y=${spikePt.y} must stay clamped inside [${padTop}, ${padTop + plotH}]`,
+    );
+  });
+
   it("completes full pipeline on real _tmp/6b25c198ea36ca56db84d80b.json when present", {
     skip: !existsSync(sampleJsonPath),
   }, async () => {
     const raw = readFileSync(sampleJsonPath, "utf8");
-    await runPipelineForLog(raw, "6b25c198ea36ca56db84d80b.json", {
-      expectedMinSamples: 5464,
-    });
+    const { parsed, perf } = await runPipelineForLog(
+      raw,
+      "6b25c198ea36ca56db84d80b.json",
+      { expectedMinSamples: 5464 },
+    );
+
+    assert.equal(perf.unitMode, "speed");
+    assert.equal(perf.hasGapStream, true);
+    assert.equal(perf.gapStream.length, parsed.samples.motion.length);
+    assert.ok(perf.avgGapSpeedKmh !== null && perf.avgGapSpeedKmh > 0);
+    assert.ok(perf.curves.speed !== null && perf.curves.speed.points.length >= 10);
+    assert.equal(perf.curves.power, null);
+    assert.equal(perf.curves.hr, null);
+    const totalGradePct = perf.gradeDistribution.reduce((s, b) => s + b.pctTime, 0);
+    assert.ok(Math.abs(totalGradePct - 100) < 1e-6);
+    assert.equal(perf.hasCycleLength, true);
+    assert.equal(perf.hasVam, true);
+    assert.ok(perf.halfSplit !== null);
+    assert.equal(perf.lapEfficiency.length, 11);
+    assert.equal(perf.aerobicDecoupling.available, false);
+    assert.equal(perf.derivedHrZones.length, 0);
   });
 });
 
 describe("Watch black-box acceptance: CSS Grid, icons, i18n & git branch invariants", () => {
-  it("enforces pure CSS Grid with zero Flexbox in watch-upload.css and watch-sheet.css", () => {
+  it("enforces pure CSS Grid with zero Flexbox in watch-upload.css, watch-sheet.css, and t0-athlete-watch-sheet.ts", () => {
     for (const relPath of [
       "app/css/watch-upload.css",
       "app/css/watch-sheet.css",
+      "app/html/t0-athlete-watch-sheet.ts",
     ]) {
-      const css = readFileSync(resolve(repoRoot, relPath), "utf8");
+      const src = readFileSync(resolve(repoRoot, relPath), "utf8");
       assert.equal(
-        /\bdisplay\s*:\s*(?:inline-)?flex\b/i.test(css),
+        /\bdisplay\s*:\s*(?:inline-)?flex\b/i.test(src),
         false,
         `${relPath} must not contain display: flex or inline-flex`,
       );
       assert.equal(
-        /\bflex-(?:direction|wrap|grow|shrink|basis|flow)\s*:/i.test(css),
+        /\bflex-(?:direction|wrap|grow|shrink|basis|flow)\s*:/i.test(src),
         false,
         `${relPath} must not contain flex-* properties`,
       );
-      assert.equal(
-        /\bdisplay\s*:\s*(?:inline-)?grid\b/i.test(css),
-        true,
-        `${relPath} must use CSS Grid`,
-      );
+      if (relPath.endsWith(".css")) {
+        assert.equal(
+          /\bdisplay\s*:\s*(?:inline-)?grid\b/i.test(src),
+          true,
+          `${relPath} must use CSS Grid`,
+        );
+      }
     }
   });
 

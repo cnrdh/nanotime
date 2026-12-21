@@ -1168,9 +1168,343 @@
   border-radius: calc(var(--radius) + 2px);
 }
 
+/* Runalyze-Inspired Performance Analytics Cards (Pure CSS Grid) */
+.t0-watch-pill[data-tone="info"] {
+  border-color: color-mix(in oklch, #0284c7 45%, var(--border));
+  background: color-mix(in oklch, #0284c7 12%, var(--card));
+  color: var(--foreground);
+}
+
+.t0-watch-perf-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.t0-watch-perf-card-wide {
+  grid-column: 1 / -1;
+}
+
+.t0-watch-curve-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 0.5rem;
+  align-items: stretch;
+}
+
+.t0-watch-curve-selected {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 0.7rem;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in oklch, var(--primary) 50%, var(--border));
+  background: color-mix(in oklch, var(--primary) 10%, var(--card));
+  font-size: 0.76rem;
+}
+
+.t0-watch-curve-svg-wrap {
+  position: relative;
+  display: grid;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.4rem 0.3rem 0.3rem;
+}
+
+.t0-watch-curve-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.t0-watch-curve-node {
+  cursor: pointer;
+}
+
+.t0-watch-curve-node[data-active="true"],
+.t0-watch-curve-node[aria-pressed="true"] {
+  stroke: var(--foreground);
+  stroke-width: 2.2;
+}
+
+/* Terrain Gradient Distribution */
+.t0-watch-grade-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.5rem;
+}
+
+.t0-watch-grade-table-wrap {
+  overflow-x: auto;
+}
+
+.t0-watch-grade-rows {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 32rem;
+}
+
+.t0-watch-grade-head,
+.t0-watch-grade-row {
+  display: grid;
+  grid-template-columns:
+    minmax(9.5rem, 1.35fr)
+    minmax(5.5rem, 1fr)
+    4.6rem
+    4.4rem
+    4.8rem
+    4.8rem
+    4.4rem;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.38rem 0.55rem;
+}
+
+.t0-watch-grade-head[data-has-hr="false"],
+.t0-watch-grade-row[data-has-hr="false"] {
+  grid-template-columns:
+    minmax(9.5rem, 1.35fr)
+    minmax(5.5rem, 1fr)
+    4.8rem
+    4.6rem
+    5rem
+    5rem;
+}
+
+.t0-watch-grade-head {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  border-bottom: 1px solid var(--border);
+}
+
+.t0-watch-grade-row {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 0.75rem;
+}
+
+.t0-watch-grade-head > span:nth-child(n + 3),
+.t0-watch-grade-row > span:nth-child(n + 3) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.t0-watch-grade-band-cell {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.45rem;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.t0-watch-grade-bar-track {
+  display: grid;
+  align-items: center;
+  height: 0.7rem;
+  border-radius: 4px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.t0-watch-grade-bar-fill {
+  height: 100%;
+  background: var(--primary);
+}
+
+.t0-watch-grade-bar-fill[data-band="steepDescent"] {
+  background: #0284c7;
+}
+
+.t0-watch-grade-bar-fill[data-band="descent"] {
+  background: #38bdf8;
+}
+
+.t0-watch-grade-bar-fill[data-band="flat"] {
+  background: #10b981;
+}
+
+.t0-watch-grade-bar-fill[data-band="climb"] {
+  background: #f59e0b;
+}
+
+.t0-watch-grade-bar-fill[data-band="steepClimb"] {
+  background: #ef4444;
+}
+
+/* Pacing Split & Lap Efficiency */
+.t0-watch-split-compare {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.t0-watch-split-half {
+  display: grid;
+  align-content: start;
+  gap: 0.22rem;
+  padding: 0.6rem 0.75rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.t0-watch-split-delta-badge {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  gap: 0.3rem;
+  width: max-content;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+}
+
+.t0-watch-split-delta-badge[data-tone="negative"] {
+  border-color: color-mix(in oklch, #10b981 45%, var(--border));
+  background: color-mix(in oklch, #10b981 12%, var(--card));
+  color: #10b981;
+}
+
+.t0-watch-split-delta-badge[data-tone="positive"] {
+  border-color: color-mix(in oklch, #f43f5e 45%, var(--border));
+  background: color-mix(in oklch, #f43f5e 12%, var(--card));
+  color: #f43f5e;
+}
+
+.t0-watch-split-delta-badge[data-tone="even"] {
+  color: var(--muted-foreground);
+}
+
+.t0-watch-lap-eff-bars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(5.2rem, 1fr));
+  gap: 0.45rem;
+  align-items: end;
+}
+
+.t0-watch-lap-eff-col {
+  display: grid;
+  gap: 0.3rem;
+  padding: 0.45rem 0.35rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--card-foreground);
+  font: inherit;
+  cursor: pointer;
+  text-align: center;
+  min-width: 0;
+}
+
+.t0-watch-lap-eff-col:hover,
+.t0-watch-lap-eff-col[aria-pressed="true"],
+.t0-watch-lap-eff-col[data-active="true"] {
+  border-color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 10%, var(--card));
+}
+
+.t0-watch-lap-eff-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  justify-items: center;
+  gap: 0.22rem;
+  height: 5.5rem;
+  padding-inline: 0.25rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.t0-watch-lap-eff-bar {
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+  opacity: 0.78;
+}
+
+.t0-watch-lap-eff-bar[data-kind="actual"] {
+  background: #059669;
+}
+
+.t0-watch-lap-eff-bar[data-kind="gap"] {
+  background: #f59e0b;
+}
+
+.t0-watch-lap-eff-col[aria-pressed="true"] .t0-watch-lap-eff-bar,
+.t0-watch-lap-eff-col[data-active="true"] .t0-watch-lap-eff-bar,
+.t0-watch-lap-eff-col:hover .t0-watch-lap-eff-bar {
+  opacity: 1;
+}
+
+.t0-watch-lap-eff-meta {
+  display: grid;
+  gap: 0.1rem;
+  font-size: 0.69rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Aerobic Decoupling & Absent-Channel Notice */
+.t0-watch-decoupling-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.5rem;
+}
+
+.t0-watch-decoupling-badge {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.t0-watch-decoupling-badge[data-tone="steady"] {
+  border-color: color-mix(in oklch, #10b981 45%, var(--border));
+  color: #10b981;
+}
+
+.t0-watch-decoupling-badge[data-tone="drift"] {
+  border-color: color-mix(in oklch, #f59e0b 45%, var(--border));
+  color: #f59e0b;
+}
+
+.t0-watch-absent-state {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.65rem 0.85rem;
+  background: var(--card);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  color: var(--muted-foreground);
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
 @media (max-width: 960px) {
   .t0-watch-hero-grid,
   .t0-watch-analytics-grid,
+  .t0-watch-perf-grid,
+  .t0-watch-split-compare,
   .t0-watch-rival-picker-row {
     grid-template-columns: 1fr;
   }
@@ -1214,5 +1548,13 @@
 
   .t0-watch-zone-row {
     grid-template-columns: 3.7rem 5rem minmax(0, 1fr) 3.5rem;
+  }
+
+  .t0-watch-curve-selected {
+    grid-template-columns: 1fr;
+  }
+
+  .t0-watch-lap-eff-bars {
+    grid-template-columns: repeat(auto-fit, minmax(4.2rem, 1fr));
   }
 }
