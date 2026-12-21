@@ -171,6 +171,12 @@
       and direct zero-copy `SignalFrameView` consumption inside
       `reduceRaceState`.
 
+## Schema & Frozen Archive (`v1/`)
+
+- [ ] **Clean up `times.ndjson` before `v1/`:**
+  - Remove legacy duplicate `athlete` field (keep canonical `id`).
+  - Separate race outcome `status` (`DNS`, `STARTED`, `FIN`, `DNF`, `DSQ`, `LPD`) from orthogonal `flags[]` / jury sanctions so an athlete can finish with a recorded time and still carry one or more flags (e.g. rule violations, yellow card, RAL, time penalties, ICR notes).
+
 ## Hardware & Training Timing Ideas
 
 - [ ] Web PWA tap-to-time + iPhone camera finish mode (zero extra hardware,
