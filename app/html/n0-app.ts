@@ -12,6 +12,10 @@ import {
 import { isRtlLanguage, loadLocale, t } from "../helpers/language.ts";
 import { ensureTemporal } from "../helpers/temporal.ts";
 import { prefetchRaceData, prefetchRaceList } from "../helpers/t0api.ts";
+import {
+  isChunkLoadError,
+  recoverFromStaleChunk,
+} from "../helpers/stale_chunk.ts";
 import { componentForUrl, findRoute } from "../routing/router.ts";
 import { loadRouteComponent } from "../routing/load_route.ts";
 
@@ -93,6 +97,7 @@ export class N0App extends LitElement {
     globalThis.addEventListener("popstate", this.handlePopState);
     globalThis.addEventListener("languagechange", this.handleLanguageChange);
     globalThis.addEventListener("message", this.handleAuthMessage);
+    globalThis.addEventListener("vite:preloadError", this.handlePreloadError);
     if (
       initialMatch?.element === "t0-account" ||
       initialMatch?.element === "t0-race-new" ||
@@ -119,7 +124,16 @@ export class N0App extends LitElement {
     globalThis.removeEventListener("popstate", this.handlePopState);
     globalThis.removeEventListener("languagechange", this.handleLanguageChange);
     globalThis.removeEventListener("message", this.handleAuthMessage);
+    globalThis.removeEventListener("vite:preloadError", this.handlePreloadError);
   }
+
+  handlePreloadError = (e: Event) => {
+    const href = document.location?.href;
+    if (!href) return;
+    if (recoverFromStaleChunk(href)) {
+      e.preventDefault();
+    }
+  };
 
   handleAuthMessage = (e: MessageEvent) => {
     if (e.origin !== globalThis.location?.origin) return;
@@ -245,7 +259,11 @@ export class N0App extends LitElement {
   #navigationVersion = 0;
 
   @state()
-  accessor #failedNavigation: { url: URL; push: boolean } | null = null;
+  accessor #failedNavigation: {
+    url: URL;
+    push: boolean;
+    isChunkError: boolean;
+  } | null = null;
 
   async createAndInjectComponentForUrl(url: URL, push = false) {
     const navigationVersion = ++this.#navigationVersion;
@@ -268,8 +286,12 @@ export class N0App extends LitElement {
       await this.updateComplete;
     } catch (err) {
       if (navigationVersion === this.#navigationVersion && this.isConnected) {
+        const chunkError = isChunkLoadError(err);
+        if (chunkError && recoverFromStaleChunk(url.href)) {
+          return;
+        }
         console.error("[n0-app] Failed to load page:", err);
-        this.#failedNavigation = { url, push };
+        this.#failedNavigation = { url, push, isChunkError: chunkError };
       }
       return;
     }
@@ -292,8 +314,13 @@ export class N0App extends LitElement {
       ${failed ? html`
         <p role="alert">
           ${t("home.networkError", this.lang)}
-          <button type="button" @click="${() =>
-            this.createAndInjectComponentForUrl(failed.url, failed.push)}">
+          <button type="button" @click="${() => {
+            if (failed.isChunkError) {
+              globalThis.location?.assign(failed.url.href);
+              return;
+            }
+            void this.createAndInjectComponentForUrl(failed.url, failed.push);
+          }}">
             ${t("common.retry", this.lang)}
           </button>
         </p>
