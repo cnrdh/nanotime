@@ -1,6 +1,20 @@
+import "../css/watch-upload.css";
 import "./t0-segment-performance.ts";
 import type { SegmentTimingDetail } from "./t0-segment-performance.ts";
 import { buildFinishPerformance } from "../helpers/segment_performance.ts";
+import {
+  type DeviceLogErrorCode,
+  DeviceLogParseError,
+  MAX_DEVICE_LOG_BYTES,
+  type ParsedDeviceLog,
+  parseDeviceLogJson,
+} from "../helpers/device_log.ts";
+import {
+  deleteWatchLog,
+  getWatchLog,
+  saveWatchLog,
+  type WatchLogRecord,
+} from "../helpers/device_log_store.ts";
 import { html, LitElement, type PropertyValueMap, type TemplateResult } from "lit";
 import { consume } from "@lit/context";
 import { t0Icon } from "./icon.ts";
@@ -201,6 +215,43 @@ const fmtRankSummary = (s: RankStanding, lang: string): TemplateResult => {
     : null}`;
 };
 
+const mapWatchErrorMessage = (
+  code: DeviceLogErrorCode,
+  lang: string,
+): string => {
+  switch (code) {
+    case "empty":
+      return t("watch.errEmpty", lang);
+    case "too_large":
+      return t("watch.errTooLarge", lang, {
+        maxMb: Math.round(MAX_DEVICE_LOG_BYTES / (1024 * 1024)),
+      });
+    case "invalid_json":
+      return t("watch.errInvalidJson", lang);
+    case "not_object":
+      return t("watch.errNotObject", lang);
+    case "missing_device_log":
+      return t("watch.errMissingDeviceLog", lang);
+    case "missing_header":
+      return t("watch.errMissingHeader", lang);
+    case "missing_samples":
+      return t("watch.errMissingSamples", lang);
+    case "unusable_empty":
+      return t("watch.errUnusableEmpty", lang);
+    default:
+      return t("watch.errInvalidJson", lang);
+  }
+};
+
+const formatWatchDuration = (totalSec: number): string => {
+  const safe = Math.max(0, Math.round(totalSec));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+};
+
 @customElement("t0-athlete-dialog")
 export class T0AthleteDialog extends LitElement {
   @consume({ context, subscribe: true })
@@ -209,6 +260,9 @@ export class T0AthleteDialog extends LitElement {
 
   @query("dialog")
   accessor #dialog!: HTMLDialogElement;
+
+  @query("#t0-watch-file-input")
+  accessor #watchFileInput!: HTMLInputElement;
 
   @state()
   accessor #race: T0RaceContext | null = null;
@@ -267,6 +321,26 @@ export class T0AthleteDialog extends LitElement {
 
   @state()
   accessor #guessError = "";
+
+  @state()
+  accessor #watchRecord: WatchLogRecord | null = null;
+
+  @state()
+  accessor #watchParsed: ParsedDeviceLog | null = null;
+
+  @state()
+  accessor #watchLoading = false;
+
+  @state()
+  accessor #watchUploading = false;
+
+  @state()
+  accessor #watchDragOver = false;
+
+  @state()
+  accessor #watchError = "";
+
+  #watchLoadSeq = 0;
 
   #guessRequestIds = new Map<string, string>();
 
@@ -527,6 +601,15 @@ export class T0AthleteDialog extends LitElement {
     this.#debugOpen = false;
     this.#timesData = null;
     this.#loading = true;
+    this.#watchRecord = null;
+    this.#watchParsed = null;
+    this.#watchError = "";
+    this.#watchUploading = false;
+    this.#watchDragOver = false;
+    this.#watchLoading = Boolean(race.id && initialAth.id);
+    if (race.id && initialAth.id) {
+      void this.#loadStoredWatchLog(race.id, initialAth.id, lang);
+    }
     this.#maybeLoadOperator();
     await this.updateComplete;
     if (this.#dialog && !this.#dialog.open) {
@@ -554,6 +637,233 @@ export class T0AthleteDialog extends LitElement {
     if (this.#dialog?.open) {
       this.#dialog.close();
     }
+  }
+
+  async #loadStoredWatchLog(
+    raceId: string,
+    athleteId: string,
+    lang: string,
+  ) {
+    const seq = ++this.#watchLoadSeq;
+    this.#watchLoading = true;
+    this.#watchError = "";
+    try {
+      const stored = await getWatchLog(raceId, athleteId);
+      if (seq !== this.#watchLoadSeq) return;
+      if (stored) {
+        this.#watchRecord = stored;
+        this.#watchParsed = parseDeviceLogJson(stored.rawText);
+      } else {
+        this.#watchRecord = null;
+        this.#watchParsed = null;
+      }
+    } catch (err) {
+      if (seq !== this.#watchLoadSeq) return;
+      this.#watchRecord = null;
+      this.#watchParsed = null;
+      this.#watchError = err instanceof DeviceLogParseError
+        ? mapWatchErrorMessage(err.code, this.context?.lang || lang)
+        : t("watch.errReadFailed", this.context?.lang || lang);
+    } finally {
+      if (seq === this.#watchLoadSeq) {
+        this.#watchLoading = false;
+      }
+    }
+  }
+
+  async #handleWatchFile(file: File | undefined) {
+    const raceId = this.#race?.id ?? "";
+    const athleteId = this.#athlete?.id ?? "";
+    const lang = this.context?.lang || this.#lang;
+    if (!file || !raceId || !athleteId || this.#watchUploading) return;
+
+    this.#watchUploading = true;
+    this.#watchError = "";
+    try {
+      if (file.size === 0) {
+        this.#watchError = mapWatchErrorMessage("empty", lang);
+        return;
+      }
+      if (file.size > MAX_DEVICE_LOG_BYTES) {
+        this.#watchError = mapWatchErrorMessage("too_large", lang);
+        return;
+      }
+      const rawText = await file.text();
+      const parsed = parseDeviceLogJson(rawText);
+      const saved = await saveWatchLog({
+        raceId,
+        athleteId,
+        fileName: file.name,
+        byteLength: file.size,
+        rawText,
+      });
+      this.#watchRecord = saved;
+      this.#watchParsed = parsed;
+    } catch (err) {
+      if (err instanceof DeviceLogParseError) {
+        this.#watchError = mapWatchErrorMessage(err.code, lang);
+      } else {
+        this.#watchError = t("watch.errSaveFailed", lang);
+      }
+    } finally {
+      this.#watchUploading = false;
+      if (this.#watchFileInput) this.#watchFileInput.value = "";
+    }
+  }
+
+  async #removeWatchLog() {
+    const raceId = this.#race?.id ?? "";
+    const athleteId = this.#athlete?.id ?? "";
+    if (!raceId || !athleteId) return;
+    await deleteWatchLog(raceId, athleteId);
+    this.#watchRecord = null;
+    this.#watchParsed = null;
+    this.#watchError = "";
+  }
+
+  #openWatchSheet(hideUnpairedIdeal: boolean) {
+    const raceId = this.#race?.id ?? "";
+    const ath = this.#athlete;
+    if (!raceId || !ath?.id) return;
+    this.dispatchEvent(
+      new CustomEvent("t0-open-watch-sheet", {
+        bubbles: true,
+        composed: true,
+        detail: {
+          raceId,
+          athleteId: ath.id,
+          athlete: ath,
+          timesData: this.#timesData,
+          hideUnpairedIdeal,
+        },
+      }),
+    );
+  }
+
+  #renderWatchSection(lang: string, hideUnpairedIdeal: boolean) {
+    const parsed = this.#watchParsed;
+    const record = this.#watchRecord;
+
+    return html`
+      <section class="t0-watch-upload" aria-label="${t("watch.sectionTitle", lang)}">
+        <div class="t0-watch-upload-head">
+          <h3>${t("watch.sectionTitle", lang)}</h3>
+          <p>${t("watch.sectionSubtitle", lang)}</p>
+        </div>
+
+        <input
+          id="t0-watch-file-input"
+          class="t0-watch-file-input"
+          type="file"
+          accept=".json,application/json"
+          @change="${(e: Event) => {
+            const input = e.currentTarget as HTMLInputElement;
+            void this.#handleWatchFile(input.files?.[0]);
+          }}"
+        />
+
+        ${this.#watchLoading
+          ? html`<span class="text-xs text-muted-foreground">${t("watch.uploading", lang)}</span>`
+          : parsed && record
+          ? html`
+            <div class="t0-watch-file-meta mono">
+              <span>${record.fileName}</span>
+            </div>
+            <div class="t0-watch-summary-grid">
+              <div class="t0-watch-stat-chip">
+                <span class="t0-watch-stat-label">${t("watch.device", lang)}</span>
+                <span class="t0-watch-stat-value">${parsed.device.name || "—"}</span>
+              </div>
+              <div class="t0-watch-stat-chip">
+                <span class="t0-watch-stat-label">${t("watch.distance", lang)}</span>
+                <span class="t0-watch-stat-value mono">${parsed.header.distanceKm.toFixed(2)} ${t("watch.unitKm", lang)}</span>
+              </div>
+              <div class="t0-watch-stat-chip">
+                <span class="t0-watch-stat-label">${t("watch.duration", lang)}</span>
+                <span class="t0-watch-stat-value mono">${formatWatchDuration(parsed.durationSec)}</span>
+              </div>
+              <div class="t0-watch-stat-chip">
+                <span class="t0-watch-stat-label">${t("watch.ascent", lang)}</span>
+                <span class="t0-watch-stat-value mono">${parsed.header.ascentM !== null
+                  ? `${Math.round(parsed.header.ascentM)} ${t("watch.unitM", lang)}`
+                  : "—"}</span>
+              </div>
+              <div class="t0-watch-stat-chip">
+                <span class="t0-watch-stat-label">${t("watch.samples", lang)}</span>
+                <span class="t0-watch-stat-value mono">${parsed.channelAvailability.totalSamples}</span>
+              </div>
+            </div>
+            <div class="t0-watch-actions">
+              <button
+                type="button"
+                class="t0-btn-primary"
+                @click="${() => this.#openWatchSheet(hideUnpairedIdeal)}"
+              >
+                ${t0Icon("activity")}
+                <span>${t("watch.openAnalysis", lang)}</span>
+              </button>
+              <button
+                type="button"
+                class="t0-btn-secondary"
+                ?disabled="${this.#watchUploading}"
+                @click="${() => this.#watchFileInput?.click()}"
+              >
+                ${t0Icon("pencil")}
+                <span>${t("watch.replace", lang)}</span>
+              </button>
+              <button
+                type="button"
+                class="t0-btn-secondary"
+                ?disabled="${this.#watchUploading}"
+                @click="${() => void this.#removeWatchLog()}"
+              >
+                ${t0Icon("trash")}
+                <span>${t("watch.remove", lang)}</span>
+              </button>
+            </div>
+          `
+          : html`
+            <div
+              class="t0-watch-dropzone"
+              data-dragover="${this.#watchDragOver}"
+              @dragover="${(e: DragEvent) => {
+                e.preventDefault();
+                this.#watchDragOver = true;
+              }}"
+              @dragleave="${() => {
+                this.#watchDragOver = false;
+              }}"
+              @drop="${(e: DragEvent) => {
+                e.preventDefault();
+                this.#watchDragOver = false;
+                void this.#handleWatchFile(e.dataTransfer?.files?.[0]);
+              }}"
+              @click="${() => this.#watchFileInput?.click()}"
+            >
+              <span class="t0-watch-dropzone-icon">${t0Icon("upload")}</span>
+              <p class="t0-watch-dropzone-hint">
+                ${this.#watchUploading ? t("watch.uploading", lang) : t("watch.dropHint", lang)}
+              </p>
+              <button
+                type="button"
+                class="t0-btn-secondary"
+                ?disabled="${this.#watchUploading}"
+                @click="${(e: Event) => {
+                  e.stopPropagation();
+                  this.#watchFileInput?.click();
+                }}"
+              >
+                ${t0Icon("upload")}
+                <span>${t("watch.chooseFile", lang)}</span>
+              </button>
+            </div>
+          `}
+
+        ${this.#watchError
+          ? html`<p class="t0-watch-error" role="alert">${this.#watchError}</p>`
+          : null}
+      </section>
+    `;
   }
 
   #handleBackdropClick(e: MouseEvent) {
@@ -978,6 +1288,9 @@ export class T0AthleteDialog extends LitElement {
                       .lang="${lang}"
                     ></t0-segment-performance>`}
               </section>
+
+              <!-- Sport Watch DeviceLog Upload & Summary -->
+              ${this.#renderWatchSection(lang, hideUnpairedIdeal)}
 
               <!-- Operator Controls (lazy-loaded only when authenticated & authorized) -->
               ${canEdit && this.#operatorReady && this.#race

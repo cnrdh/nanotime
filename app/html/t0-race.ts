@@ -38,6 +38,10 @@ import {
   type TimeSignalJson,
 } from "t0/server/timing/signal_event.ts";
 import type { T0AthleteDialog } from "./t0-athlete-dialog.ts";
+import type {
+  T0AthleteWatchSheet,
+  WatchSheetTimesData,
+} from "./t0-athlete-watch-sheet.ts";
 import type { T0RaceSetup } from "./t0-race-setup.ts";
 
 const TIME_SIGNAL_OPS = new Set(["pass", "gate", "start"]);
@@ -250,6 +254,9 @@ export class T0Race extends LitElement {
   @query("t0-athlete-dialog")
   accessor #athleteDialog!: T0AthleteDialog;
 
+  @query("t0-athlete-watch-sheet")
+  accessor #watchSheet!: T0AthleteWatchSheet;
+
   @query("#t0-race-sheet")
   accessor #sheetDialog!: HTMLDialogElement;
 
@@ -259,7 +266,11 @@ export class T0Race extends LitElement {
   #savedDocumentTitle: string | null = null;
   #printMql: MediaQueryList | null = null;
   #pendingAthleteParam: string | null = null;
+  #pendingWatchOpen = false;
   #activeAthleteId: string | null = null;
+  #watchAthleteId: string | null = null;
+  #returnToAthleteOnWatchClose = false;
+  #watchSheetLoadPromise: Promise<void> | null = null;
   #setupImportStarted = false;
   #chunkFetchMode: "public" | "operator-fresh" | "operator-private" = "public";
   #retriedAuthNotFound = false;
@@ -283,6 +294,7 @@ export class T0Race extends LitElement {
   };
 
   #syncUrl(tab = this.#sheetOpen ? this.#sheetTab : this.activeTab) {
+    if (this.#watchAthleteId !== null || this.#activeAthleteId !== null) return;
     const id = this.getAttribute("id");
     if (!id) return;
     const params = new URLSearchParams(globalThis.location?.search ?? "");
@@ -351,23 +363,146 @@ export class T0Race extends LitElement {
   };
 
   #handleCloseAthlete = () => {
+    if (this.#watchAthleteId !== null) {
+      this.#activeAthleteId = null;
+      return;
+    }
     if (this.#activeAthleteId !== null) {
       this.#activeAthleteId = null;
       this.#syncUrl(this.activeTab);
     }
   };
 
+  #ensureWatchSheetLoaded(): Promise<void> {
+    if (
+      typeof customElements !== "undefined" &&
+      customElements.get("t0-athlete-watch-sheet")
+    ) {
+      return Promise.resolve();
+    }
+    if (!this.#watchSheetLoadPromise) {
+      this.#watchSheetLoadPromise = import("./t0-athlete-watch-sheet.ts")
+        .then(() => undefined)
+        .catch((err) => {
+          this.#watchSheetLoadPromise = null;
+          throw err;
+        });
+    }
+    return this.#watchSheetLoadPromise;
+  }
+
+  #handleOpenWatchSheet = async (e: Event) => {
+    const detail = (
+      e as CustomEvent<{
+        raceId?: string;
+        athleteId?: string;
+        athlete?: Starter;
+        timesData?: WatchSheetTimesData | null;
+        hideUnpairedIdeal?: boolean;
+      }>
+    ).detail;
+    const raceId = detail?.raceId ?? this.getAttribute("id") ?? this.race?.id ?? "";
+    const athleteId = detail?.athleteId ?? detail?.athlete?.id ?? "";
+    const athlete = detail?.athlete ??
+      this.race?.athletes?.find((a) => a.id === athleteId);
+    if (!raceId || !athlete?.id) return;
+
+    const lang = this.context?.lang ?? this.lang ?? "nb";
+    this.#returnToAthleteOnWatchClose = this.#activeAthleteId === athlete.id ||
+      Boolean(this.#athleteDialog?.querySelector("dialog")?.open);
+    this.#watchAthleteId = athlete.id;
+    this.#activeAthleteId = null;
+    this.#athleteDialog?.close();
+
+    history.replaceState(
+      null,
+      "",
+      `/race/${encodeURIComponent(raceId)}/${encodeURIComponent(athlete.id)}/watch`,
+    );
+
+    try {
+      await this.#ensureWatchSheetLoaded();
+      await this.updateComplete;
+      if (!this.#watchSheet || this.#watchAthleteId !== athlete.id) return;
+      await this.#watchSheet.open(
+        this.race,
+        athlete,
+        lang,
+        detail?.timesData ?? null,
+        { hideUnpairedIdeal: detail?.hideUnpairedIdeal },
+      );
+    } catch (err) {
+      console.error("[t0-race] Failed to load watch sheet:", err);
+      this.#watchAthleteId = null;
+      this.#returnToAthleteOnWatchClose = false;
+      this.#syncUrl(this.activeTab);
+    }
+  };
+
+  #handleCloseWatchSheet = () => {
+    const closingAthleteId = this.#watchAthleteId;
+    const shouldReturnToAthlete = this.#returnToAthleteOnWatchClose;
+    this.#watchAthleteId = null;
+    this.#returnToAthleteOnWatchClose = false;
+    if (!closingAthleteId) return;
+
+    const raceId = this.getAttribute("id") ?? this.race?.id ?? "";
+    const athlete = this.race?.athletes?.find((a) => a.id === closingAthleteId);
+    if (shouldReturnToAthlete && raceId && athlete && this.#athleteDialog) {
+      const lang = this.context?.lang ?? this.lang ?? "nb";
+      this.#activeAthleteId = athlete.id;
+      history.replaceState(
+        null,
+        "",
+        `/race/${encodeURIComponent(raceId)}/${encodeURIComponent(athlete.id)}`,
+      );
+      void this.#athleteDialog.open(this.race, athlete, lang);
+      return;
+    }
+    this.#syncUrl(this.activeTab);
+  };
+
   async #maybeOpenPendingAthlete() {
     const target = this.#pendingAthleteParam;
-    if (!target || this.#loading || !this.race?.athletes?.length) return;
+    if (
+      !target ||
+      this.#loading ||
+      !this.#machine?.hydrated ||
+      !this.race?.athletes?.length
+    ) {
+      return;
+    }
     const match = this.race.athletes.find(
       (a) => a.id === target || (a.bib !== undefined && String(a.bib) === target),
     );
+    const openWatch = this.#pendingWatchOpen;
     this.#pendingAthleteParam = null;
+    this.#pendingWatchOpen = false;
     if (!match) return;
     await this.updateComplete;
-    if (!this.#athleteDialog) return;
     const lang = this.context?.lang ?? this.lang ?? "nb";
+    if (openWatch) {
+      this.#watchAthleteId = match.id;
+      this.#returnToAthleteOnWatchClose = false;
+      try {
+        await this.#ensureWatchSheetLoaded();
+        await this.updateComplete;
+        if (!this.#watchSheet || this.#watchAthleteId !== match.id) return;
+        const entry = this.#machine.getResults().get(match.id) ?? null;
+        const canEdit = canEditRace(this.context?.auth?.user, this.race);
+        const hideUnpairedIdeal =
+          this.race.competition === "ideal" && !entry?.ideal && !canEdit;
+        await this.#watchSheet.open(this.race, match, lang, entry, {
+          hideUnpairedIdeal,
+        });
+      } catch (err) {
+        console.error("[t0-race] Failed to open pending watch sheet:", err);
+        this.#watchAthleteId = null;
+        this.#syncUrl(this.activeTab);
+      }
+      return;
+    }
+    if (!this.#athleteDialog) return;
     this.#activeAthleteId = match.id;
     this.#athleteDialog.open(this.race, match, lang, null, new URL(location.href).searchParams.get("heat"));
   }
@@ -674,6 +809,8 @@ export class T0Race extends LitElement {
     }).catch((error) => console.warn("Unable to load club places", error));
     this.addEventListener("t0-open-athlete", this.#handleOpenAthlete);
     this.addEventListener("t0-close-athlete", this.#handleCloseAthlete);
+    this.addEventListener("t0-open-watch-sheet", this.#handleOpenWatchSheet);
+    this.addEventListener("t0-close-watch-sheet", this.#handleCloseWatchSheet);
     this.addEventListener("t0-navigate-filter", this.#handleNavigateFilter);
     this.addEventListener("t0-startlist-updated", this.#handleStartlistUpdated);
     this.addEventListener("t0-race-updated", this.#handleRaceUpdated);
@@ -691,6 +828,7 @@ export class T0Race extends LitElement {
     const athleteParam = this.getAttribute("athlete") ||
       new URLSearchParams(globalThis.location?.search ?? "").get("athlete");
     this.#pendingAthleteParam = athleteParam?.trim() || null;
+    this.#pendingWatchOpen = this.getAttribute("watch") === "1";
     this.#debugEnabled = true;
 
     switch (tabAttr) {
@@ -1105,6 +1243,7 @@ export class T0Race extends LitElement {
         </main>
 
         <t0-athlete-dialog></t0-athlete-dialog>
+        <t0-athlete-watch-sheet></t0-athlete-watch-sheet>
         <dialog
           id="t0-race-sheet"
           class="t0-dialog t0-race-sheet${isDebugFullscreen
@@ -1194,6 +1333,8 @@ export class T0Race extends LitElement {
     this.#machine = null;
     this.removeEventListener("t0-open-athlete", this.#handleOpenAthlete);
     this.removeEventListener("t0-close-athlete", this.#handleCloseAthlete);
+    this.removeEventListener("t0-open-watch-sheet", this.#handleOpenWatchSheet);
+    this.removeEventListener("t0-close-watch-sheet", this.#handleCloseWatchSheet);
     this.removeEventListener("t0-navigate-filter", this.#handleNavigateFilter);
     this.removeEventListener("t0-startlist-updated", this.#handleStartlistUpdated);
     this.removeEventListener("t0-race-updated", this.#handleRaceUpdated);
