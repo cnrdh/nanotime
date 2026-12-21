@@ -17,6 +17,13 @@ export const T0R2Origin =
 import type { Org, Race, Starter } from "t0/server/types.ts";
 
 const orgs: Map<string, Org> = new Map();
+const knownPrivateRaceIds = new Set<string>();
+
+export const setRacePrivacyHint = (id: string, isPublic: boolean): void => {
+  if (!id) return;
+  if (isPublic) knownPrivateRaceIds.delete(id);
+  else knownPrivateRaceIds.add(id);
+};
 
 export const apiUrl = (path: URL | string): URL => {
   if (path instanceof URL) {
@@ -68,21 +75,27 @@ export const r2SnapshotUrl = (path: URL | string): URL | null => {
   const p = resolved.pathname;
   let m: RegExpMatchArray | null;
   if ((m = p.match(/^\/api\/race\/([^/]+)\/signal\/([\w.-]+)$/))) {
+    if (knownPrivateRaceIds.has(m[1])) return null;
     return new URL(`/v0/race/${m[1]}/signal/${m[2]}`, T0R2Origin);
   }
   if ((m = p.match(/^\/api\/race\/([^/]+)\/raw\/emit\/([\w.-]+)$/))) {
+    if (knownPrivateRaceIds.has(m[1])) return null;
     return new URL(`/v0/race/${m[1]}/raw/emit/${m[2]}`, T0R2Origin);
   }
   if ((m = p.match(/^\/api\/race\/([^/]+)$/)) && m[1] !== "list") {
+    if (knownPrivateRaceIds.has(m[1])) return null;
     return new URL(`/v0/race/${m[1]}/meta.json`, T0R2Origin);
   }
   if ((m = p.match(/^\/api\/athletes\/([^/]+)$/))) {
+    if (knownPrivateRaceIds.has(m[1])) return null;
     return new URL(`/v0/race/${m[1]}/startlist.ndjson`, T0R2Origin);
   }
   if ((m = p.match(/^\/api\/times\/([^/]+)$/))) {
+    if (knownPrivateRaceIds.has(m[1])) return null;
     return new URL(`/v0/race/${m[1]}/times.ndjson`, T0R2Origin);
   }
   if ((m = p.match(/^\/api\/live\/([^/]+)\/snapshot$/))) {
+    if (knownPrivateRaceIds.has(m[1])) return null;
     return new URL(`/v0/race/${m[1]}/live.ndjson`, T0R2Origin);
   }
   return null;
@@ -105,7 +118,11 @@ export const getX = async <T>(what: string, id?: string) => {
   const path = id ? [what, id].join("/") : [what].join("/");
   const r = await fetchT0(path);
   if (r?.ok) {
-    return (await r.json())?.[what] as T;
+    const value = (await r.json())?.[what] as T;
+    if (what === "race" && id && value && typeof value === "object") {
+      setRacePrivacyHint(id, (value as unknown as Race).public !== false);
+    }
+    return value;
   }
 };
 
@@ -196,6 +213,7 @@ export const getXNdjson = <T>(what: string, id?: string) => {
 export const getRaces = async (fetchFn: typeof fetch = fetch) => {
   const races = await getNdjsonStrict<Race>("race/list", fetchFn);
   for (const race of races) {
+    setRacePrivacyHint(race.id, race.public !== false);
     if (false === "org" in race && race.orgs?.length) {
       (race as Race & { org?: unknown }).org = {
         ...race.orgs[0],

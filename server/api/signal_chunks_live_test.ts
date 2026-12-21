@@ -7,7 +7,12 @@ import { pollRaceTimingOnce } from "../ingest/emit/sync_race.ts";
 import { SqliteStorage } from "../storage/sqlite.ts";
 import type { EmitIncident, EmitIncidentApiV1 } from "../ingest/emit/types.ts";
 import type { EmitStation, Race, Starter } from "../types.ts";
-import { createSignalChunksHandler, createSignalChunkNdjsonHandler } from "./signal_chunks_handler.ts";
+import {
+  createSignalChunkNdjsonHandler,
+  createSignalChunksHandler,
+  getCachedRaceDualChunks,
+  invalidateDualChunkCache,
+} from "./signal_chunks_handler.ts";
 
 const serial = 876200543;
 const station: EmitStation = { id: String(serial), serial, type: "emit", role: "finish", code: 248, via: "https://api.emit.se/v1" };
@@ -155,5 +160,58 @@ test("persisted immutable manifests still honor after sequence filtering", async
     assert.deepEqual(next.chunks.map((chunk: { seq: number }) => chunk.seq), [2]);
     const end = await (await api.request(`/race/${race.id}/chunks?after=2`)).json();
     assert.deepEqual(end.chunks, []);
+  } finally { await storage.close(); }
+});
+
+test("per-request StorageBackend wrappers sharing cacheKey reuse resolved dual chunks and honor invalidation", async () => {
+  const storage = new SqliteStorage(":memory:");
+  try {
+    const race = makeRace();
+    await storage.saveRace(race);
+    await storage.saveRaceTagSignal({
+      raceId: race.id,
+      timer: String(serial),
+      code: 248,
+      tag: "4515433",
+      seq: 1n,
+      ns: Temporal.ZonedDateTime.from("2026-12-20T12:24:16.153+01:00[Europe/Oslo]").epochNanoseconds,
+    });
+
+    const sharedDbHandle = {};
+    let tagReads = 0;
+    const makePerRequestWrapper = (): typeof storage =>
+      new Proxy(storage, {
+        get(target, prop, receiver) {
+          if (prop === "cacheKey") return sharedDbHandle;
+          if (prop === "listRaceTagSignals") {
+            return async (raceId: string) => {
+              tagReads += 1;
+              return await target.listRaceTagSignals(raceId);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+
+    // Request 1 (/chunks) builds and caches resolved chunks under sharedDbHandle
+    const req1 = makePerRequestWrapper();
+    const built1 = await getCachedRaceDualChunks(race, req1, "nte0", "public");
+    assert.equal(built1.length, 1);
+    assert.equal(tagReads, 1);
+
+    // Request 2 (/signal/000001-...nte0) uses a brand-new StorageBackend wrapper
+    // with the same cacheKey -> hits resolved cache with 0 extra signal reads
+    const req2 = makePerRequestWrapper();
+    const built2 = await getCachedRaceDualChunks(race, req2, "nte0", "public");
+    assert.equal(built2.length, 1);
+    assert.equal(built2[0].signalName, built1[0].signalName);
+    assert.equal(tagReads, 1);
+
+    // Explicit invalidation clears the shared cacheKey entry
+    invalidateDualChunkCache(req2, race.id);
+    const req3 = makePerRequestWrapper();
+    await getCachedRaceDualChunks(race, req3, "nte0", "public");
+    assert.equal(tagReads, 2);
   } finally { await storage.close(); }
 });
