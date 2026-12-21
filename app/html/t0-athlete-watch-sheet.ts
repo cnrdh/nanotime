@@ -48,6 +48,18 @@ import {
   projectGpsTrack,
   type TimeSeriesPathResult,
 } from "../helpers/watch_charts.ts";
+import {
+  buildWatchComparisonCandidates,
+  computeWatchRivalComparison,
+  formatSignedDeltaSec,
+  type RivalSegmentDelta,
+  type SampledRivalState,
+  sampleRivalAtTime,
+  type SegmentTerrainKind,
+  type WatchComparisonCandidate,
+  type WatchComparisonCandidateSet,
+  type WatchRivalComparison,
+} from "../helpers/watch_comparison.ts";
 
 export type { T0RaceContext };
 
@@ -71,6 +83,7 @@ const PLAYBACK_RATES: readonly PlaybackRate[] = [1, 2, 5, 10, 25, 50];
 const CHART_W = 760;
 const CHART_H = 164;
 const CHART_H_ELEV = 196;
+const CHART_H_DELTA = 204;
 const PAD_L = 48;
 const PAD_R = 48;
 const PAD_T = 12;
@@ -130,7 +143,7 @@ interface PrecomputedCharts {
     pressDomain: NumericDomain;
   };
   projectedGps: ProjectedGpsTrack;
-  gpsByColor: Record<MapColorMode, ColoredGpsResult>;
+  gpsByColor: Record<Exclude<MapColorMode, "delta">, ColoredGpsResult>;
 }
 
 const mapWatchErrorMessage = (
@@ -678,9 +691,9 @@ const precomputeCharts = (parsed: ParsedDeviceLog): PrecomputedCharts => {
     domain: pressDomain,
   };
 
-  // 7. Map projection & 4 color modes
+  // 7. Map projection & base 4 color modes (delta color mode is derived per selected rival)
   const projectedGps = projectGpsTrack(gps, MAP_W, MAP_H, MAP_PAD);
-  const gpsByColor: Record<MapColorMode, ColoredGpsResult> = {
+  const gpsByColor: Record<Exclude<MapColorMode, "delta">, ColoredGpsResult> = {
     speed: buildGpsColoredSegments(projectedGps, parsed, "speed"),
     altitude: buildGpsColoredSegments(projectedGps, parsed, "altitude"),
     verticalSpeed: buildGpsColoredSegments(
@@ -817,6 +830,29 @@ export class T0AthleteWatchSheet extends LitElement {
   @state()
   accessor #isFullscreen = false;
 
+  @state()
+  accessor #candidateSet: WatchComparisonCandidateSet | null = null;
+
+  @state()
+  accessor #selectedRivalId: string | null = null;
+
+  @state()
+  accessor #comparison: WatchRivalComparison | null = null;
+
+  @state()
+  accessor #deltaGpsSegments: ColoredGpsResult | null = null;
+
+  @state()
+  accessor #selectedSegmentIdx: number | null = null;
+
+  @state()
+  accessor #rivalQuery = "";
+
+  @state()
+  accessor #rivalDropdownOpen = false;
+
+  #userPickedMapColor = false;
+  #unsubscribeMachine: (() => void) | null = null;
   #loadSeq = 0;
   #rafId: number | null = null;
   #lastFrameMs = 0;
@@ -841,6 +877,8 @@ export class T0AthleteWatchSheet extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.#stopPlayback();
+    this.#unsubscribeMachine?.();
+    this.#unsubscribeMachine = null;
     document.removeEventListener(
       "fullscreenchange",
       this.#handleFullscreenChange,
@@ -910,15 +948,27 @@ export class T0AthleteWatchSheet extends LitElement {
   ): Promise<void> {
     const seq = ++this.#loadSeq;
     this.#stopPlayback();
+    this.#unsubscribeMachine?.();
+    this.#unsubscribeMachine = null;
     this.#race = race;
     this.#athlete = athlete;
     this.#lang = lang;
-    this.#timesData = timesData ?? null;
+    this.#timesData =
+      timesData ?? race.machine?.getResults().get(athlete.id) ?? null;
     this.#hideUnpairedIdeal = Boolean(opts?.hideUnpairedIdeal);
     this.#record = null;
     this.#parsed = null;
     this.#charts = null;
     this.#alignment = null;
+    this.#candidateSet = null;
+    this.#selectedRivalId = null;
+    this.#comparison = null;
+    this.#deltaGpsSegments = null;
+    this.#selectedSegmentIdx = null;
+    this.#rivalQuery = "";
+    this.#rivalDropdownOpen = false;
+    this.#userPickedMapColor = false;
+    this.#mapColorBy = "speed";
     this.#error = "";
     this.#loading = true;
     this.#uploading = false;
@@ -929,6 +979,20 @@ export class T0AthleteWatchSheet extends LitElement {
     this.#mapZoom = 1;
     this.#mapPanX = 0;
     this.#mapPanY = 0;
+
+    if (race.machine) {
+      this.#unsubscribeMachine = race.machine.subscribe(() => {
+        if (!this.#athlete || !this.#parsed) return;
+        const latest = race.machine?.getResults().get(this.#athlete.id);
+        if (latest) {
+          this.#timesData = latest;
+          this.#alignment = alignWatchToRace(this.#parsed, this.#timesData, {
+            hideUnpairedIdeal: this.#hideUnpairedIdeal,
+          });
+        }
+        this.#recomputeComparison();
+      });
+    }
 
     await this.updateComplete;
     if (this.#dialog && !this.#dialog.open) {
@@ -983,10 +1047,111 @@ export class T0AthleteWatchSheet extends LitElement {
     } else {
       this.#windowTab = "Summary";
     }
+
+    this.#recomputeComparison();
+  }
+
+  #recomputeComparison() {
+    const race = this.#race;
+    const ath = this.#athlete;
+    const parsed = this.#parsed;
+    const charts = this.#charts;
+    if (!race || !ath || !parsed || !charts) {
+      this.#candidateSet = null;
+      this.#comparison = null;
+      this.#deltaGpsSegments = null;
+      return;
+    }
+
+    const machine = race.machine;
+    const athletes = machine ? [...machine.getAthletes()] : (race.athletes ?? []);
+    const results: ReadonlyMap<string, WatchSheetTimesData> = machine
+      ? machine.getResults()
+      : new Map();
+    const targetTimes = this.#timesData ?? results.get(ath.id) ?? null;
+
+    const candidateSet = buildWatchComparisonCandidates(
+      athletes,
+      results,
+      ath,
+      { hideUnpairedIdeal: this.#hideUnpairedIdeal },
+    );
+    this.#candidateSet = candidateSet;
+
+    if (
+      !this.#selectedRivalId ||
+      !candidateSet.candidates.some((c) => c.id === this.#selectedRivalId)
+    ) {
+      this.#selectedRivalId = candidateSet.defaultRivalId;
+    }
+
+    const rival =
+      candidateSet.candidates.find((c) => c.id === this.#selectedRivalId) ??
+      null;
+    if (!rival) {
+      this.#comparison = null;
+      this.#deltaGpsSegments = null;
+      if (this.#mapColorBy === "delta") this.#mapColorBy = "speed";
+      return;
+    }
+
+    const rivalTimes = results.get(rival.id) ?? null;
+    const targetCat = (ath.cat ?? "").trim();
+    const classPeerTimes: WatchSheetTimesData[] = [];
+    if (targetCat) {
+      for (const peer of athletes) {
+        if ((peer.cat ?? "").trim() !== targetCat) continue;
+        const pt = results.get(peer.id);
+        if (pt) classPeerTimes.push(pt);
+      }
+    }
+
+    const comparison = computeWatchRivalComparison({
+      parsed,
+      alignment: this.#alignment,
+      targetTimes,
+      rival,
+      rivalTimes,
+      classPeerTimes,
+    });
+    this.#comparison = comparison;
+    this.#deltaGpsSegments = comparison
+      ? buildGpsColoredSegments(charts.projectedGps, parsed, "delta", comparison)
+      : null;
+
+    if (comparison && !this.#userPickedMapColor) {
+      this.#mapColorBy = "delta";
+    } else if (!comparison && this.#mapColorBy === "delta") {
+      this.#mapColorBy = "speed";
+    }
+  }
+
+  #selectRival(rivalId: string) {
+    if (this.#selectedRivalId === rivalId) {
+      this.#rivalDropdownOpen = false;
+      this.#rivalQuery = "";
+      return;
+    }
+    this.#selectedRivalId = rivalId;
+    this.#selectedSegmentIdx = null;
+    this.#rivalDropdownOpen = false;
+    this.#rivalQuery = "";
+    this.#recomputeComparison();
+  }
+
+  #selectSegment(seg: RivalSegmentDelta) {
+    if (this.#selectedSegmentIdx === seg.index) {
+      this.#selectedSegmentIdx = null;
+      return;
+    }
+    this.#selectedSegmentIdx = seg.index;
+    this.#seekTo(seg.startWatchSec);
   }
 
   close(): void {
     this.#stopPlayback();
+    this.#unsubscribeMachine?.();
+    this.#unsubscribeMachine = null;
     this.#exitNativeFullscreenSafely();
     if (this.#dialog?.open) {
       this.#dialog.close();
@@ -1057,6 +1222,11 @@ export class T0AthleteWatchSheet extends LitElement {
     this.#parsed = null;
     this.#charts = null;
     this.#alignment = null;
+    this.#candidateSet = null;
+    this.#selectedRivalId = null;
+    this.#comparison = null;
+    this.#deltaGpsSegments = null;
+    this.#selectedSegmentIdx = null;
     this.#error = "";
     this.#replaceOpen = false;
   }
@@ -1277,10 +1447,25 @@ export class T0AthleteWatchSheet extends LitElement {
       this.#selectedWindowIdx !== null
         ? parsed.windows.find((w) => w.index === this.#selectedWindowIdx) ?? null
         : null;
+    const selectedSeg =
+      this.#selectedSegmentIdx !== null
+        ? this.#comparison?.segments[this.#selectedSegmentIdx] ?? null
+        : null;
 
     const timeTicks = computeTicks(0, dur, 5);
 
     return svg`
+      ${selectedSeg
+        ? svg`<rect
+            x="${xAtSec(selectedSeg.startWatchSec, dur).toFixed(2)}"
+            y="${padTop}"
+            width="${Math.max(2, xAtSec(selectedSeg.endWatchSec, dur) - xAtSec(selectedSeg.startWatchSec, dur)).toFixed(2)}"
+            height="${plotH}"
+            fill="${selectedSeg.deltaSec < 0 ? "#10b981" : "#f43f5e"}"
+            opacity="0.12"
+          />`
+        : null}
+
       ${selectedWin
         ? svg`<rect
             x="${xAtSec(selectedWin.startSec, dur).toFixed(2)}"
@@ -1391,10 +1576,15 @@ export class T0AthleteWatchSheet extends LitElement {
     });
   }
 
-  #renderPlaybackBar(lang: string, sampled: ReturnType<typeof sampleAtTime>) {
+  #renderPlaybackBar(
+    lang: string,
+    sampled: ReturnType<typeof sampleAtTime>,
+    sampledRival: SampledRivalState,
+  ) {
     const parsed = this.#parsed!;
     const dur = Math.max(1e-6, parsed.durationSec);
     const alignment = this.#alignment;
+    const comparison = this.#comparison;
     const activeLap = sampled.activeWindows.find((w) => w.type === "Autolap") ??
       sampled.activeWindows.find((w) => w.type === "Lap") ??
       null;
@@ -1528,22 +1718,320 @@ export class T0AthleteWatchSheet extends LitElement {
                 <span class="t0-watch-live-val mono">${windowTypeLabel(activeLap.type, lang)} ${activeLap.index + 1}</span>
               </div>`
             : null}
+          ${comparison && sampledRival.cumDeltaSec !== null
+            ? html`<div class="t0-watch-live-cell">
+                <span class="t0-watch-live-label">${t("watch.rivalLiveGap", lang)}</span>
+                <span
+                  class="t0-watch-live-val mono t0-watch-delta-text"
+                  data-tone="${sampledRival.cumDeltaSec < -0.05 ? "gain" : sampledRival.cumDeltaSec > 0.05 ? "loss" : "even"}"
+                >${formatSignedDeltaSec(sampledRival.cumDeltaSec)}</span>
+              </div>`
+            : null}
+          ${comparison && sampledRival.activeSegment
+            ? html`<div class="t0-watch-live-cell">
+                <span class="t0-watch-live-label">${sampledRival.activeSegment.fromLabel} → ${sampledRival.activeSegment.toLabel}</span>
+                <span
+                  class="t0-watch-live-val mono t0-watch-delta-text"
+                  data-tone="${sampledRival.activeSegment.deltaSec < -0.05 ? "gain" : sampledRival.activeSegment.deltaSec > 0.05 ? "loss" : "even"}"
+                >${formatSignedDeltaSec(sampledRival.activeSegment.deltaSec)}${sampledRival.activeSegment.legRank !== null ? ` (#${sampledRival.activeSegment.legRank}/${sampledRival.activeSegment.legTotal})` : ""}</span>
+              </div>`
+            : null}
         </div>
       </section>
     `;
   }
 
-  #renderMapCard(lang: string, sampled: ReturnType<typeof sampleAtTime>) {
+  #terrainKindLabel(kind: SegmentTerrainKind, lang: string): string {
+    switch (kind) {
+      case "climb":
+        return t("watch.rivalTerrainClimb", lang);
+      case "descent":
+        return t("watch.rivalTerrainDescent", lang);
+      case "rolling":
+        return t("watch.rivalTerrainRolling", lang);
+    }
+  }
+
+  #renderRivalComparisonBar(lang: string) {
+    const cset = this.#candidateSet;
+    if (!cset || cset.candidates.length === 0) return null;
+    const comp = this.#comparison;
+    const activeRival =
+      comp?.rival ??
+      cset.candidates.find((c) => c.id === this.#selectedRivalId) ??
+      null;
+
+    const q = this.#rivalQuery.trim().toLowerCase();
+    const filteredCandidates = q
+      ? cset.candidates.filter((c) => {
+          const hay = [
+            c.name,
+            c.club,
+            c.cat,
+            c.bib !== null ? String(c.bib) : "",
+            c.classRank !== null ? `#${c.classRank}` : "",
+          ]
+            .join(" ")
+            .toLowerCase();
+          return hay.includes(q);
+        })
+      : cset.candidates;
+
+    const quickChip = (
+      cand: WatchComparisonCandidate | null,
+      prefixLabel: string,
+    ) => {
+      if (!cand) return null;
+      const selected = this.#selectedRivalId === cand.id;
+      return html`
+        <button
+          type="button"
+          class="t0-watch-rival-chip"
+          aria-pressed="${selected}"
+          @click="${() => this.#selectRival(cand.id)}"
+        >
+          <span class="t0-watch-rival-chip-tag">${prefixLabel}</span>
+          <span class="t0-watch-rival-chip-name">${cand.classRank !== null ? `#${cand.classRank} ` : ""}${cand.name}</span>
+          ${cand.totalDeltaSec !== null
+            ? html`<span
+                class="mono t0-watch-delta-text"
+                data-tone="${cand.totalDeltaSec < -0.05 ? "gain" : cand.totalDeltaSec > 0.05 ? "loss" : "even"}"
+              >${formatSignedDeltaSec(cand.totalDeltaSec)}</span>`
+            : null}
+        </button>
+      `;
+    };
+
+    return html`
+      <section class="t0-watch-rival-bar" aria-label="${t("watch.rivalCompareTitle", lang)}">
+        <div class="t0-watch-rival-picker-row">
+          <div class="t0-watch-rival-quick-group">
+            <span class="t0-watch-rival-heading">${t("watch.rivalCompareWith", lang)}</span>
+            ${quickChip(
+              cset.classWinner,
+              cset.classWinner?.isClassWinner
+                ? t("watch.rivalClassWinner", lang)
+                : t("watch.rivalRunnerUp", lang),
+            )}
+            ${cset.justAhead && cset.justAhead.id !== cset.classWinner?.id
+              ? quickChip(cset.justAhead, t("watch.rivalJustAhead", lang))
+              : null}
+            ${cset.justBehind && cset.justBehind.id !== cset.classWinner?.id
+              ? quickChip(cset.justBehind, t("watch.rivalJustBehind", lang))
+              : null}
+          </div>
+
+          <div class="t0-watch-rival-search-wrap">
+            <div class="t0-watch-rival-input-box">
+              ${t0Icon("search")}
+              <input
+                type="search"
+                class="t0-watch-rival-input"
+                .value="${this.#rivalQuery}"
+                placeholder="${activeRival
+                  ? `${activeRival.classRank !== null ? `#${activeRival.classRank} ` : ""}${activeRival.name}`
+                  : t("watch.rivalSearchPlaceholder", lang)}"
+                aria-label="${t("watch.rivalSearchPlaceholder", lang)}"
+                aria-expanded="${this.#rivalDropdownOpen}"
+                @focus="${() => {
+                  this.#rivalDropdownOpen = true;
+                }}"
+                @input="${(e: Event) => {
+                  this.#rivalQuery = (e.currentTarget as HTMLInputElement).value;
+                  this.#rivalDropdownOpen = true;
+                }}"
+                @keydown="${(e: KeyboardEvent) => {
+                  if (e.key === "Escape") {
+                    this.#rivalDropdownOpen = false;
+                    this.#rivalQuery = "";
+                  } else if (e.key === "Enter" && filteredCandidates.length > 0) {
+                    e.preventDefault();
+                    this.#selectRival(filteredCandidates[0].id);
+                  }
+                }}"
+              />
+              <button
+                type="button"
+                class="t0-watch-rival-toggle"
+                aria-label="${t("watch.rivalSelectAthlete", lang)}"
+                @click="${() => {
+                  this.#rivalDropdownOpen = !this.#rivalDropdownOpen;
+                }}"
+              >
+                ${t0Icon("chevron-down")}
+              </button>
+            </div>
+
+            ${this.#rivalDropdownOpen
+              ? html`
+                <div class="t0-watch-rival-dropdown" role="listbox" aria-label="${t("watch.rivalSelectAthlete", lang)}">
+                  ${filteredCandidates.length === 0
+                    ? html`<p class="t0-watch-rival-empty">${t("watch.rivalNoMatch", lang)}</p>`
+                    : filteredCandidates.slice(0, 60).map((cand) => html`
+                      <button
+                        type="button"
+                        role="option"
+                        class="t0-watch-rival-option"
+                        aria-selected="${this.#selectedRivalId === cand.id}"
+                        @click="${() => this.#selectRival(cand.id)}"
+                      >
+                        <span class="t0-watch-rival-opt-rank mono">
+                          ${cand.classRank !== null
+                            ? `#${cand.classRank}`
+                            : cand.courseRank !== null
+                            ? `#${cand.courseRank}`
+                            : "—"}
+                        </span>
+                        <span class="t0-watch-rival-opt-main">
+                          <span class="t0-watch-rival-opt-name">
+                            ${cand.bib !== null ? html`<span class="t0-bib-badge mono">${cand.bib}</span>` : null}
+                            <span>${cand.name}</span>
+                            ${cand.isClassWinner
+                              ? html`<span class="t0-watch-pill" data-tone="active">${t("watch.rivalClassWinner", lang)}</span>`
+                              : !cand.isSameClass && cand.cat
+                              ? html`<span class="t0-watch-pill" data-tone="muted">${cand.cat}</span>`
+                              : null}
+                          </span>
+                          ${cand.club
+                            ? html`<span class="t0-watch-rival-opt-club">${cand.club}</span>`
+                            : null}
+                        </span>
+                        <span class="t0-watch-rival-opt-time mono">
+                          ${cand.usedSec !== null ? formatClockSec(cand.usedSec) : "—"}
+                        </span>
+                        <span
+                          class="t0-watch-rival-opt-delta mono t0-watch-delta-text"
+                          data-tone="${cand.totalDeltaSec !== null && cand.totalDeltaSec < -0.05 ? "gain" : cand.totalDeltaSec !== null && cand.totalDeltaSec > 0.05 ? "loss" : "even"}"
+                        >
+                          ${formatSignedDeltaSec(cand.totalDeltaSec)}
+                        </span>
+                      </button>
+                    `)}
+                </div>
+              `
+              : null}
+          </div>
+        </div>
+
+        ${comp
+          ? html`
+            <div class="t0-watch-rival-kpi-grid">
+              <div class="t0-watch-rival-kpi">
+                <span class="t0-watch-kpi-label">${t("watch.rivalTotalGap", lang)}</span>
+                <span
+                  class="t0-watch-kpi-val mono t0-watch-delta-text"
+                  data-tone="${comp.totalDeltaSec !== null && comp.totalDeltaSec < -0.05 ? "gain" : comp.totalDeltaSec !== null && comp.totalDeltaSec > 0.05 ? "loss" : "even"}"
+                >${formatSignedDeltaSec(comp.totalDeltaSec)}</span>
+                <span class="t0-watch-kpi-label mono">
+                  ${comp.rival.usedSec !== null ? `${t("watch.rivalFinish", lang)} ${formatClockSec(comp.rival.usedSec)}` : ""}
+                </span>
+              </div>
+
+              <div class="t0-watch-rival-kpi">
+                <span class="t0-watch-kpi-label">${t("watch.rivalGainLossSum", lang)}</span>
+                <div class="t0-watch-rival-gl-pair mono">
+                  <span class="t0-watch-delta-text" data-tone="gain">${comp.gainedSec > 0 ? formatSignedDeltaSec(-comp.gainedSec) : "0.0 s"}</span>
+                  <span class="t0-watch-delta-text" data-tone="loss">${comp.lostSec > 0 ? formatSignedDeltaSec(comp.lostSec) : "0.0 s"}</span>
+                </div>
+                <span class="t0-watch-kpi-label">
+                  ${t("watch.rivalMatchedSplits", lang, { count: comp.segments.length })}
+                </span>
+              </div>
+
+              ${comp.bestSegment
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-watch-rival-kpi t0-watch-rival-kpi-btn"
+                    @click="${() => this.#selectSegment(comp.bestSegment!)}"
+                  >
+                    <span class="t0-watch-kpi-label">${t("watch.rivalStrongestLeg", lang)}</span>
+                    <span class="t0-watch-rival-leg-title">${comp.bestSegment.fromLabel} → ${comp.bestSegment.toLabel}</span>
+                    <span
+                      class="t0-watch-kpi-label mono t0-watch-delta-text"
+                      data-tone="${comp.bestSegment.deltaSec < -0.05 ? "gain" : comp.bestSegment.deltaSec > 0.05 ? "loss" : "even"}"
+                    >
+                      ${formatSignedDeltaSec(comp.bestSegment.deltaSec)}${comp.bestSegment.deltaSecPerKm !== null ? ` (${formatSignedDeltaSec(comp.bestSegment.deltaSecPerKm)}/${t("watch.unitKm", lang)})` : ""}
+                    </span>
+                  </button>
+                `
+                : null}
+
+              ${comp.worstSegment
+                ? html`
+                  <button
+                    type="button"
+                    class="t0-watch-rival-kpi t0-watch-rival-kpi-btn"
+                    @click="${() => this.#selectSegment(comp.worstSegment!)}"
+                  >
+                    <span class="t0-watch-kpi-label">${t("watch.rivalWeakestLeg", lang)}</span>
+                    <span class="t0-watch-rival-leg-title">${comp.worstSegment.fromLabel} → ${comp.worstSegment.toLabel}</span>
+                    <span
+                      class="t0-watch-kpi-label mono t0-watch-delta-text"
+                      data-tone="${comp.worstSegment.deltaSec < -0.05 ? "gain" : comp.worstSegment.deltaSec > 0.05 ? "loss" : "even"}"
+                    >
+                      ${formatSignedDeltaSec(comp.worstSegment.deltaSec)}${comp.worstSegment.deltaSecPerKm !== null ? ` (${formatSignedDeltaSec(comp.worstSegment.deltaSecPerKm)}/${t("watch.unitKm", lang)})` : ""}
+                    </span>
+                  </button>
+                `
+                : null}
+
+              <div class="t0-watch-rival-kpi">
+                <span class="t0-watch-kpi-label">${t("watch.rivalTerrainSplit", lang)}</span>
+                <div class="t0-watch-rival-terrain-list">
+                  ${(["climb", "rolling", "descent"] as const).map((kind) => {
+                    const b = comp.terrainSummary[kind];
+                    if (b.count === 0) return null;
+                    return html`
+                      <span class="t0-watch-rival-terrain-item">
+                        <span>${this.#terrainKindLabel(kind, lang)}</span>
+                        <span
+                          class="mono t0-watch-delta-text"
+                          data-tone="${b.deltaSec < -0.05 ? "gain" : b.deltaSec > 0.05 ? "loss" : "even"}"
+                        >${formatSignedDeltaSec(b.deltaSec)}</span>
+                      </span>
+                    `;
+                  })}
+                </div>
+              </div>
+            </div>
+          `
+          : html`<p class="t0-watch-card-sub">${t("watch.rivalNoSharedSplits", lang)}</p>`}
+      </section>
+    `;
+  }
+
+  #renderMapCard(
+    lang: string,
+    sampled: ReturnType<typeof sampleAtTime>,
+    sampledRival: SampledRivalState,
+  ) {
     const parsed = this.#parsed!;
     const charts = this.#charts!;
     const proj = charts.projectedGps;
-    const colored = charts.gpsByColor[this.#mapColorBy];
+    const comparison = this.#comparison;
+    const colored: ColoredGpsResult =
+      this.#mapColorBy === "delta" && this.#deltaGpsSegments
+        ? this.#deltaGpsSegments
+        : charts.gpsByColor[
+            this.#mapColorBy === "delta" ? "speed" : this.#mapColorBy
+          ];
     const alignment = this.#alignment;
 
     const cursorIdx = sampled.gps.sampleIndex;
     const cursorPt =
       cursorIdx !== null && proj.points[cursorIdx]
         ? proj.points[cursorIdx]
+        : null;
+
+    const ghostPt =
+      comparison && sampledRival.ghostWatchSec !== null
+        ? (() => {
+            const gSampled = sampleAtTime(parsed, sampledRival.ghostWatchSec);
+            return gSampled.gps.sampleIndex !== null
+              ? proj.points[gSampled.gps.sampleIndex] ?? null
+              : null;
+          })()
         : null;
 
     const traversedPts =
@@ -1581,6 +2069,8 @@ export class T0AthleteWatchSheet extends LitElement {
           return `${colored.minValue.toFixed(2)} ${t("watch.unitMps", lang)}`;
         case "lap":
           return `${t("watch.mapLapMarker", lang)} 1`;
+        case "delta":
+          return `${formatSignedDeltaSec(colored.minValue)}/${t("watch.unitKm", lang)}`;
       }
     })();
 
@@ -1595,10 +2085,15 @@ export class T0AthleteWatchSheet extends LitElement {
           return `+${colored.maxValue.toFixed(2)} ${t("watch.unitMps", lang)}`;
         case "lap":
           return `${t("watch.mapLapMarker", lang)} ${Math.round(colored.maxValue)}`;
+        case "delta":
+          return `${formatSignedDeltaSec(colored.maxValue)}/${t("watch.unitKm", lang)}`;
       }
     })();
 
     const colorModes: { id: MapColorMode; label: string }[] = [
+      ...(comparison && this.#deltaGpsSegments
+        ? [{ id: "delta" as const, label: t("watch.mapColorDelta", lang) }]
+        : []),
       { id: "speed", label: t("watch.mapColorSpeed", lang) },
       { id: "altitude", label: t("watch.mapColorAltitude", lang) },
       { id: "verticalSpeed", label: t("watch.mapColorVerticalSpeed", lang) },
@@ -1622,6 +2117,7 @@ export class T0AthleteWatchSheet extends LitElement {
                 class="t0-watch-seg-tab"
                 aria-pressed="${this.#mapColorBy === mode.id}"
                 @click="${() => {
+                  this.#userPickedMapColor = true;
                   this.#mapColorBy = mode.id;
                 }}"
               >
@@ -1781,6 +2277,40 @@ export class T0AthleteWatchSheet extends LitElement {
                       />`
                     : null}
 
+                  <!-- Rival ghost cursor (at same race elapsed time) -->
+                  ${ghostPt && comparison
+                    ? svg`
+                      <g>
+                        <circle
+                          cx="${ghostPt.x.toFixed(2)}"
+                          cy="${ghostPt.y.toFixed(2)}"
+                          r="${(9 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                          fill="#f59e0b"
+                          opacity="0.28"
+                        />
+                        <circle
+                          cx="${ghostPt.x.toFixed(2)}"
+                          cy="${ghostPt.y.toFixed(2)}"
+                          r="${(4.8 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                          fill="#f59e0b"
+                          stroke="#111827"
+                          stroke-width="${(1.6 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                        />
+                        <text
+                          x="${(ghostPt.x + 8 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                          y="${(ghostPt.y + 3 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                          font-size="${(9.5 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                          font-weight="700"
+                          fill="#f59e0b"
+                          stroke="var(--card)"
+                          stroke-width="${(2.5 / Math.sqrt(this.#mapZoom)).toFixed(2)}"
+                          paint-order="stroke"
+                          class="mono"
+                        >${comparison.rival.classRank !== null ? `#${comparison.rival.classRank}` : comparison.rival.bib !== null ? `#${comparison.rival.bib}` : ""}</text>
+                      </g>
+                    `
+                    : null}
+
                   <!-- Synchronized live cursor -->
                   ${cursorPt
                     ? svg`
@@ -1933,7 +2463,335 @@ export class T0AthleteWatchSheet extends LitElement {
     `;
   }
 
-  #renderSynchronizedCharts(lang: string) {
+  #renderRivalDeltaCard(
+    lang: string,
+    bindScrubEvents: (
+      e: PointerEvent,
+      kind: "down" | "move" | "up" | "cancel",
+    ) => void,
+    sampledRival: SampledRivalState,
+  ) {
+    const comp = this.#comparison;
+    const parsed = this.#parsed;
+    const charts = this.#charts;
+    if (!comp || !parsed || !charts || comp.segments.length === 0) return null;
+
+    const dur = Math.max(1e-6, parsed.durationSec);
+    const padTop = 16;
+    const padBottom = 24;
+    const plotH = CHART_H_DELTA - padTop - padBottom;
+
+    // Left Y-axis: per-segment gain/loss (green UP = gained time < 0, red DOWN = lost time > 0)
+    const maxAbsLeg = Math.max(
+      2,
+      ...comp.segments.map((s) => Math.abs(s.deltaSec)),
+    );
+    const legDomain: NumericDomain = { min: -maxAbsLeg, max: maxAbsLeg };
+    const zeroY = padTop + plotH / 2;
+    const yForSignedGainUp = (deltaSec: number): number => {
+      // Negative deltaSec (gaining) maps above zeroY; positive deltaSec (losing) maps below zeroY
+      const norm = -deltaSec / maxAbsLeg;
+      return zeroY - norm * (plotH / 2);
+    };
+
+    // Right Y-axis: cumulative delta curve
+    const cumVals = comp.checkpoints.map((cp) => cp.cumDeltaSec);
+    const cumDomain = computeNumericDomain([0, ...cumVals], {
+      includeZero: true,
+      padRatio: 0.12,
+      minSpan: 5,
+      fallbackMin: -10,
+      fallbackMax: 10,
+    });
+    const cumSpan = Math.max(1e-6, cumDomain.max - cumDomain.min);
+    const yForCum = (cumSec: number): number => {
+      // Inverted so gaining (negative cumSec) rises up and losing (positive cumSec) drops down
+      const norm = (cumDomain.max - cumSec) / cumSpan;
+      return padTop + (1 - norm) * plotH;
+    };
+    const cumLinePath = comp.checkpoints
+      .map((cp, idx) => {
+        const x = xAtSec(cp.watchSec, dur);
+        const y = yForCum(cp.cumDeltaSec);
+        return `${idx === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`;
+      })
+      .join(" ");
+
+    // Subtle elevation silhouette mapped into the delta chart height
+    const elevMin = charts.elevation.domain.min;
+    const elevSpan = Math.max(1e-6, charts.elevation.domain.max - elevMin);
+    const elevBgPath = (() => {
+      const pts = charts.elevation.points;
+      if (pts.length < 2) return "";
+      const coords = pts.map((p) => {
+        const x = xAtSec(p.tSec, dur);
+        const norm = (p.value - elevMin) / elevSpan;
+        const y = padTop + plotH - norm * plotH;
+        return `${x.toFixed(2)} ${y.toFixed(2)}`;
+      });
+      const firstX = xAtSec(pts[0].tSec, dur).toFixed(2);
+      const lastX = xAtSec(pts[pts.length - 1].tSec, dur).toFixed(2);
+      const baseY = (padTop + plotH).toFixed(2);
+      return `M ${firstX} ${baseY} L ${coords.join(" L ")} L ${lastX} ${baseY} Z`;
+    })();
+
+    const leftTickVals = [-maxAbsLeg, 0, maxAbsLeg];
+    const rightTickVals = computeTicks(cumDomain.min, cumDomain.max, 3);
+    const cursorX = xAtSec(this.#currentSec, dur);
+    const timeTicks = computeTicks(0, dur, 5);
+    const activeSegIdx =
+      this.#selectedSegmentIdx ?? sampledRival.activeSegment?.index ?? null;
+
+    return html`
+      <article class="t0-watch-chart-card">
+        <div class="t0-watch-card-head">
+          <div>
+            <h3>${t("watch.rivalChartTitle", lang, { name: comp.rival.name })}</h3>
+            <p class="t0-watch-card-sub">${t("watch.rivalChartSub", lang)}</p>
+          </div>
+          <div class="t0-watch-chart-legend">
+            <span class="t0-watch-chart-legend-item">
+              <span class="t0-watch-swatch" style="background: #10b981;"></span>
+              <span>${t("watch.rivalGained", lang)}</span>
+            </span>
+            <span class="t0-watch-chart-legend-item">
+              <span class="t0-watch-swatch" style="background: #f43f5e;"></span>
+              <span>${t("watch.rivalLost", lang)}</span>
+            </span>
+            <span class="t0-watch-chart-legend-item">
+              <span class="t0-watch-swatch" style="background: #f59e0b;"></span>
+              <span>${t("watch.rivalCumGap", lang)}</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="t0-watch-chart-svg-wrap">
+          <svg
+            class="t0-watch-chart-svg"
+            viewBox="0 0 ${CHART_W} ${CHART_H_DELTA}"
+            @pointerdown="${(e: PointerEvent) => bindScrubEvents(e, "down")}"
+            @pointermove="${(e: PointerEvent) => bindScrubEvents(e, "move")}"
+            @pointerup="${(e: PointerEvent) => bindScrubEvents(e, "up")}"
+            @pointercancel="${(e: PointerEvent) => bindScrubEvents(e, "cancel")}"
+          >
+            <!-- Subtle elevation silhouette for instant terrain correlation -->
+            ${elevBgPath
+              ? svg`<path d="${elevBgPath}" fill="var(--muted-foreground)" opacity="0.09" />`
+              : null}
+
+            <!-- Horizontal grid lines + left ticks (gain up / loss down) -->
+            ${leftTickVals.map((val) => {
+              const y = yForSignedGainUp(val);
+              const isZero = val === 0;
+              return svg`
+                <line
+                  x1="${PAD_L}"
+                  y1="${y.toFixed(2)}"
+                  x2="${CHART_W - PAD_R}"
+                  y2="${y.toFixed(2)}"
+                  stroke="${isZero ? "var(--muted-foreground)" : "var(--border)"}"
+                  stroke-dasharray="${isZero ? "none" : "3 3"}"
+                  opacity="${isZero ? "0.65" : "0.9"}"
+                />
+                <text
+                  x="${PAD_L - 6}"
+                  y="${(y + 3).toFixed(2)}"
+                  text-anchor="end"
+                  font-size="10"
+                  fill="var(--muted-foreground)"
+                  class="mono"
+                >${val === 0 ? "0s" : `${val < 0 ? "-" : "+"}${Math.round(Math.abs(val))}s`}</text>
+              `;
+            })}
+
+            <!-- Right ticks (cumulative gap) -->
+            ${rightTickVals.map((val) => {
+              const y = yForCum(val);
+              return svg`
+                <text
+                  x="${CHART_W - PAD_R + 6}"
+                  y="${(y + 3).toFixed(2)}"
+                  text-anchor="start"
+                  font-size="10"
+                  fill="#d97706"
+                  class="mono"
+                >${formatSignedDeltaSec(val, 0)}</text>
+              `;
+            })}
+
+            <!-- Per-segment gain/loss bars -->
+            ${comp.segments.map((seg) => {
+              const x1 = xAtSec(seg.startWatchSec, dur);
+              const x2 = xAtSec(seg.endWatchSec, dur);
+              const barW = Math.max(4, x2 - x1 - 2);
+              const barX = x1 + 1;
+              const tipY = yForSignedGainUp(seg.deltaSec);
+              const yTop = Math.min(zeroY, tipY);
+              const barH = Math.max(2, Math.abs(tipY - zeroY));
+              const isGain = seg.deltaSec < 0;
+              const isSelected = activeSegIdx === seg.index;
+              const color = isGain ? "#10b981" : "#f43f5e";
+              return svg`
+                <g
+                  style="cursor: pointer;"
+                  @click="${(e: Event) => {
+                    e.stopPropagation();
+                    this.#selectSegment(seg);
+                  }}"
+                >
+                  <rect
+                    x="${barX.toFixed(2)}"
+                    y="${yTop.toFixed(2)}"
+                    width="${barW.toFixed(2)}"
+                    height="${barH.toFixed(2)}"
+                    rx="2"
+                    fill="${color}"
+                    opacity="${isSelected ? "0.92" : "0.62"}"
+                    stroke="${isSelected ? "var(--foreground)" : "none"}"
+                    stroke-width="${isSelected ? "1.3" : "0"}"
+                  >
+                    <title>${seg.fromLabel} → ${seg.toLabel}: ${formatSignedDeltaSec(seg.deltaSec)}</title>
+                  </rect>
+                  ${barW >= 34
+                    ? svg`<text
+                        x="${(barX + barW / 2).toFixed(2)}"
+                        y="${(isGain ? yTop - 3 : yTop + barH + 10).toFixed(2)}"
+                        text-anchor="middle"
+                        font-size="9"
+                        font-weight="600"
+                        fill="${color}"
+                        class="mono"
+                      >${formatSignedDeltaSec(seg.deltaSec, 1).replace(" s", "s")}</text>`
+                    : null}
+                </g>
+              `;
+            })}
+
+            <!-- Cumulative gap curve -->
+            ${cumLinePath
+              ? svg`<path
+                  d="${cumLinePath}"
+                  fill="none"
+                  stroke="#f59e0b"
+                  stroke-width="2"
+                  stroke-linejoin="round"
+                />`
+              : null}
+            ${comp.checkpoints.map((cp, idx) => {
+              const x = xAtSec(cp.watchSec, dur);
+              const y = yForCum(cp.cumDeltaSec);
+              return svg`
+                <circle
+                  cx="${x.toFixed(2)}"
+                  cy="${y.toFixed(2)}"
+                  r="${idx === 0 || idx === comp.checkpoints.length - 1 ? "3.6" : "2.8"}"
+                  fill="#f59e0b"
+                  stroke="var(--card)"
+                  stroke-width="1.2"
+                  style="cursor: pointer;"
+                  @click="${(e: Event) => {
+                    e.stopPropagation();
+                    this.#seekTo(cp.watchSec);
+                  }}"
+                >
+                  <title>${cp.label}: ${formatSignedDeltaSec(cp.cumDeltaSec)}</title>
+                </circle>
+              `;
+            })}
+
+            <!-- Time ticks -->
+            ${timeTicks.map((tVal) => {
+              const tx = xAtSec(tVal, dur);
+              return svg`
+                <text
+                  x="${tx.toFixed(2)}"
+                  y="${CHART_H_DELTA - 5}"
+                  text-anchor="middle"
+                  font-size="10"
+                  fill="var(--muted-foreground)"
+                  class="mono"
+                >${formatClockSec(tVal)}</text>
+              `;
+            })}
+
+            <!-- Live cursor -->
+            <line
+              x1="${cursorX.toFixed(2)}"
+              y1="${padTop}"
+              x2="${cursorX.toFixed(2)}"
+              y2="${padTop + plotH}"
+              stroke="var(--foreground)"
+              stroke-width="1.5"
+              opacity="0.85"
+            />
+          </svg>
+        </div>
+
+        <!-- Clickable per-segment breakdown matrix -->
+        <div class="t0-watch-rival-table-wrap">
+          <div class="t0-watch-rival-table" role="table" aria-label="${t("watch.rivalSegmentTable", lang)}">
+            <div class="t0-watch-rival-thead" role="row">
+              <span role="columnheader">${t("watch.rivalColSegment", lang)}</span>
+              <span role="columnheader">${t("watch.rivalColTerrain", lang)}</span>
+              <span role="columnheader">${t("watch.rivalColAthleteLeg", lang)}</span>
+              <span role="columnheader">${t("watch.rivalColRivalLeg", lang)}</span>
+              <span role="columnheader">${t("watch.rivalColDelta", lang)}</span>
+              <span role="columnheader">${t("watch.rivalColDeltaPerKm", lang)}</span>
+              <span role="columnheader">${t("watch.rivalColCumDelta", lang)}</span>
+              <span role="columnheader">${t("watch.rivalColLegRank", lang)}</span>
+              <span role="columnheader">${t("watch.speed", lang)}</span>
+            </div>
+            ${comp.segments.map((seg) => {
+              const isActive = activeSegIdx === seg.index;
+              const tone =
+                seg.deltaSec < -0.05
+                  ? "gain"
+                  : seg.deltaSec > 0.05
+                  ? "loss"
+                  : "even";
+              const cumTone =
+                seg.cumDeltaSec < -0.05
+                  ? "gain"
+                  : seg.cumDeltaSec > 0.05
+                  ? "loss"
+                  : "even";
+              return html`
+                <button
+                  type="button"
+                  role="row"
+                  class="t0-watch-rival-trow"
+                  data-active="${isActive}"
+                  @click="${() => this.#selectSegment(seg)}"
+                >
+                  <span class="t0-watch-rival-seg-name" role="cell">
+                    <span>${seg.fromLabel} → ${seg.toLabel}</span>
+                    ${seg.legKm !== null
+                      ? html`<span class="t0-watch-rival-seg-km mono">${seg.legKm.toFixed(2)} ${t("watch.unitKm", lang)}</span>`
+                      : null}
+                  </span>
+                  <span class="t0-watch-rival-terrain-pill" data-terrain="${seg.terrain}" role="cell">
+                    <span>${this.#terrainKindLabel(seg.terrain, lang)}</span>
+                    ${seg.ascentM >= 1 || seg.descentM >= 1
+                      ? html`<span class="mono">+${Math.round(seg.ascentM)}/-${Math.round(seg.descentM)}${t("watch.unitM", lang)}</span>`
+                      : null}
+                  </span>
+                  <span class="mono" role="cell">${formatClockSec(seg.targetLegSec)}</span>
+                  <span class="mono text-muted-foreground" role="cell">${formatClockSec(seg.rivalLegSec)}</span>
+                  <span class="mono t0-watch-delta-text font-semibold" data-tone="${tone}" role="cell">${formatSignedDeltaSec(seg.deltaSec)}</span>
+                  <span class="mono t0-watch-delta-text" data-tone="${tone}" role="cell">${seg.deltaSecPerKm !== null ? `${formatSignedDeltaSec(seg.deltaSecPerKm)}/${t("watch.unitKm", lang)}` : "—"}</span>
+                  <span class="mono t0-watch-delta-text" data-tone="${cumTone}" role="cell">${formatSignedDeltaSec(seg.cumDeltaSec)}</span>
+                  <span class="mono" role="cell">${seg.legRank !== null ? `#${seg.legRank}/${seg.legTotal}` : "—"}</span>
+                  <span class="mono" role="cell">${seg.avgSpeedKmh !== null ? `${seg.avgSpeedKmh.toFixed(1)}` : "—"}</span>
+                </button>
+              `;
+            })}
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  #renderSynchronizedCharts(lang: string, sampledRival: SampledRivalState) {
     const parsed = this.#parsed!;
     const charts = this.#charts!;
     const alignment = this.#alignment;
@@ -1975,6 +2833,9 @@ export class T0AthleteWatchSheet extends LitElement {
         ${alignment?.hidden
           ? html`<div class="t0-watch-pill" data-tone="muted">${t("watch.raceHiddenNotice", lang)}</div>`
           : null}
+
+        <!-- 0. Rival Gain / Loss per Split Segment -->
+        ${this.#renderRivalDeltaCard(lang, bindScrubEvents, sampledRival)}
 
         <!-- 1. Elevation & Vertical Speed -->
         <article class="t0-watch-chart-card">
@@ -3129,6 +3990,14 @@ export class T0AthleteWatchSheet extends LitElement {
     const parsed = this.#parsed;
     const record = this.#record;
     const sampled = parsed ? sampleAtTime(parsed, this.#currentSec) : null;
+    const sampledRival = parsed
+      ? sampleRivalAtTime(this.#comparison, this.#currentSec)
+      : {
+          cumDeltaSec: null,
+          activeSegment: null,
+          ghostWatchSec: null,
+          ghostStatus: "unavailable" as const,
+        };
     const activityLabel = parsed
       ? t(`watch.activityTypes.${parsed.header.activityTypeKey}` as MessageKey, lang)
       : "";
@@ -3241,14 +4110,15 @@ export class T0AthleteWatchSheet extends LitElement {
             ? html`<p class="text-sm text-muted-foreground">${t("watch.uploading", lang)}</p>`
             : parsed && record && sampled && this.#charts
             ? html`
-              ${this.#renderPlaybackBar(lang, sampled)}
+              ${this.#renderPlaybackBar(lang, sampled, sampledRival)}
+              ${this.#renderRivalComparisonBar(lang)}
 
               <section class="t0-watch-hero-grid">
-                ${this.#renderMapCard(lang, sampled)}
+                ${this.#renderMapCard(lang, sampled, sampledRival)}
                 ${this.#renderKpiAndTerrain(lang)}
               </section>
 
-              ${this.#renderSynchronizedCharts(lang)}
+              ${this.#renderSynchronizedCharts(lang, sampledRival)}
               ${this.#renderWindowsCard(lang)}
               ${this.#renderZonesAndSpeedHistogram(lang)}
               ${this.#renderPhysiologyAndDevice(lang)}

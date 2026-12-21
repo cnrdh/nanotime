@@ -4,8 +4,14 @@ import {
   type ParsedDeviceLog,
   sampleAtTime,
 } from "./device_log.ts";
+import type { WatchRivalComparison } from "./watch_comparison.ts";
 
-export type MapColorMode = "speed" | "altitude" | "verticalSpeed" | "lap";
+export type MapColorMode =
+  | "speed"
+  | "altitude"
+  | "verticalSpeed"
+  | "lap"
+  | "delta";
 
 export interface SeriesPoint {
   tSec: number;
@@ -65,7 +71,7 @@ export interface ColoredGpsResult {
   segments: ColoredGpsSegment[];
   minValue: number | null;
   maxValue: number | null;
-  unitKind: "kmh" | "m" | "mps" | "lap";
+  unitKind: "kmh" | "m" | "mps" | "lap" | "delta";
 }
 
 export interface NumericDomain {
@@ -550,10 +556,33 @@ const LAP_PALETTE = [
   "#4f46e5",
 ];
 
+const interpolateDeltaColor = (
+  val: number,
+  absMax: number,
+): string => {
+  const safeMax = Math.max(0.5, absMax);
+  const ratio = Math.max(-1, Math.min(1, val / safeMax));
+  if (ratio < 0) {
+    // Gaining time (< 0): neutral slate -> vivid emerald green
+    const k = -ratio;
+    const hue = 152;
+    const sat = Math.round(25 + 55 * k);
+    const light = Math.round(54 - 12 * k);
+    return `hsl(${hue} ${sat}% ${light}%)`;
+  }
+  // Losing time (> 0): warm amber -> deep crimson red
+  const k = ratio;
+  const hue = Math.round(42 - 38 * k);
+  const sat = Math.round(30 + 56 * k);
+  const light = Math.round(55 - 7 * k);
+  return `hsl(${hue} ${sat}% ${light}%)`;
+};
+
 export const buildGpsColoredSegments = (
   projected: ProjectedGpsTrack,
   parsed: ParsedDeviceLog,
   colorBy: MapColorMode,
+  comparison?: WatchRivalComparison | null,
 ): ColoredGpsResult => {
   const pts = projected.points;
   const autolaps = parsed.windows.filter((w) => w.type === "Autolap");
@@ -571,6 +600,8 @@ export const buildGpsColoredSegments = (
         return "mps";
       case "lap":
         return "lap";
+      case "delta":
+        return "delta";
     }
   };
 
@@ -584,19 +615,28 @@ export const buildGpsColoredSegments = (
   }
 
   const rawValues: (number | null)[] = pts.map((pt) => {
-    const sampled = sampleAtTime(parsed, pt.tSec);
     switch (colorBy) {
       case "speed":
-        return sampled.motion.speedKmh;
-      case "altitude":
+        return sampleAtTime(parsed, pt.tSec).motion.speedKmh;
+      case "altitude": {
+        const sampled = sampleAtTime(parsed, pt.tSec);
         return sampled.motion.altitudeM ?? pt.gpsAltitudeM;
+      }
       case "verticalSpeed":
-        return sampled.motion.verticalSpeedMps;
+        return sampleAtTime(parsed, pt.tSec).motion.verticalSpeedMps;
       case "lap": {
         const idx = laps.findIndex(
           (w) => pt.tSec >= w.startSec && pt.tSec <= w.endSec,
         );
         return idx >= 0 ? idx + 1 : 1;
+      }
+      case "delta": {
+        if (!comparison) return null;
+        const seg = comparison.segments.find(
+          (s) => pt.tSec >= s.startWatchSec && pt.tSec <= s.endWatchSec,
+        );
+        if (!seg) return null;
+        return seg.deltaSecPerKm ?? seg.deltaSec;
       }
     }
   });
@@ -613,6 +653,11 @@ export const buildGpsColoredSegments = (
   const absMaxVspeed =
     colorBy === "verticalSpeed" && finiteVals.length > 0
       ? Math.max(0.05, ...finiteVals.map((v) => Math.abs(v)))
+      : 1;
+
+  const absMaxDelta =
+    colorBy === "delta" && finiteVals.length > 0
+      ? Math.max(1, ...finiteVals.map((v) => Math.abs(v)))
       : 1;
 
   const segments: ColoredGpsSegment[] = [];
@@ -635,6 +680,13 @@ export const buildGpsColoredSegments = (
           const norm = 0.5 + val / (2 * absMaxVspeed);
           color = interpolateDivergingColor(norm);
         }
+        break;
+      }
+      case "delta": {
+        color =
+          val === null
+            ? "var(--muted-foreground)"
+            : interpolateDeltaColor(val, absMaxDelta);
         break;
       }
       case "speed":

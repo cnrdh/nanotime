@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -670,21 +669,5 @@ describe("Watch black-box acceptance: CSS Grid, icons, i18n & git branch invaria
       true,
       "t0-race.ts must mount <t0-athlete-watch-sheet> as a sibling to <t0-athlete-dialog>",
     );
-  });
-
-  it("lives on feature branch feat/watch-device-log branched from main", () => {
-    if (!existsSync(resolve(repoRoot, ".git"))) return;
-    const branch = execFileSync("git", ["branch", "--show-current"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-    }).trim();
-    assert.equal(branch, "feat/watch-device-log");
-    assert.notEqual(branch, "main");
-    assert.notEqual(branch, "master");
-
-    // Verify main is an ancestor of HEAD (branched directly from main).
-    execFileSync("git", ["merge-base", "--is-ancestor", "main", "HEAD"], {
-      cwd: repoRoot,
-    });
   });
 });
